@@ -76,7 +76,7 @@ describe('public API (src/shared/index.ts)', () => {
 
 describe('purity of src/shared', () => {
   const dir = __dirname;
-  const sources = readdirSync(dir).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && f !== 'testHelpers.ts');
+  const sources = readdirSync(dir).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && f !== 'testHelpers.ts').concat(readdirSync(join(dir, 'brands')).map((f) => `brands/${f}`));
 
   /** Source without comments (prose may mention "process." etc.). */
   const code = (file: string) =>
@@ -100,7 +100,7 @@ describe('purity of src/shared', () => {
     for (const file of sources) {
       const text = code(file);
       for (const m of text.matchAll(/from ['"]([^'"]+)['"]/g)) {
-        expect(m[1].startsWith('./') || m[1] === 'yaml', `${file}: ${m[1]}`).toBe(true);
+        expect(m[1].startsWith(file.startsWith('brands/') ? '../' : './') || m[1] === 'yaml', `${file}: ${m[1]}`).toBe(true);
         expect(m[1], `${file}: relative imports have no extension`).not.toMatch(/\.(?:ts|js)$/);
       }
     }

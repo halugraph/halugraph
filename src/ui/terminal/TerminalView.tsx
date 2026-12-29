@@ -35,6 +35,7 @@ import type { TerminalInfo } from '../../shared/types';
 import { findCommandForEvent, MODAL_KEYSCOPE_PROPS } from '../commands/keybindings';
 import { formatKeybinding, IS_MAC } from '../commands/registry';
 import { copyText } from '../components/CopyButton';
+import { useMayRestart } from '../launcher/state';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
 import { workbench } from '../state/workbench';
@@ -447,7 +448,8 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
   const running = info?.running;
   const exited = exit !== null || running === false;
   const status = statusText({ exit, running, link, ended, loading, failed });
-  const canRestart = exited || !!ended || !!failed;
+  const mayRestart = useMayRestart(info);
+  const canRestart = mayRestart && (exited || !!ended || !!failed);
   const agent = info?.kind === 'agent';
 
   /** Block the browser defaults of global keys (the global listener does not run in a modal scope). */

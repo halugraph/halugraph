@@ -63,8 +63,8 @@ import MarkChatUnreadOutlined from '@mui/icons-material/MarkChatUnreadOutlined';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { AgentCli, AgentPresence, StatusEntry } from '../../shared/types';
-import { AGENT_LABEL, HALUGRAPH_AI_STATUS_LABEL, agentTerminals, cliStatus, isAgentCli, launchPhase, offeredChoices, terminalsOf } from '../launcher/model';
-import { chooseLauncherOption, opencodeOneClick, openAgentTerminal, startAgent, startOpenCodeOneClick, useAgentsAvailable, useLauncher, useLauncherChoice } from '../launcher/state';
+import { AGENT_LABEL, HALUGRAPH_AI_STATUS_LABEL, agentTerminals, cliStatus, isAgentCli, launchPhase, terminalsOf } from '../launcher/model';
+import { chooseLauncherOption, opencodeOneClick, openAgentTerminal, startAgent, startOpenCodeOneClick, useAgentsAvailable, useLauncher, useLauncherChoice, useOffer, useOfferedChoices } from '../launcher/state';
 import { useNow } from '../panels/compiles/CompileStateChip';
 import { useHosted } from '../cloud/hosted';
 import { useCloudMe } from '../cloud/usage';
@@ -250,6 +250,10 @@ function StartAgentItem({ busy }: { busy: boolean }) {
   const available = terminalsOf(project).available;
   const { agents, loading, error } = useAgentsAvailable(available && !!anchor);
   const { remembered } = useLauncherChoice();
+  // *(brands)* only what the site offers
+  const { offer, restart, nothing } = useOffer();
+  const choices = useOfferedChoices();
+  const manual = choices.includes('manual');
   // *(halugraph AI)* re-render when the gateway's answer changes: the OpenCode entry says what one click starts
   useCloudMe((s) => s.me?.ai);
   const now = useNow(!!pending, 1000);
@@ -330,7 +334,24 @@ function StartAgentItem({ busy }: { busy: boolean }) {
         slotProps={{ list: { 'aria-label': 'Start agent', dense: true, sx: { minWidth: 240 } } }}
       >
         <ListSubheader sx={{ lineHeight: '28px', fontSize: 11.5, bgcolor: 'transparent' }}>Start the compiler agent</ListSubheader>
-        {offeredChoices(agents, agents !== null).filter(isAgentCli).map((id) => {
+        {offer !== null && choices.length === 0 && !restart && (
+          <MenuItem disabled sx={{ whiteSpace: 'normal' }}>
+            {nothing}
+          </MenuItem>
+        )}
+        {restart && (
+          // the Agent panel has the button
+          <MenuItem
+            sx={{ whiteSpace: 'normal' }}
+            onClick={() => {
+              close();
+              workbench.showPanel('agent');
+            }}
+          >
+            {restart}
+          </MenuItem>
+        )}
+        {choices.filter(isAgentCli).map((id) => {
           const info = agents?.find((a) => a.id === id);
           const status = cliStatus(info, loading || (!agents && !error));
           const Icon = MENU_ICON[id];
@@ -357,20 +378,22 @@ function StartAgentItem({ busy }: { busy: boolean }) {
             </MenuItem>
           );
         })}
-        <Divider />
-        <MenuItem
-          selected={remembered === 'manual'}
-          onClick={() => {
-            close();
-            chooseLauncherOption('manual');
-            workbench.showPanel('agent');
-          }}
-        >
-          <ListItemIcon>
-            <MenuBookOutlined fontSize="small" />
-          </ListItemIcon>
-          <ListItemText primary="Manual instructions…" />
-        </MenuItem>
+        {manual && <Divider />}
+        {manual && (
+          <MenuItem
+            selected={remembered === 'manual'}
+            onClick={() => {
+              close();
+              chooseLauncherOption('manual');
+              workbench.showPanel('agent');
+            }}
+          >
+            <ListItemIcon>
+              <MenuBookOutlined fontSize="small" />
+            </ListItemIcon>
+            <ListItemText primary="Manual instructions…" />
+          </MenuItem>
+        )}
       </Menu>
     </>
   );

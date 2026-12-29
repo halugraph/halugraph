@@ -151,9 +151,10 @@ export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
   void _ai;
   const checked = asStartOptions(options, slug);
   if (!checked.ok) return checked.error;
-  const { hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox, push } = checked.value;
+  const { hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox, push, agents } = checked.value;
   const out: ProjectServerSpec = { root: s.root, hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox };
   if (push !== undefined) out.push = push;
+  if (agents !== undefined) out.agents = agents;
   if (s.diskStateFile !== undefined) {
     const f = s.diskStateFile;
     if (!isSpecPath(f)) return 'diskStateFile must be an absolute path';
@@ -177,6 +178,8 @@ export function hostedStartOptions(spec: ProjectServerSpec, log: (line: string) 
   if (spec.push !== undefined) hosted.push = spec.push;
   // (halugraph AI, spec §13.17) the launcher offers OpenCode with halugraph AI from these two files
   if (spec.ai !== undefined) hosted.ai = { ...spec.ai };
+  // (brands, spec §13.18) the launcher offers and starts only these
+  if (spec.agents !== undefined) hosted.agents = spec.agents;
   return {
     root: spec.root,
     host: '127.0.0.1',

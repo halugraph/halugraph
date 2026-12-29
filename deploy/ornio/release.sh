@@ -56,7 +56,8 @@
 # /etc/halugraph/cloud.yaml` and refuses to switch when its configuration check fails, naming the reason: an older
 # gateway refuses keys it does not know (publish_domain, publishing, project_templates, ai …) and would not start, and
 # an ACL entry key it does not know (publish, ai_daily_usd) denies every login (spec §13.13 "Upgrades and rollbacks",
-# §13.17); remove them first (README.md "Rollback"). It refuses while halugraph-ai.service is enabled and the target
+# §13.17); remove them first (README.md "Rollback"). It also refuses when that doctor's brand check fails (a pack its
+# gateway would not start with, spec §13.18); while cloud.yaml has brand:, step 5 asks a new release the same before it switches. It refuses while halugraph-ai.service is enabled and the target
 # release has no ai-broker (a release from before halugraph AI: stop and disable the unit first). It also refuses a
 # release that caps the uplink through an IFB while net_up_mbit is set — in limits of cloud.yaml or in an ACL entry; an
 # ACL it cannot read refuses too (spec §13.4, §13.9: such a release's bundle names hlgup<n>; ornio's kernel has no IFB,
@@ -219,7 +220,8 @@ check_health() {
 # "Upgrades and rollbacks"): its `config` and `acl` checks count — an ACL it refuses (an entry key it does not know,
 # such as publish:) denies every login while /_/health still passes. The other checks run too (a few network probes,
 # at most 5 min), and their findings are not this script's business. A detail is the parser's message (control
-# characters masked).
+# characters masked). (brands, spec §13.18) A failed `brand` check counts as well, when there is one. $2: what to add to a
+# refusal.
 check_target_config() {
   _name=$1
   _cli="$RELEASES/$_name/bin/halugraph-cloud.js"
@@ -240,20 +242,26 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
   const a = find("acl");
   if (!a) { console.log("no ACL check in its answer"); process.exit(4); }
   if (a.status !== "pass") { console.log(text(a)); process.exit(5); }
+  // (brands) only there while cloud.yaml has brand: and the release knows it; its gateway does not start with a pack it refuses
+  const b = find("brand");
+  if (b && b.status === "fail") { console.log(text(b)); process.exit(6); }
   process.exit(0);
 });
 ') || _status=$?
   case "$_status" in
     0) echo "release: $_name's doctor accepts $CONFIG and the ACL" ;;
     3) die "$_name cannot read $CONFIG: $_verdict
-release: remove the keys that release does not know first (e.g. publish_domain, publishing, project_templates, ai;
-release: README.md \"Rollback\"), then run this again — nothing was switched" ;;
+release: remove the keys that release does not know first (e.g. publish_domain, publishing, project_templates, ai, brand;
+release: README.md \"Rollback\"), then run this again — nothing was switched${2:-}" ;;
     5) die "$_name cannot read the ACL: $_verdict
 release: its gateway would deny every login: remove the entry keys it does not know from /etc/halugraph/acl.yaml first
 release: (publish: before publishing, ai_daily_usd: before halugraph AI; README.md \"Rollback\"), then run this
-release: again — nothing was switched" ;;
+release: again — nothing was switched${2:-}" ;;
+    6) die "$_name cannot use the brand pack: $_verdict
+release: its gateway would not start: put a pack it takes in place, or remove brand: from $CONFIG
+release: (README.md \"A brand of your own\"), then run this again — nothing was switched${2:-}" ;;
     *) die "$_name's doctor did not check $CONFIG ($_verdict) — nothing was switched; see why with:
-release: sudo $NODE $_cli doctor --no-probe --config $CONFIG" ;;
+release: sudo $NODE $_cli doctor --no-probe --config $CONFIG${2:-}" ;;
   esac
 }
 
@@ -722,6 +730,11 @@ echo "release: installed $dest"
 
 # 5. switch and restart (workspaces keep running; they get the new image at their next start)
 warn_changed_units "$dest"
+# (brands, spec §13.18) a gateway does not start with a pack it cannot use, and a new release may ask more of one
+if grep -q '^brand:' "$CONFIG" 2>/dev/null; then
+  check_target_config "$name" "
+release: $name is installed; switch to it afterwards: sudo sh $dest/deploy/ornio/release.sh --rollback $name"
+fi
 # again: maintenance may have started during the image build
 check_maintenance "
 release: $name is installed; switch to it once the maintenance is done: sudo sh $dest/deploy/ornio/release.sh --rollback $name"

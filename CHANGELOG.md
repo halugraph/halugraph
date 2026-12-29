@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Brands
+
+- **A deployment can have its own name and look** (asked for on 2026-12-29: "add per deployment white label support, with
+  halugraph.com becoming one such whitelabel"). Spec §13.18 (new), §13.1, §13.9, DEPLOY.md, the runbook. `brand:` in `cloud.yaml` names a folder with the name, the
+  site's name, the name of the site's AI, colours, texts, links, and optionally a style sheet, font, logo, icons and picture. The landing page,
+  the sign-in page's title, link previews, the Featured page, icons and every message of the gateway follow it. The dashboard and the editor
+  come next. Without `brand:` not a byte changes, which a test compares with digests taken before.
+- **`halugraph-cloud brand check <folder> [--strict] [--json]`** names what is wrong, missing or hard to read in a pack, and `doctor` has a
+  `brand` row, which also sees a folder the gateway cannot enter. The gateway does not start with a pack it cannot use, and `release.sh` does not switch to a
+  release that could not use it.
+- **Which AIs a brand offers** ("also make it a per-brand option which AIs are available"): `agents: [site, claude]` in a pack. The
+  launcher shows only these, in this order, the first one preselected; the project server refuses to start another one; without `site` the AI the site pays for
+  is off for everybody. The list is about what the site offers: in a terminal a user can still run any program with their own account. `doctor` has a
+  `brand-agents` row, which fails when a brand offers only its own AI and that is off, or when the AI broker still runs with an older list. A workspace started
+  before the list changed gets a line in the launcher with **Restart workspace**. Without the list nothing changes.
+
 ### Installable apps
 
 - **Apps built in a new project can be installed on phones and computers** (asked for on 2026-12-29: "default app node

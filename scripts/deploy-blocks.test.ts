@@ -1346,6 +1346,9 @@ describe('the runbook on published sites (deploy/ornio/README.md, spec §13.13)'
     // an ACL entry's publish key (access: acl's publish: true, or a publish: false opt-out) stops an older gateway too
     expect(text).toMatch(/Rollback.*acl\.yaml.*publish:/);
     expect(read('README.md')).toMatch(/^sudoedit \/etc\/halugraph\/acl\.yaml .*# .*publish:/m);
+    // (brands) a release from before brands refuses brand:, and one that cannot use the pack is refused
+    expect(text).toMatch(/\*\*Rollback\*\*.*remove `brand:`.*cannot use the brand pack/);
+    expect(read('README.md')).toMatch(/^sudoedit \/etc\/halugraph\/cloud\.yaml .*# .*\bbrand\b/m);
     const spec = flat(specSection('13.13'));
     expect(spec).toMatch(/\*\*Rollback\*\* to a release without publishing:.*publish:.*acl\.yaml.*`acl` finding/);
     expect(spec).toMatch(/\*\*Upgrades and rollbacks\.\*\*.*acl\.yaml.*publish/);
@@ -1893,7 +1896,7 @@ describe('release.sh (static)', () => {
     expect(fn).toContain("'ai-broker'");
     expect(fn).toContain('dist/server/cloud.mjs');
     const verdicts = shellFunction(text, 'check_target_config').join('\n');
-    expect(verdicts).toMatch(/publish_domain, publishing, project_templates, ai;/);
+    expect(verdicts).toMatch(/publish_domain, publishing, project_templates, ai, brand;/);
     expect(verdicts).toMatch(/ai_daily_usd: before halugraph AI/);
     const header = text.slice(0, text.indexOf('\nset -eu\n')).replace(/\n#\s*/g, ' ').replace(/\s+/g, ' ');
     expect(header).toMatch(/restarts halugraph-wsd, halugraph-ai \(where it is enabled\) and halugraph-gateway/);
@@ -2033,9 +2036,10 @@ function makePng(width: number, height: number, seed: number): Buffer {
  * A release's `bin/halugraph-cloud.js` as the stubs need it: `doctor` logs its call (with its own path, so a test sees
  * whose doctor ran) and prints a `--json` report whose configuration check is `config` and, when that passes, whose ACL
  * check is `acl` (`acl: null` leaves it out) — next to a failing Docker check, which `release.sh --rollback` must not
- * care about (only the configuration and the ACL checks decide). `config: null` prints text that is no report.
+ * care about (only the configuration, the ACL and, when there is one, the `brand` checks decide). `config: null` prints text
+ * that is no report.
  */
-function stubLauncher(config: { status: 'pass' | 'fail'; detail?: string } | null, acl: { status: 'pass' | 'fail'; detail?: string } | null = { status: 'pass' }): string {
+function stubLauncher(config: { status: 'pass' | 'fail'; detail?: string } | null, acl: { status: 'pass' | 'fail'; detail?: string } | null = { status: 'pass' }, brand: { status: 'pass' | 'warn' | 'fail'; detail?: string } | null = null): string {
   return [
     '#!/usr/bin/env node',
     "const fs = require('fs');",
@@ -2059,9 +2063,10 @@ function stubLauncher(config: { status: 'pass' | 'fail'; detail?: string } | nul
       ? "  console.log('halugraph-cloud: unknown command');"
       : `  const config = Object.assign({ id: 'config', title: 'configuration ' + process.argv[process.argv.indexOf('--config') + 1] }, ${JSON.stringify(config)});`,
     config === null ? '' : `  const acl = ${JSON.stringify(acl === null ? null : { id: 'acl', title: 'ACL /etc/halugraph/acl.yaml', ...acl })};`,
+    `  const brand = ${JSON.stringify(brand === null ? null : { id: 'brand', title: 'brand', ...brand })};`,
     config === null
       ? ''
-      : "  console.log(JSON.stringify({ findings: config.status === 'pass' ? [config, ...(acl ? [acl] : []), { id: 'docker', status: 'fail', title: 'Docker Engine', detail: 'Docker does not answer', fix: 'x' }] : [config], facts: {}, exitCode: 1 }, null, 2));",
+      : "  console.log(JSON.stringify({ findings: config.status === 'pass' ? [config, ...(acl ? [acl] : []), ...(brand ? [brand] : []), { id: 'docker', status: 'fail', title: 'Docker Engine', detail: 'Docker does not answer', fix: 'x' }] : [config], facts: {}, exitCode: 1 }, null, 2));",
     '  process.exit(1);',
     '}',
     '',
@@ -2382,6 +2387,52 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(ok.code, ok.out).toBe(0);
     expect(ok.out).toMatch(/0\.1\.0-abc1234's doctor accepts .*cloud\.yaml and the ACL/);
     expect(currentOf(s)).toBe('0.1.0-abc1234');
+  });
+
+  it('(brands, spec §13.18) --rollback refuses a target release that cannot use the brand pack: its gateway would not start', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    await commit(s, 'def5678');
+    expect((await s.run([s.build])).code).toBe(0);
+    const launcher = path.join(releasesOf(s), '0.1.0-abc1234', 'bin', 'halugraph-cloud.js');
+    const why = '"format" must be 1; the gateway does not start with it';
+    await fsp.writeFile(launcher, stubLauncher({ status: 'pass' }, { status: 'pass' }, { status: 'fail', detail: why }));
+    const before = s.calls().length;
+    const r = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`0.1.0-abc1234 cannot use the brand pack: ${why}`);
+    expect(r.out).toMatch(/nothing was switched/);
+    expect(currentOf(s)).toBe('0.1.0-def5678');
+    expect(s.calls().slice(before).filter((c) => /^systemctl (daemon-reload|restart)/.test(c))).toEqual([]);
+    // a warning is no reason to refuse
+    await fsp.writeFile(launcher, stubLauncher({ status: 'pass' }, { status: 'pass' }, { status: 'warn', detail: 'a text is not given' }));
+    expect((await s.run(['--rollback', '0.1.0-abc1234'])).code).toBe(0);
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+  });
+
+  it('(brands) a new release asks its own doctor before the switch, only while cloud.yaml has brand:; refused, it stays installed', async () => {
+    const s = await stubbed();
+    const doctors = () => s.calls().filter((c) => c.startsWith('doctor '));
+    expect((await s.run([s.build])).code).toBe(0);
+    expect(doctors()).toEqual([]);
+    const yaml = path.join(s.root, 'host', 'etc', 'cloud.yaml');
+    const plain = fs.existsSync(yaml) ? await fsp.readFile(yaml, 'utf8') : '';
+    await fsp.writeFile(yaml, `${plain}\nbrand: /opt/sample-brand/current\n`);
+    await commit(s, 'def5678');
+    const launcher = path.join(s.build, 'bin', 'halugraph-cloud.js');
+    await fsp.writeFile(launcher, stubLauncher({ status: 'pass' }, { status: 'pass' }, { status: 'fail', detail: 'a new colour is missing' }));
+    const before = s.calls().length;
+    const r = await s.run([s.build]);
+    expect(r.code, r.out).toBe(1);
+    expect(doctors()).toHaveLength(1);
+    expect(r.out).toContain('0.1.0-def5678 cannot use the brand pack: a new colour is missing');
+    expect(r.out).toMatch(/0\.1\.0-def5678 is installed.*--rollback 0\.1\.0-def5678/s);
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+    expect(s.calls().slice(before).filter((c) => /^systemctl (daemon-reload|restart)/.test(c))).toEqual([]);
+    // the pack repaired: the named command switches to it
+    await fsp.writeFile(path.join(releasesOf(s), '0.1.0-def5678', 'bin', 'halugraph-cloud.js'), stubLauncher({ status: 'pass' }, { status: 'pass' }, { status: 'pass' }));
+    expect((await s.run(['--rollback', '0.1.0-def5678'])).code).toBe(0);
+    expect(currentOf(s)).toBe('0.1.0-def5678');
   });
 
   it('(halugraph AI, spec §13.17) restarts halugraph-ai.service between wsd and the gateway where it is enabled — the release and a rollback', async () => {

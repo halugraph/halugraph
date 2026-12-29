@@ -78,7 +78,8 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Request, Router } from 'express';
 import type { AgentFilesDismissResponse, AgentFilesInfo, AgentLaunchRequest, AgentLaunchResponse, AgentsAvailableResponse } from '../../shared/api';
-import { isAiModel } from '../../shared/halugraphAi';
+import { HALUGRAPH_AI, isAiModel } from '../../shared/halugraphAi';
+import { mayLaunch, OFFERED_AI_NAMES, type AgentOffer, type OfferedAi } from '../../shared/offeredAgents';
 import { asAgentFilesInfo } from '../../shared/zipRules';
 import { quoteCmd, quotePosix, quotePowerShell } from '../../shared/shellCommands';
 import type { AgentCli, AgentCliInfo, TerminalInfo, TerminalShellKind } from '../../shared/types';
@@ -749,6 +750,8 @@ export interface DetectOptions {
   halugraphAi?: HalugraphAiDeps;
   /** *(halugraph AI)* The regular-file check of those files (default `lstat`; tests). */
   isRegularFile?: (file: string) => boolean;
+  /** *(brands)* The CLIs `AgentDetector` looks for (default: all); no other program is run. */
+  agents?: readonly AgentCli[];
 }
 
 /**
@@ -825,7 +828,7 @@ export class AgentDetector {
   async available(refresh = false): Promise<AgentCliInfo[]> {
     if (!refresh && this.cached && this.now() - this.cached.at < this.ttlMs) return this.cached.agents;
     if (this.inflight) return this.inflight;
-    const run = Promise.all(AGENT_CLIS.map((a) => detectAgent(a, this.opts)));
+    const run = Promise.all((this.opts.agents ?? AGENT_CLIS).map((a) => detectAgent(a, this.opts)));
     this.inflight = run;
     try {
       const agents = await run;
@@ -836,7 +839,7 @@ export class AgentDetector {
     }
   }
 
-  /** One agent CLI. */
+  /** One agent CLI (one of `opts.agents`). */
   async get(agent: AgentCli, refresh = false): Promise<AgentCliInfo> {
     return (await this.available(refresh)).find((a) => a.id === agent)!;
   }
@@ -965,6 +968,19 @@ export interface AgentRoutesDeps {
    * halugraph AI launch is refused before a session starts when it is not POSIX. Absent: checked in the session only.
    */
   defaultShell?: () => TerminalShellKind | null;
+  /** *(brands, spec §13.18)* The AIs the site offers: listed in `GET /available`, and a launch of another is refused. Absent: all. */
+  offer?: readonly OfferedAi[];
+}
+
+/**
+ * *(brands, spec §13.18)* Why the site's launcher does not start this, or null. 409 and not 403, which the page takes for an old
+ * terminal token and tries again.
+ */
+export function offerRefusal(offer: AgentOffer, agent: AgentCli, ai?: 'halugraph'): { error: string; hint: string } | null {
+  if (offer === null || mayLaunch(offer, agent, ai)) return null;
+  const what = ai === 'halugraph' ? 'This AI' : agent === 'opencode' && offer.includes('site') ? 'OpenCode with your own AI' : AGENT_NAMES[agent];
+  const names = offer.map((a) => (a === 'site' ? HALUGRAPH_AI : OFFERED_AI_NAMES[a]));
+  return { error: `${what} is not offered on this site`, hint: names.length > 0 ? `Choose one of: ${names.join(', ')}.` : 'This site has no AI agent at the moment.' };
 }
 
 /** *(M7, zip)* The record exists but cannot be read (spec §11.6: a neutral note, never silence). */
@@ -1038,7 +1054,7 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
     try {
       const refresh = wantsRefresh(req);
       const [agents, files] = await Promise.all([deps.detector.available(refresh), agentFiles(refresh)]);
-      const body: AgentsAvailableResponse = files ? { agents, agentFiles: files } : { agents };
+      const body: AgentsAvailableResponse = { agents, ...(files ? { agentFiles: files } : {}), ...(deps.offer ? { offered: [...deps.offer] } : {}) };
       res.set('Cache-Control', 'no-store').json(body);
     } catch (err) {
       next(err);
@@ -1061,6 +1077,8 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
   router.post('/launch', async (req, res, next) => {
     try {
       const request = parseLaunchRequest(req.body);
+      const notOffered = offerRefusal(deps.offer ?? null, request.agent, request.ai);
+      if (notOffered) throw new StoreError(409, notOffered.error, notOffered.hint);
       // *(halugraph AI)* the capability is checked now (the files may have gone since the cached detection)
       const ai = request.ai === 'halugraph' ? deps.detector.halugraphAi() : null;
       if (request.ai === 'halugraph' && !ai) {
@@ -1142,9 +1160,13 @@ export function agentLauncher(
     hosted?: boolean;
     /** *(halugraph AI)* Hosted only: the workspace's halugraph AI files (`DetectOptions.halugraphAi`). */
     halugraphAi?: HalugraphAiDeps;
+    /** *(brands)* Hosted only: the AIs the site offers (`AgentRoutesDeps.offer`); only their programs are looked for. */
+    offer?: readonly OfferedAi[];
   } = {},
 ): TerminalRoutePlugin {
-  const detector = opts.detector ?? new AgentDetector({ loginHints: opts.loginHints, projectRoot: opts.projectRoot, ...(opts.halugraphAi ? { halugraphAi: opts.halugraphAi } : {}) });
+  const { offer } = opts;
+  const clis = offer ? AGENT_CLIS.filter((a) => offer.includes(a) || (a === 'opencode' && offer.includes('site'))) : undefined;
+  const detector = opts.detector ?? new AgentDetector({ loginHints: opts.loginHints, projectRoot: opts.projectRoot, ...(opts.halugraphAi ? { halugraphAi: opts.halugraphAi } : {}), ...(clis ? { agents: clis } : {}) });
   return (agents, access) => {
     const manager = access.manager as Partial<Pick<typeof access.manager, 'defaultShellKind'>> & Pick<typeof access.manager, 'createSession'>;
     registerAgentRoutes(agents, {
@@ -1155,6 +1177,7 @@ export function agentLauncher(
       ...(opts.agentFiles ? { agentFiles: opts.agentFiles } : {}),
       ...(opts.dismissAgentFiles ? { dismissAgentFiles: opts.dismissAgentFiles } : {}),
       ...(opts.hosted ? { hosted: true } : {}),
+      ...(offer ? { offer } : {}),
       ...(typeof manager.defaultShellKind === 'function' ? { defaultShell: () => manager.defaultShellKind!() } : {}),
     });
   };

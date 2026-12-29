@@ -540,7 +540,9 @@ checks both before anything changes: it runs the target release's own
 release's configuration check or its ACL check fails (or is missing), naming the key. `/var/lib/halugraph/sites/` is
 left as it is; setting `publish_domain` again later serves the same sites. *(featured)* `featured.json` and the
 profiles' artist fields are left as they are: an older gateway ignores them, and the apex is a 302 again. A
-`publishing.max_featured` line must be removed first, like `project_templates`. A release from 0.1.0-3f75389 to the
+`publishing.max_featured` line must be removed first, like `project_templates`. *(brands)* To a release from before
+brands, remove `brand:`; a release that knows it but cannot use the brand pack is refused as well ("A brand of your
+own"). A release from 0.1.0-3f75389 to the
 last one before the container-egress uplink caps the uplink through an IFB device, which ornio's kernel lacks
 (`grep -c hlgup /opt/halugraph/releases/<r>/dist/server/cloud.mjs` prints a non-zero count). `release.sh --rollback`
 refuses one while `net_up_mbit` is set — in `limits` of `/etc/halugraph/cloud.yaml` or in an entry of
@@ -553,7 +555,7 @@ names no `ai-broker`.
 
 ```sh
 ls /opt/halugraph/releases
-sudoedit /etc/halugraph/cloud.yaml            # only to a release from before a key: remove publish_domain, publishing, ai, …; to an IFB-era release: net_up_mbit
+sudoedit /etc/halugraph/cloud.yaml            # only to a release from before a key: remove publish_domain, publishing, ai, brand, …; to an IFB-era release: net_up_mbit
 sudoedit /etc/halugraph/acl.yaml              # only to a release from before publishing: remove every publish: line (before halugraph AI: every ai_daily_usd:); to an IFB-era release: every net_up_mbit:
 sudo sh /opt/halugraph/current/deploy/ornio/release.sh --rollback <version>-<sha7>
 ```
@@ -1603,6 +1605,70 @@ sudo halugraph-cloud acl passwd bob
 ```
 
 Back on the newer release, remove the entry: until then it wins over the account.
+
+---
+
+## A brand of your own
+
+A site shows halugraph's name and look unless `cloud.yaml` names a **brand pack** (spec §13.18): a folder with `brand.yaml` and, if you want, a style
+sheet, a font, a logo, icons and a picture. `src/cloud/testing/samplePack/` is a complete example. ornio's own site has none. So far the public pages, the
+sign-in page's title and the gateway's messages follow the brand; the dashboard and the editor still say halugraph.
+
+**1. Check the pack** (any machine with this release; no root):
+
+```sh
+halugraph-cloud brand check ./sample-brand --strict
+```
+
+**2. Install it** beside the releases, one folder for each version of the pack. The gateway reads it as another user, so root
+owns it and everybody may read it (the AI broker is a third user). Not below `/home`, `/root` or `/tmp`: the services do not see those. **Needs the host owner's approval.**
+
+```sh
+sudo install -d -o root -g root -m 0755 /opt/sample-brand /opt/sample-brand/1
+sudo install -o root -g root -m 0644 ./sample-brand/* /opt/sample-brand/1/
+sudo ln -sfn 1 /opt/sample-brand/current
+sudo halugraph-cloud brand check /opt/sample-brand/current --strict
+```
+
+**3. Switch it on:** add `brand: /opt/sample-brand/current` to `/etc/halugraph/cloud.yaml`, ask doctor, then restart the gateway and the AI
+broker, which reads the pack too (only where it is enabled: the line below starts none). Workspaces keep running. **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud doctor --no-probe
+systemctl is-enabled --quiet halugraph-ai.service && sudo systemctl restart halugraph-ai.service
+sudo systemctl restart halugraph-gateway.service
+```
+
+A pack with a mistake that matters keeps the gateway from starting (`journalctl -u halugraph-gateway` says which), so do not restart while
+doctor's `brand` row fails. **A new version of the pack** is step 2 with the next number, then doctor and the same restarts; back is the link to the old
+number and the same restarts. **To take the brand off**, remove the line, then the same restarts. Do not leave the
+broker out: it keeps the old list, so an AI of the site that the new list adds stays off. (One the new list drops is closed by the gateway in any case.)
+
+**Which AIs the site offers.** `agents` in `brand.yaml`, in the order of the launcher, the first one preselected; without it all are offered:
+
+```yaml
+agents: [site, claude]      # site: the AI this site pays for (it still needs ai: in cloud.yaml); claude, codex, opencode: the user's own account
+```
+
+What to promise with it: your site offers and names only these AIs, and only they start from its buttons. A user who knows the terminal can run any
+program there with their own account. Your site never pays for that. Without `site` in the list the paid AI is off for everybody, also for people with a
+budget.
+
+The AI broker reads the pack too, so after a change of the list restart both. Then look at doctor's `brand-agents` row: before the
+restart it can fail with "the AI broker still runs with an older list". A running workspace keeps the old list for what it starts until it restarts, which
+the launcher offers. **Needs the host owner's approval.**
+
+```sh
+systemctl is-enabled --quiet halugraph-ai.service && sudo systemctl restart halugraph-ai.service
+sudo systemctl restart halugraph-gateway.service
+sudo halugraph-cloud doctor --no-probe
+```
+
+**Rollback to a release from before brands:** remove `brand:` first. That release refuses the key, and its wsd and AI broker read the same file.
+
+**A release that cannot use the pack** (a newer one may ask for a colour the pack lacks, an older one may not read its `format`): `release.sh` asks the
+release's own doctor before it switches, forward and back, and stops with "cannot use the brand pack". A new release then stays installed; repair the pack
+and run the `--rollback <release>` line it prints.
 
 ---
 

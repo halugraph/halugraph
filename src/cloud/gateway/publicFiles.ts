@@ -37,6 +37,9 @@
  *
  * *(featured, spec §13.16 Serving the apex)* The icons' answers are `FEATURED_ICON_ANSWERS` (frozen): the apex serves
  * the same bytes and headers while it shows the Featured page (`featuredHost.ts`).
+ *
+ * *(brands, spec §13.18)* A brand's icons take the place of the mark's, and its font and logo are more public files
+ * (`brandAssets.ts`).
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -44,6 +47,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { SNIFF_HEAD_BYTES, sniffAsset } from '../../server/assetSniff';
 import { DOWNLOAD_PAGE_PATH, MANIFEST_PATH, SIGNATURE_PATH } from '../../shared/desktop';
+import type { SiteBrand } from '../siteBrand';
 import type { Downloads } from './downloads';
 import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, ogImagePath, robotsTxt, sitemapXml } from './site';
 import { APPLE_TOUCH_ICON_PNG_BASE64, FAVICON_ICO_BASE64, SITE_ICON_SVG } from './siteIconData';
@@ -92,6 +96,9 @@ export function defaultOgDir(appRoot: string, fromSource: boolean): string | nul
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const MIB = 1024 * 1024;
 
+/** The first 16 hex digits of the SHA-256: how an address names its content. */
+export const contentHash = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+
 /** One picture: a regular file, a PNG of exactly `size`, at most `max` bytes; a reason otherwise. Never throws. */
 async function readPicture(dir: string, name: string, size: readonly [number, number], max: number): Promise<OgPicture | { reason: string }> {
   const file = path.join(dir, name);
@@ -134,7 +141,7 @@ async function readPicture(dir: string, name: string, size: readonly [number, nu
   const sniffed = sniffAsset({ head: bytes.subarray(0, SNIFF_HEAD_BYTES), size: bytes.length, name });
   if (sniffed.mime !== 'image/png') return { reason: `${name} is not a PNG (${sniffed.mime})` };
   if (sniffed.width !== size[0] || sniffed.height !== size[1]) return { reason: `${name} is ${sniffed.width} × ${sniffed.height}, not ${size[0]} × ${size[1]}` };
-  return { bytes, hash: createHash('sha256').update(bytes).digest('hex').slice(0, 16) };
+  return { bytes, hash: contentHash(bytes) };
 }
 
 /** The release's link-preview pictures in `dir` (see the module header). Never throws. */
@@ -169,17 +176,22 @@ export const FEATURED_ICON_PATHS = ['/favicon.svg', '/favicon.ico', '/apple-touc
 
 const icon = (type: string, body: Buffer, extra: Record<string, string> = {}): PublicAnswer => Object.freeze({ status: 200, headers: Object.freeze({ 'content-type': type, ...ICON, ...extra }), body });
 
+/** The answers of three icon files at their usual names; `svgCsp`: the policy of the SVG when it is opened by itself. */
+export function iconAnswers(i: { svg: Buffer; ico: Buffer; touch: Buffer }, svgCsp: string): ReadonlyMap<string, PublicAnswer> {
+  return new Map<string, PublicAnswer>([
+    ['/favicon.svg', icon('image/svg+xml', i.svg, { 'content-security-policy': svgCsp })],
+    ['/favicon.ico', icon('image/x-icon', i.ico)],
+    ['/apple-touch-icon.png', icon('image/png', i.touch)],
+    ['/apple-touch-icon-precomposed.png', icon('image/png', i.touch)],
+  ]);
+}
+
 /**
  * The halugraph mark's answers (the same for every deployment): the public host's, and *(featured, spec §13.16
  * Serving the apex)* the apex's while it shows the Featured page — the same bytes and headers (the apex adds its HSTS).
  * Frozen: shared by every answer.
  */
-export const FEATURED_ICON_ANSWERS: ReadonlyMap<string, PublicAnswer> = new Map<string, PublicAnswer>([
-  ['/favicon.svg', icon('image/svg+xml', ICON_SVG, { 'content-security-policy': "default-src 'none'" })],
-  ['/favicon.ico', icon('image/x-icon', ICON_ICO)],
-  ['/apple-touch-icon.png', icon('image/png', ICON_TOUCH)],
-  ['/apple-touch-icon-precomposed.png', icon('image/png', ICON_TOUCH)],
-]);
+export const FEATURED_ICON_ANSWERS: ReadonlyMap<string, PublicAnswer> = iconAnswers({ svg: ICON_SVG, ico: ICON_ICO, touch: ICON_TOUCH }, "default-src 'none'");
 const OG = { 'content-type': 'image/png', 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'cross-origin' };
 const DL_PREFIX = '/_/dl/';
 
@@ -210,14 +222,14 @@ function downloadAnswers(i: DownloadsInput): [string, PublicAnswer][] {
 }
 
 /** Every public answer of this gateway, built once at start (`publicUrl`, `auth` and whether there is a `signup:` from the configuration). */
-export function buildPublicFiles(o: { publicUrl: string; auth: 'github' | 'password'; og: OgImages | null; downloads?: DownloadsInput | null; signup?: boolean }): PublicFiles {
+export function buildPublicFiles(o: { publicUrl: string; auth: 'github' | 'password'; og: OgImages | null; downloads?: DownloadsInput | null; signup?: boolean; brand?: { words: SiteBrand; answers: ReadonlyMap<string, PublicAnswer> } | null }): PublicFiles {
   const base = o.publicUrl.replace(/\/+$/, '');
   const ogPath = o.og ? ogImagePath(o.og.x1.hash) : null;
   const text = (type: string, body: string): PublicAnswer => ({ status: 200, headers: { 'content-type': type, ...PRIVATE_TEXT }, body: Buffer.from(body, 'utf8') });
   const byPath = new Map<string, PublicAnswer>([
-    ['/robots.txt', text('text/plain; charset=utf-8', robotsTxt({ publicUrl: base, auth: o.auth, signup: o.signup }))],
+    ['/robots.txt', text('text/plain; charset=utf-8', robotsTxt({ publicUrl: base, auth: o.auth, signup: o.signup, brand: o.brand?.words }))],
     ['/sitemap.xml', text('application/xml; charset=utf-8', sitemapXml({ publicUrl: base, ogImageUrl: ogPath === null ? null : `${base}${ogPath}` }))],
-    ...FEATURED_ICON_ANSWERS,
+    ...(o.brand ? o.brand.answers : FEATURED_ICON_ANSWERS),
     ...(o.downloads ? downloadAnswers(o.downloads) : []),
   ]);
   const og = new Map<string, PublicAnswer>();

@@ -1632,6 +1632,19 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       }
     });
 
+    it('(brands, spec §13.18) the offered AIs of a start reach the project server as they came; without them no field', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      const root = await fakeProject('p1');
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), agents: ['codex', 'later', 'site'] } })).status).toBe(200);
+      expect(specOf(root).agents).toEqual(['codex', 'site']);
+      const root2 = await fakeProject('p2');
+      expect((await call('POST', '/control/projects/p2/start', { json: START('p2') })).status).toBe(200);
+      expect('agents' in specOf(root2)).toBe(false);
+      const root3 = await fakeProject('p3');
+      expect((await call('POST', '/control/projects/p3/start', { json: { ...START('p3'), agents: 'codex' } })).status).toBe(400);
+      expect(root3).toBeTruthy();
+    });
     it('a project start with ai writes opencode.json (0600) and the launcher (0700); the project server gets their paths; without ai they are removed', async () => {
       await hostFolders();
       await start({ ai: aiOptions() });

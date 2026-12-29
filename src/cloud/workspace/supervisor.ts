@@ -938,6 +938,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
       await seedGitconfigAtStart(opts.publicOrigin);
       const spec: ProjectServerSpec = { root, publicOrigin: opts.publicOrigin, maxAttachmentMb: opts.maxAttachmentMb, hosted: opts.hosted, previewBaseUrl: opts.previewBaseUrl, codexSandbox: opts.codexSandbox, diskStateFile };
       if (opts.push !== undefined) spec.push = opts.push; // auth: password — Push in the workspace (spec §13.8)
+      if (opts.agents !== undefined) spec.agents = opts.agents; // (brands, spec §13.18) what the launcher offers
       // (halugraph AI, spec §13.17) the OpenCode files of this start, when the options carry `ai` and the forwarder runs
       const files = await aiFilesFor(opts.ai);
       if (files) spec.ai = files;

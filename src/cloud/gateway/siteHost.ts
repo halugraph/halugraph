@@ -52,6 +52,8 @@ import { createFeaturedHost, type FeaturedHost } from './featuredHost';
 import { featuredApexOrigin } from './featuredPage';
 import { sendPage, SITE_PAGE_TEXT, siteErrorPage, siteIndexPage, siteNotFoundPage, type Page, type PageContext } from './pages';
 import { ifRangeAllows, lookupSiteFile, parseRange, parseSiteTarget, routeSitePath, servedSites, SITE_404_NAME, siteConditional, siteContentType, type ServedSite } from './siteRouting';
+import { siteBrand } from '../siteBrand';
+import type { PublicAnswer } from './publicFiles';
 
 /** Site answers streaming at once (spec §13.13 Serving, step 1); more → 503 `Retry-After: 5`. */
 export const MAX_SITE_RESPONSES = 128;
@@ -154,6 +156,8 @@ export interface SiteHostOptions {
   idleMs?: number;
   /** *(featured, spec §13.16)* The featured view: the apex serves the Featured page through featuredHost.ts (absent: its 302). */
   featured?: FeaturedViewSource;
+  /** *(brands)* The apex's icons (absent: the halugraph mark's). */
+  icons?: ReadonlyMap<string, PublicAnswer>;
 }
 
 export interface SiteHost {
@@ -168,10 +172,10 @@ export function createSiteHost(o: SiteHostOptions): SiteHost {
   const publish = o.config.publish;
   const publicUrl = o.config.publicUrl;
   // the gateway's pages here may be framed by the Featured page on the apex (spec §13.16 Headers)
-  const ctx: PageContext = { publicUrl, apex: featuredApexOrigin(publicUrl, publish.domain, o.config.previewPort) };
+  const ctx: PageContext = { publicUrl, brand: siteBrand(o.config), apex: featuredApexOrigin(publicUrl, publish.domain, o.config.previewPort) };
   const idleMs = o.idleMs ?? SITE_SEND_IDLE_MS;
   const slots = createSiteSlots({ max: o.maxResponses ?? MAX_SITE_RESPONSES, perClient: o.maxResponsesPerClient ?? MAX_SITE_RESPONSES_PER_CLIENT, perNetwork: o.maxResponsesPerNetwork ?? MAX_SITE_RESPONSES_PER_NETWORK });
-  const apex: FeaturedHost | null = o.featured ? createFeaturedHost({ config: o.config, sites: o.sites, view: o.featured, slots, rate: o.rate, clock: o.clock, log: o.log, idleMs }) : null;
+  const apex: FeaturedHost | null = o.featured ? createFeaturedHost({ config: o.config, sites: o.sites, view: o.featured, slots, rate: o.rate, clock: o.clock, log: o.log, idleMs, ...(o.icons ? { icons: o.icons } : {}) }) : null;
 
   // the login index: the store's own (rebuilt at most once a second), else a listing kept for a second
   let fallback: { at: number; byLogin: Map<string, UserProfile> } | null = null;

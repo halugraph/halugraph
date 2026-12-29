@@ -22,9 +22,10 @@
  * stopped a running OpenCode. The texts (`HALUGRAPH_AI_NOTE`, …) are pinned here; budget and refusal texts come
  * from `src/shared/halugraphAi.ts`. "halugraph AI" is always written with a lower-case "halugraph".
  */
-import type { AgentFilesInfo } from '../../shared/api';
+import { OFFERED_META, type AgentFilesInfo } from '../../shared/api';
 import type { CloudAiInfo, CloudMeResponse } from '../../shared/cloudApi';
 import { HALUGRAPH_AI, formatUsd, geminiDisplayName, isAiModel } from '../../shared/halugraphAi';
+import { OFFERED_AI_NAMES, parseOffer, type AgentOffer, type OfferedAi } from '../../shared/offeredAgents';
 import { escapeSitePath } from '../../shared/sitePaths';
 import type { AgentCli, AgentCliInfo, AgentPresence, TerminalAvailability, TerminalInfo } from '../../shared/types';
 import { AGENT_FILES_LIMITS, asAgentFilesInfo } from '../../shared/zipRules';
@@ -205,8 +206,14 @@ export function parseAgentsAvailable(body: unknown): AgentCliInfo[] {
  * (`loaded`: a check succeeded at least once); then only the CLIs that list contains, and Manual. An older server
  * knows only `claude` and `codex`, so it gets no OpenCode row. A loaded list with nothing usable in it (empty)
  * keeps every option rather than leave Manual alone (their states then read "Unknown").
+ * *(brands)* With `shown` (`shownOffer`) only its AIs, in its order; the site's own AI stands in the OpenCode row. Manual comes
+ * with any AI of the user's own. It can be empty.
  */
-export function offeredChoices(agents: readonly AgentCliInfo[] | null, loaded: boolean): LauncherChoice[] {
+export function offeredChoices(agents: readonly AgentCliInfo[] | null, loaded: boolean, shown: AgentOffer = null): LauncherChoice[] {
+  if (shown !== null) {
+    const clis = [...new Set(shown.map((a): AgentCli => (a === 'site' ? 'opencode' : a)))].filter((c) => !loaded || !agents || agents.length === 0 || agents.some((a) => a.id === c));
+    return shown.some((a) => a !== 'site') ? [...clis, 'manual'] : clis;
+  }
   if (!loaded || !agents || agents.length === 0) return [...LAUNCHER_CHOICES];
   return LAUNCHER_CHOICES.filter((c) => c === 'manual' || agents.some((a) => a.id === c));
 }
@@ -243,6 +250,81 @@ export function quickStartBlocker(choice: LauncherChoice, status: CliStatus | nu
     default:
       return null;
   }
+}
+
+// ---------------------------------------------------------------------------
+// *(brands, spec §13.18)* A site whose brand lists its AIs. Without a list (`null`) none of this is asked.
+// ---------------------------------------------------------------------------
+
+/** The list the gateway wrote into this page (`OFFERED_META`), null without one. */
+export function pageOffer(doc: Document | undefined = typeof document === 'undefined' ? undefined : document): AgentOffer {
+  const content = doc?.querySelector(`meta[name="${OFFERED_META}"]`)?.getAttribute('content');
+  return typeof content === 'string' ? parseOffer(content.split(' ')) : null;
+}
+
+/**
+ * What is offered when the page and the project server each have a list: what is in both, in the page's order. A project
+ * server started before a change of the brand can so neither bring an AI back nor offer one it would refuse.
+ */
+export function joinOffers(page: AgentOffer, server: AgentOffer): AgentOffer {
+  if (page === null || server === null) return page ?? server;
+  return page.filter((a) => server.includes(a));
+}
+
+/** The list for this account: without `site` once the gateway said that this account has no budget for it. No answer is no such word. */
+export function shownOffer<T extends AgentOffer>(offer: T, me: Pick<CloudMeResponse, 'ai'> | null): T | OfferedAi[] {
+  if (offer === null || me === null || me.ai) return offer;
+  return offer.filter((a) => a !== 'site');
+}
+
+/** The models OpenCode may start with, in the list's order. */
+export function listedAiChoices(shown: readonly OfferedAi[]): AiChoice[] {
+  return shown.flatMap((a): AiChoice[] => (a === 'site' ? ['halugraph'] : a === 'opencode' ? ['own'] : []));
+}
+
+/** The model shown before the user picks: the remembered one while it is offered, else the first that can start, else the first. */
+export function listedAiPreselection(remembered: AiChoice | null, choices: readonly AiChoice[], problem: boolean): AiChoice | null {
+  if (remembered && choices.includes(remembered)) return remembered;
+  return choices.find((c) => c === 'own' || !problem) ?? choices[0] ?? null;
+}
+
+/**
+ * The option selected before the user picks one: what this browser remembers while it is still offered (OpenCode: with the model it
+ * was started with), else the first entry of the list that can start now (`siteReady`: the site's own AI, offered and without a
+ * problem), else the first; null when there is none.
+ */
+export function listedChoice(o: { shown: readonly OfferedAi[]; remembered: LauncherChoice | null; rememberedAi: AiChoice | null; agents: readonly AgentCliInfo[] | null; siteReady: boolean }): LauncherChoice | null {
+  const rows = offeredChoices(o.agents, o.agents !== null, o.shown);
+  const models = listedAiChoices(o.shown);
+  if (o.remembered && rows.includes(o.remembered) && !(o.remembered === 'opencode' && o.rememberedAi && !models.includes(o.rememberedAi))) return o.remembered;
+  const canStart = (a: OfferedAi) => {
+    const cli = a === 'site' ? 'opencode' : a;
+    return rows.includes(cli) && cliStatus(o.agents?.find((x) => x.id === cli), false) === 'ready' && (a !== 'site' || o.siteReady);
+  };
+  const first = o.shown.find(canStart);
+  return first ? (first === 'site' ? 'opencode' : first) : (rows[0] ?? null);
+}
+
+/** `opencodeQuickChoice` with a list: the site's own AI only after a start from the card, whose note must have been seen. */
+export function listedQuickChoice(o: { choices: readonly AiChoice[]; offered: boolean; remembered: AiChoice | null; problem?: string }): OpencodeQuickChoice {
+  const kept = o.remembered && o.choices.includes(o.remembered) ? o.remembered : null;
+  const next = kept ?? listedAiPreselection(null, o.offered ? o.choices : o.choices.filter((c) => c === 'own'), !!o.problem);
+  if (next === 'own') return { start: 'own' };
+  if (!o.offered || next === null) return { blocked: HALUGRAPH_AI_NOT_OFFERED };
+  if (o.problem) return { blocked: o.problem };
+  return kept ? { start: 'halugraph' } : { blocked: HALUGRAPH_AI_READ_FIRST };
+}
+
+/** What the page offers and the project server, started before the brand changed, does not yet: a restart of the workspace brings it. */
+export function restartOfferText(missing: readonly OfferedAi[]): string {
+  const names = missing.map((a) => (a === 'site' ? HALUGRAPH_AI : OFFERED_AI_NAMES[a]));
+  const last = names.pop();
+  return names.length === 0 ? `${last}: restart your workspace to get it` : `${names.join(', ')} and ${last}: restart your workspace to get them`;
+}
+
+/** The one line in place of the launcher when a list leaves this account nothing to start. */
+export function nothingOfferedText(offer: readonly OfferedAi[], site: string): string {
+  return offer.includes('site') ? `${HALUGRAPH_AI} is not available to your account. Ask whoever runs ${site}.` : 'This site has no AI agent at the moment.';
 }
 
 // ---------------------------------------------------------------------------
@@ -305,6 +387,9 @@ export function saveChoice(root: string | undefined, choice: LauncherChoice, sto
 /** The model OpenCode starts with: halugraph AI (the workspace's launcher) or the artist's own. */
 export type AiChoice = 'halugraph' | 'own';
 
+/** The sub-choice's options, in this order. */
+export const AI_CHOICES: readonly AiChoice[] = ['halugraph', 'own'];
+
 export const HALUGRAPH_AI_LABEL = HALUGRAPH_AI;
 export const OWN_AI_LABEL = 'Your own AI';
 /** The sub-choice's own radiogroup, below the agents. */
@@ -313,6 +398,10 @@ export const AI_SUBCHOICE_LABEL = 'Model for OpenCode';
 export const HALUGRAPH_AI_CHOOSE_FIRST = 'Choose halugraph AI or your own AI for OpenCode in the Agent panel first.';
 /** One-click start of a remembered halugraph AI that is not offered now. */
 export const HALUGRAPH_AI_NOT_OFFERED = 'halugraph AI is not available right now — choose in the Agent panel.';
+/** *(brands)* The same on a site with a list of AIs: the note about the data comes first (it may offer no other AI to choose). */
+export const HALUGRAPH_AI_READ_FIRST = `Read what ${HALUGRAPH_AI} does with your data, then press Start.`;
+/** *(brands)* The site's own AI is listed, but the gateway did not say whether this account has it. */
+export const HALUGRAPH_AI_SILENT = `The site does not answer, so ${HALUGRAPH_AI} cannot start yet.`;
 /** Hosted, `me.ai` present, but this project server has no halugraph AI (started before `ai:`). */
 export const HALUGRAPH_AI_RESTART_HINT = 'halugraph AI: restart your workspace to get it';
 /** The toast's title and the notice's lead when halugraph AI stopped OpenCode. */

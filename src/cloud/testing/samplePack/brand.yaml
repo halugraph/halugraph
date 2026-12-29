@@ -1,0 +1,131 @@
+# A made-up brand: the sample of docs/spec.md §13.18 and the one the tests use. Copy it to start a pack of your own, then run
+#   halugraph-cloud brand check <folder> --strict
+format: 1
+name: Sample Studio
+site: studio.example.org
+ai_name: Sample AI
+wordmark:
+  - { text: Sample, tone: plain }
+  - { text: " Studio", tone: a }
+modes: [dark, light]
+colors:
+  dark:
+    page: "#0c0f13"
+    editor: "#101418"
+    sidebar: "#151a1f"
+    widget: "#1b2127"
+    text: "#e6eaee"
+    textSecondary: "#c3cad1"
+    textMuted: "#98a2ac"
+    textDisabled: "#66707a"
+    accent: "#5fb58a"
+    onAccent: "#08130d"
+    secondary: "#8fb7e8"
+    border: "#2a323a"
+    error: "#f28b82"
+    warning: "#e3b341"
+    info: "#8fb7e8"
+    success: "#5fb58a"
+    statusBar: "#151a1f"
+    statusBarBusy: "#2c6e4e"
+    statusBarText: "#e6eaee"
+    widgetBorder: "#3a444d"
+    input: "#1f262d"
+    inputBorder: "#6e7a85"
+    hover: "#222a31"
+    selection: "#24382f"
+    tabInactiveText: "#98a2ac"
+    nodeBg: "#1b2127"
+    nodeBorder: "#3a444d"
+    nodeDivider: "#2a323a"
+    minimapBg: "#151a1f"
+    canvasDots: "#2f3942"
+    fg: "#e6eaee"
+    strong: "#ffffff"
+    muted: "#98a2ac"
+    link: "#7cc9a2"
+    line: "#2a323a"
+    btn: "#5fb58a"
+    btnfg: "#08130d"
+    card: "#1b2127"
+    code: "#101418"
+    toneA: "#5fb58a"
+    toneB: "#8fb7e8"
+  light:
+    page: "#f6f8f9"
+    editor: "#ffffff"
+    sidebar: "#f1f4f6"
+    widget: "#ffffff"
+    text: "#1c2329"
+    textSecondary: "#3c4750"
+    textMuted: "#55616c"
+    textDisabled: "#8b96a0"
+    accent: "#1f6b47"
+    onAccent: "#ffffff"
+    secondary: "#24598f"
+    border: "#d5dce2"
+    error: "#b3261e"
+    warning: "#7a5600"
+    info: "#24598f"
+    success: "#1f6b47"
+    statusBar: "#f1f4f6"
+    statusBarBusy: "#1f6b47"
+    statusBarText: "#1c2329"
+    widgetBorder: "#c3ccd4"
+    input: "#ffffff"
+    inputBorder: "#7b8792"
+    hover: "#e9eef1"
+    selection: "#d7eade"
+    tabInactiveText: "#55616c"
+    nodeBg: "#ffffff"
+    nodeBorder: "#c3ccd4"
+    nodeDivider: "#d5dce2"
+    minimapBg: "#f1f4f6"
+    canvasDots: "#c3ccd4"
+    fg: "#1c2329"
+    strong: "#0c0f13"
+    muted: "#55616c"
+    link: "#1f6b47"
+    line: "#d5dce2"
+    btn: "#1f6b47"
+    btnfg: "#ffffff"
+    card: "#ffffff"
+    code: "#eaeef1"
+    toneA: "#1f6b47"
+    toneB: "#24598f"
+shape: { button: 8, input: 6, card: 10 }
+badge: { text: Beta, href: "https://studio.example.org/beta", note: null }
+links:
+  home: { label: Example Org, href: "https://www.example.org/" }
+  privacy: https://www.example.org/privacy
+  terms: https://www.example.org/terms
+attribution: true
+downloads: false
+reserved: [sample, sample-studio, example]
+texts:
+  landing.title: "{name} | Build small apps by saying what they do"
+  landing.description: "Say what you want to make. An AI agent builds it with you in {name}, right in your browser."
+  landing.imageAlt: "The {name} editor: the conversation on the left and the parts of an app wired together on a canvas."
+  landing.headline: { lead: "Say it. ", accent: "Shape it.", tail: " Try it." }
+  landing.sub: { lead: "Have a CD-Key? ", accent: "Create your account.", tail: "" }
+  landing.sub.closed: { lead: "For invited users of ", accent: "{name}", tail: "." }
+  landing.lede: "Tell the agent what you want to make. It builds the app with you, piece by piece, and you try it right here."
+  landing.lede.ownAgent: "Say what you want to make and build it piece by piece with your own {agents}. You try it right here."
+  landing.signIn: Sign in
+  landing.signUp: Sign up
+  landing.howTitle: How it works
+  landing.step1.term: Say it.
+  landing.step1: Tell the agent in plain words what you want.
+  landing.step1.ownAgent: Connect your AI agent once and tell it in plain words what you want.
+  landing.step2.term: Shape it.
+  landing.step2: The app is drawn as boxes and wires. Change the words in a box and the app changes with them.
+  landing.step3.term: Try it.
+  landing.step3: Your agent writes the code and the Preview runs it.
+  landing.step3.publish: Your agent writes the code and the Preview runs it. Publish puts it online for everyone.
+  landing.workspaceTitle: Your own workspace
+  landing.workspace: "Every account gets a private workspace in the cloud: your projects, terminals, an AI coding agent, and browsers to test with."
+  landing.notice: "Your projects live in an isolated workspace. The host's operator (root) can technically read every workspace's data, including the agents' credentials. {site} keeps no backups. Push or Download .zip is your backup."
+  signIn.title: "Sign in | {name}"
+  signIn.h1: "Sign in to {name}"
+  signUp.title: "Sign up | {name}"
+  signUp.h1: "Create your {name} account"

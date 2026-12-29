@@ -27,9 +27,9 @@ export class HttpError extends Error {
 /** What every GitHub-only feature answers with `auth: password` (spec §13.3: no GitHub App). */
 export const GITHUB_NOT_AVAILABLE = 'GitHub is not connected on this server';
 
-/** 409 `not-available`: a GitHub-only route or call with `auth: password`. */
-export function githubNotAvailable(): HttpError {
-  return new HttpError(409, GITHUB_NOT_AVAILABLE, 'This halugraph signs in with passwords; push from your project with your own git credentials.', 'not-available');
+/** 409 `not-available`: a GitHub-only route or call with `auth: password`. *(brands)* `say`: `SiteBrand.say`. */
+export function githubNotAvailable(say: (text: string) => string = (t) => t): HttpError {
+  return new HttpError(409, GITHUB_NOT_AVAILABLE, say('This halugraph signs in with passwords; push from your project with your own git credentials.'), 'not-available');
 }
 
 const BASE_HEADERS: Record<string, string> = {

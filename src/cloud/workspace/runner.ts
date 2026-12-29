@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { detectRunningInstance } from '../../server/instance';
 import { pidAlive, signalAll } from '../../server/terminal/killTree';
+import type { OfferedAi } from '../../shared/offeredAgents';
 import type { HostedInfo } from '../../shared/types';
 import type { Clock } from '../contracts';
 import type { CloudCommand } from '../entry';
@@ -45,6 +46,8 @@ export interface ProjectServerSpec {
    * (`HostedStartOptions.ai`).
    */
   ai?: ProjectServerAi;
+  /** *(brands, spec §13.18)* The AIs the launcher offers and starts (`HostedStartOptions.agents`); absent: all. */
+  agents?: OfferedAi[];
 }
 
 /** *(halugraph AI)* `ProjectServerSpec.ai`: the model, `<ai-dir>/opencode.json` and the launcher `<ai-dir>/opencode`. */

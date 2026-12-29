@@ -182,15 +182,17 @@ export const ARTIST_NAME_PROBLEM_TEXT = {
   noLetter: 'use at least one letter or digit',
   mixed: "don't mix Latin letters with Cyrillic, Greek, Armenian or Cherokee letters in one word",
   reserved: 'this name is reserved: it looks like halugraph or its staff',
+  /** *(brands, spec §13.18)* A name of the site's brand. */
+  brand: 'this name is reserved on this site',
 } as const;
 
 /**
  * Why an artist name is refused (the 400 hint and the dashboard's inline help), or null. The rules in order (spec §13.16
  * The artist-name rule): NFC and trimmed, 1…60 code points; nothing `cleanDisplayText` would remove or turn into a space,
  * and no more than 3 combining marks in a row; a letter or digit; no word mixing Latin with Cyrillic, Greek, Armenian or
- * Cherokee letters; not reserved (`artistNameSkeleton`).
+ * Cherokee letters; not reserved (`artistNameSkeleton`), *(brands)* nor holding one of `reserved` as words.
  */
-export function artistNameProblem(name: string): string | null {
+export function artistNameProblem(name: string, reserved: readonly string[] = []): string | null {
   const T = ARTIST_NAME_PROBLEM_TEXT;
   if (typeof name !== 'string') return T.noLetter;
   const s = trimWhite(name.normalize('NFC'));
@@ -203,6 +205,7 @@ export function artistNameProblem(name: string): string | null {
   if (!LETTER_OR_DIGIT_RE.test(s)) return T.noLetter;
   if (mixesAlphabets(s)) return T.mixed;
   if (isReserved(s)) return T.reserved;
+  if (reserved.some((w) => holdsWords(s, w))) return T.brand;
   return null;
 }
 
@@ -265,6 +268,13 @@ function isReserved(name: string): boolean {
   if (compact.includes('halugraph')) return true;
   if (skeleton.split(' ').includes('hlg')) return true;
   return onlyStaffWords(compact);
+}
+
+/** *(brands)* Whether the skeleton of `name` holds the words of `reserved` one after another, or is them written together. */
+function holdsWords(name: string, reserved: string): boolean {
+  const words = (s: string) => artistNameSkeleton(s).split(' ').filter(Boolean);
+  const [own, want] = [words(name), words(reserved)];
+  return want.length > 0 && (` ${own.join(' ')} `.includes(` ${want.join(' ')} `) || own.join('') === want.join(''));
 }
 
 /**

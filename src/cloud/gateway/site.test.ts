@@ -958,7 +958,7 @@ describe('site.ts stays pure (no I/O, no node:*; doctor and the gateway share it
   it('imports nothing but the escaping helper and (installers) the pure desktop rules', () => {
     const src = repoFile('src', 'cloud', 'gateway', 'site.ts');
     const imports = [...src.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
-    expect(imports).toEqual(['../../server/html', '../../shared/cloudApi', '../../shared/desktop']);
+    expect(imports).toEqual(['../../server/html', '../../shared/cloudApi', '../../shared/desktop', '../../shared/brand', '../../shared/brands/halugraph', '../siteBrand', './brandLook']);
     expect(src).not.toMatch(/from ['"]node:|\brequire\(|\bprocess\.|Date\.now|Math\.random|localeCompare|new Date\(/);
     // there is no PNG code here: the gateway and doctor use sniffAsset
     expect(src).not.toMatch(/IHDR|inflate|zlib/);

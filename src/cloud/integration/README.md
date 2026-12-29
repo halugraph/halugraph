@@ -41,6 +41,7 @@ the test process (`descendantProcesses`).
 npx vitest run src/cloud/integration          # Linux / macOS; skipped on Windows ("cloud mode is Linux-only (spec §13)")
 npx vitest run src/cloud/integration/git.test.ts
 npx vitest run src/cloud/integration/ai.test.ts   # (halugraph AI) the fake Gemini only
+npx vitest run src/cloud/integration/brandAgents.test.ts   # (brands) the AIs a pack lists; no agent CLI runs
 HALUGRAPH_TEST_OPENCODE=$(command -v opencode) npx vitest run src/cloud/integration/aiOpencode.test.ts   # opt-in
 ```
 

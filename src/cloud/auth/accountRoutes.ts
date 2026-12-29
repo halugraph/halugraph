@@ -24,6 +24,7 @@ import type { AuthContext } from './authContext';
 import { PASSWORD_MAX_BYTES, type PasswordAdmission } from './passwords';
 import { revocationBlocksLogin } from './revoke';
 import { findAccount, setPassword, SignupStoreError, updateSignup } from './signupStore';
+import { siteBrand } from '../siteBrand';
 
 const BUSY_RETRY_SEC = 5;
 
@@ -40,12 +41,13 @@ function readBody(body: unknown): { current: string; next: string } {
 export function accountRoutes(ctx: AuthContext): GatewayRoute[] {
   const { deps } = ctx;
   const host = new URL(deps.config.publicUrl).hostname;
+  const { say } = siteBrand(deps.config);
 
   const refuse = (status: number, error: string, code: string, o: { field?: string; retryAfterSec?: number; hint?: string } = {}) =>
     new HttpError(status, error, o.hint, code, { ...ctx.noStore, ...(o.retryAfterSec === undefined ? {} : { 'retry-after': String(o.retryAfterSec) }) }, o.field);
   const rateLimited = (sec: number) => refuse(429, `Too many attempts. Try again in ${Math.max(1, Math.ceil(sec / 60))} minute(s).`, 'cloud-rate-limited', { retryAfterSec: sec });
-  const busy = () => refuse(503, 'halugraph is busy', 'busy', { hint: 'Try again in a moment.', retryAfterSec: BUSY_RETRY_SEC });
-  const unavailable = () => refuse(503, 'Your password cannot be changed right now', 'cloud-accounts-unavailable', { hint: 'The list of accounts on this halugraph needs a repair by the administrator. Try again later.' });
+  const busy = () => refuse(503, say('halugraph is busy'), 'busy', { hint: 'Try again in a moment.', retryAfterSec: BUSY_RETRY_SEC });
+  const unavailable = () => refuse(503, 'Your password cannot be changed right now', 'cloud-accounts-unavailable', { hint: say('The list of accounts on this halugraph needs a repair by the administrator. Try again later.') });
   const accessRemoved = () => refuse(403, 'your access was removed', 'access-removed');
   const changedMeanwhile = () => refuse(409, 'Your password was changed meanwhile', 'password-changed', { hint: 'Sign in again with the newest one.' });
   const signInAgain = () => refuse(503, 'Your password was changed. Sign in with your new password.', 'cloud-signup-signin');
@@ -95,7 +97,7 @@ export function accountRoutes(ctx: AuthContext): GatewayRoute[] {
         const account = findAccount(draft, user.login);
         if (!account || account.blockedAt !== undefined) throw accessRemoved();
         if (account.password !== checked) throw changedMeanwhile();
-        if (!(await audit(c, user, 'ok'))) throw refuse(503, 'halugraph cannot record this action right now — try again later', 'audit-failed');
+        if (!(await audit(c, user, 'ok'))) throw refuse(503, say('halugraph cannot record this action right now — try again later'), 'audit-failed');
         audited = true;
         setPassword(draft, user.login, hash, new Date(deps.clock.now()).toISOString());
       });

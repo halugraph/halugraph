@@ -26,14 +26,18 @@
 import { escapeHtml } from '../../server/html';
 import { SIGNUP_META_NAME } from '../../shared/cloudApi';
 import { DOWNLOADS_BLOCK_ID, type DownloadsBlock } from '../../shared/desktop';
+import type { BrandLook } from '../../shared/brand';
+import { HALUGRAPH } from '../../shared/brands/halugraph';
+import { siteBrand, type SiteBrand } from '../siteBrand';
+import { colorScheme, themeColors } from './brandLook';
 
-export const SITE_NAME = 'halugraph';
-export const SITE_TITLE = 'halugraph — patch nodes, let an AI agent be the compiler';
-export const SITE_DESCRIPTION =
-  'A node editor for apps: wire nodes, describe each in plain words, and an AI coding agent turns the graph into a working web app.';
+/** *(brands, spec §13.18)* What every page of halugraph shares is its brand's (`src/shared/brands/halugraph.ts`). */
+const own = siteBrand({ publicUrl: 'https://halugraph.com' });
+export const SITE_NAME = HALUGRAPH.name;
+export const SITE_TITLE = own.text('landing.title');
+export const SITE_DESCRIPTION = own.text('landing.description');
 /** The picture's alt text: the landing page's `<img>`, `og:image:alt` and `twitter:image:alt`. */
-export const OG_IMAGE_ALT =
-  "The halugraph editor: the conversation with the agent on the left, nodes wired together on a dark canvas, and the Inspector on the right with the selected node's action in plain words.";
+export const OG_IMAGE_ALT = own.text('landing.imageAlt');
 
 const LANDING_SHARED = {
   lede: 'halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code, Codex or OpenCode — writes the code, builds the app and shows it in the Preview.',
@@ -109,9 +113,9 @@ function base(publicUrl: string): string {
 }
 
 /** robots.txt of the public host (spec §13.14): the landing page and the picture are public, `/_/` is not. */
-export function robotsTxt(o: { publicUrl: string; auth?: 'github' | 'password'; signup?: boolean }): string {
+export function robotsTxt(o: { publicUrl: string; auth?: 'github' | 'password'; signup?: boolean; brand?: SiteBrand }): string {
   return [
-    '# halugraph: the landing page and its picture are public; everything else needs a sign-in.',
+    `# ${(o.brand ?? own).brand.name}: the landing page and its picture are public; everything else needs a sign-in.`,
     'User-agent: *',
     'Allow: /_/og/',
     ...(o.auth === 'password' ? ['Allow: /_/signin'] : []),
@@ -328,18 +332,19 @@ ${image}  </url>
  * U+2028 and U+2029 written as `\u` escapes, so it can neither end the element nor open a comment. `image` and
  * `screenshot` only with a picture (`ogImageUrl`, absolute).
  */
-export function jsonLd(o: { publicUrl: string; version: string; ogImageUrl: string | null }): string {
+export function jsonLd(o: { publicUrl: string; version: string; ogImageUrl: string | null; brand?: SiteBrand }): string {
   const p = base(o.publicUrl);
+  const b = o.brand ?? own;
   const data = {
     '@context': 'https://schema.org',
     '@graph': [
-      { '@type': 'WebSite', '@id': `${p}/#website`, name: SITE_NAME, url: `${p}/`, inLanguage: 'en' },
+      { '@type': 'WebSite', '@id': `${p}/#website`, name: b.brand.name, url: `${p}/`, inLanguage: 'en' },
       {
         '@type': 'WebApplication',
         '@id': `${p}/#app`,
-        name: SITE_NAME,
+        name: b.brand.name,
         url: `${p}/`,
-        description: SITE_DESCRIPTION,
+        description: b.text('landing.description'),
         applicationCategory: 'DeveloperApplication',
         operatingSystem: 'Any',
         browserRequirements: 'Requires JavaScript',
@@ -370,17 +375,22 @@ export function downloadsDataBlock(block: DownloadsBlock): string {
   return `<script type="application/json" id="${DOWNLOADS_BLOCK_ID}">${scriptSafeJson(ordered)}</script>`;
 }
 
-/** The sign-in page's title in link previews: the dashboard's `SIGN_IN_TEXT.title` (a test compares them). */
-const SIGN_IN_SHARE_TITLE = 'Sign in to halugraph';
-/** *(spec §13.3 Sign-up with a CD-Key)* The sign-up page's: `SIGN_UP_TEXT.title` (a test compares them). */
-const SIGN_UP_SHARE_TITLE = 'Create your halugraph account';
-
 /**
  * *(spec §13.3 Sign-up with a CD-Key)* What the sign-in and sign-up pages know of the sign-up: whether it is open, and the storage a
  * new account gets. Follows their share tags; without `signup:` in cloud.yaml there is none.
  */
 export function signupMeta(o: { open: boolean; quotaGb: number }): string {
   return `<meta name="${SIGNUP_META_NAME}" content="${o.open ? 'open' : 'closed'}" data-storage-gb="${o.quotaGb}">`;
+}
+
+/** The `color-scheme` and `theme-color` tags: halugraph's two colours, or *(brands)* those of the brand's modes. */
+export function themeTags(look: BrandLook | null): string[] {
+  const themes = look === null ? (['dark', 'light'] as const).map((mode) => ({ mode, color: THEME_COLORS[mode] })) : themeColors(look);
+  const scheme = look === null ? 'dark light' : colorScheme(look);
+  return [
+    `<meta name="color-scheme" content="${scheme}">`,
+    ...themes.map((x) => `<meta name="theme-color" content="${x.color}"${themes.length === 1 ? '' : ` media="(prefers-color-scheme: ${x.mode})"`}>`),
+  ];
 }
 
 /**
@@ -392,28 +402,31 @@ export function signupMeta(o: { open: boolean; quotaGb: number }): string {
  * - `signup` *(sign-up)*: the same with its own title and `<P>/_/signup`.
  * Neither has the JSON-LD (`jsonLd`, which needs the release name) or anything scripted. Every attribute is escaped.
  */
-export function shareTags(o: { publicUrl: string; ogImageUrl: string | null; page: 'landing' | 'signin' | 'signup' }): string {
+export function shareTags(o: { publicUrl: string; ogImageUrl: string | null; page: 'landing' | 'signin' | 'signup'; brand?: SiteBrand }): string {
   const p = base(o.publicUrl);
   const landing = o.page === 'landing';
-  const title = landing ? SITE_TITLE : o.page === 'signup' ? SIGN_UP_SHARE_TITLE : SIGN_IN_SHARE_TITLE;
+  const b = o.brand ?? own;
+  const title = b.text(landing ? 'landing.title' : o.page === 'signup' ? 'signUp.h1' : 'signIn.h1');
+  const description = b.text('landing.description');
+  const alt = b.text('landing.imageAlt');
+  const [scheme, ...themes] = themeTags(b.brand.look);
   const url = landing ? `${p}/` : `${p}/_/${o.page}`;
   const meta = (attr: 'name' | 'property', key: string, content: string, extra = '') =>
     `<meta ${attr}="${key}" content="${escapeHtml(content)}"${extra}>`;
   const link = (rel: string, href: string, extra = '') => `<link rel="${rel}" href="${escapeHtml(href)}"${extra}>`;
   const img = o.ogImageUrl;
   return [
-    meta('name', 'description', SITE_DESCRIPTION),
+    meta('name', 'description', description),
     meta('name', 'robots', landing ? 'index, follow, max-image-preview:large' : 'noindex'),
-    ...(landing ? [link('canonical', url), meta('name', 'color-scheme', 'dark light')] : []),
-    meta('name', 'theme-color', THEME_COLORS.dark, ' media="(prefers-color-scheme: dark)"'),
-    meta('name', 'theme-color', THEME_COLORS.light, ' media="(prefers-color-scheme: light)"'),
+    ...(landing ? [link('canonical', url), scheme] : []),
+    ...themes,
     ...(landing ? [link('icon', '/favicon.ico', ' sizes="48x48"'), link('icon', '/favicon.svg', ' type="image/svg+xml"')] : []),
     link('apple-touch-icon', '/apple-touch-icon.png'),
     meta('property', 'og:type', 'website'),
-    meta('property', 'og:site_name', SITE_NAME),
+    meta('property', 'og:site_name', b.brand.name),
     meta('property', 'og:locale', 'en_US'),
     meta('property', 'og:title', title),
-    meta('property', 'og:description', SITE_DESCRIPTION),
+    meta('property', 'og:description', description),
     meta('property', 'og:url', url),
     ...(img === null
       ? []
@@ -422,11 +435,11 @@ export function shareTags(o: { publicUrl: string; ogImageUrl: string | null; pag
           meta('property', 'og:image:type', 'image/png'),
           meta('property', 'og:image:width', String(OG_SIZES.x1[0])),
           meta('property', 'og:image:height', String(OG_SIZES.x1[1])),
-          meta('property', 'og:image:alt', OG_IMAGE_ALT),
+          meta('property', 'og:image:alt', alt),
         ]),
     meta('name', 'twitter:card', img === null ? 'summary' : 'summary_large_image'),
     meta('name', 'twitter:title', title),
-    meta('name', 'twitter:description', SITE_DESCRIPTION),
-    ...(img === null ? [] : [meta('name', 'twitter:image', img), meta('name', 'twitter:image:alt', OG_IMAGE_ALT)]),
+    meta('name', 'twitter:description', description),
+    ...(img === null ? [] : [meta('name', 'twitter:image', img), meta('name', 'twitter:image:alt', alt)]),
   ].join('\n');
 }

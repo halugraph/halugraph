@@ -23,6 +23,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 import type { ActivityResponse, GitErrorCode, GitOperation, GitPullResult, GitRemoteInfo } from '../shared/api';
 import type { AdminAuditResponse, AdminOverviewResponse, AdminUserRow, AuditEntry, CloudAiInfo, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, CloudZipCheckResponse, FeaturedState, FeaturedUnpinReason, GithubReposResponse } from '../shared/cloudApi';
+import type { Brand } from '../shared/brand';
+import type { OfferedAi } from '../shared/offeredAgents';
 import type { AiPrice } from '../shared/halugraphAi';
 import type { SiteRefusal } from '../shared/sitePaths';
 import type { ZipRefusalInfo, ZipWarning } from '../shared/zipRules';
@@ -130,6 +132,13 @@ export interface CloudConfig {
    * the accounts made earlier are not merged into the ACL. A release older than this refuses the key.
    */
   signup?: SignupConfig | null;
+  /**
+   * *(brands, spec §13.18)* cloud.yaml `brand:`: the brand pack's folder (absolute). Absent = halugraph. A release older than
+   * brands refuses the key.
+   */
+  brandDir?: string;
+  /** The brand read from `brandDir` (`startGateway` sets it before it listens; `siteBrand` reads it). Absent = halugraph. */
+  brand?: Brand;
   /** The halugraph version of this gateway (from the bundle). */
   version: string;
 }
@@ -698,6 +707,8 @@ export interface SupervisorStartOptions {
    * files at each project start (when its forwarder runs); absent → no files, no halugraph AI in that project.
    */
   ai?: AiStartOptions;
+  /** *(brands, spec §13.18)* The AIs the site offers (`siteOffer`), only when its brand has a list; absent = all. */
+  agents?: OfferedAi[];
 }
 
 /** *(halugraph AI)* `SupervisorStartOptions.ai` (spec §13.17 Start options): checked by `asStartOptions` (a bad field → 400). */

@@ -91,6 +91,7 @@ import {
   type AiTokens,
 } from '../../shared/halugraphAi';
 import { aiNoBudgetCode, aiState, type AiState } from '../aiAccess';
+import { siteAi } from '../brandAgents';
 import { aiKeyMatches, aiSafetyId, googleKeyProblem } from '../aiKey';
 import { readIfExists, writeFileAtomic } from '../auth/files';
 import { createRateLimiter } from '../auth/rateLimit';
@@ -508,7 +509,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   const problem = upstreamOriginProblem(o.upstream.origin, o.remoteUpstream);
   if (problem) throw new Error(`createAiBroker: ${problem}`);
   const { config, clock, log } = o;
-  const ai: AiConfig | null = config.ai ?? null;
+  const ai: AiConfig | null = siteAi(config);
   const model = ai?.model ?? AI_DEFAULT_MODEL;
   const maxRequestBytes = ai?.maxRequestBytes ?? 50 * MIB;
   const t: AiBrokerTimeouts = { ...TIMEOUTS, ...(o.timeouts ?? {}) };
@@ -548,7 +549,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   function state(): AiState {
     const s = usage ? usage.state() : storeProblem;
     const store = s === 'ok' ? 'ok' : cleanAiText(String(s)).slice(0, AI_MAX_TEXT) || 'the usage store is not ok';
-    return aiState({ config: ai, key: kState, store, day: day() });
+    return aiState({ config: ai, unlisted: ai === null && !!config.ai, key: kState, store, day: day() });
   }
 
   // -----------------------------------------------------------------------------------------------------------

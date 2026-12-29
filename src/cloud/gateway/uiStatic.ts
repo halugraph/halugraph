@@ -12,7 +12,7 @@
  *     build, so a changed build is written again over it (round 4: `halugraph-cloud dev --data-dir` after a new
  *     `npm run build`), and its files are served with `Cache-Control: no-cache`, never as immutable;
  *   - `page(version, metas)`: that version's index.html with its relative asset URLs rewritten to
- *     `/_/ui/<version>/…`, plus the terminal-token and storage-scope metas (HTML-escaped), and the sha256 hashes of its
+ *     `/_/ui/<version>/…`, plus the terminal-token and storage-scope metas and, for a brand with a list of AIs, that list (HTML-escaped), and the sha256 hashes of its
  *     inline scripts for the CSP. An unknown version falls back to the current one;
  *   - *(spec §13.14)* `injectAfterCharset` / `replaceTitle`: the password-mode sign-in page's rewrite of the
  *     dashboard template (its share tags right after `<meta charset>`, its own `<title>`), done once by server.ts;
@@ -26,7 +26,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
-import { STORAGE_SCOPE_META, TERMINAL_TOKEN_META } from '../../shared/api';
+import { OFFERED_META, STORAGE_SCOPE_META, TERMINAL_TOKEN_META } from '../../shared/api';
+import type { AgentOffer } from '../../shared/offeredAgents';
 import { escapeHtml } from '../../server/html';
 import type { Clock } from '../contracts';
 import { inlineScriptHashes } from './csp';
@@ -186,7 +187,7 @@ export interface UiPage {
 export interface UiBuilds {
   readonly current: string;
   has(version: string): boolean;
-  page(version: string, metas: { terminalToken: string; storageScope: string }): Promise<UiPage>;
+  page(version: string, metas: { terminalToken: string; storageScope: string; offer?: AgentOffer }): Promise<UiPage>;
   /** Serve `/_/ui<rest>`: `rest` = "/<version>/<file>". false when there is no such file. */
   serve(req: IncomingMessage, res: ServerResponse, rest: string): Promise<boolean>;
 }
@@ -296,6 +297,7 @@ export async function installUiBuilds(o: InstallUiOptions): Promise<UiBuilds> {
         html: injectMetas(t.html, [
           [TERMINAL_TOKEN_META, metas.terminalToken],
           [STORAGE_SCOPE_META, metas.storageScope],
+          ...(metas.offer ? [[OFFERED_META, metas.offer.join(' ')] as [string, string]] : []),
         ]),
         scriptHashes: t.scriptHashes,
         version: v,
