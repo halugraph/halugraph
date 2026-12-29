@@ -130,6 +130,17 @@ describe('the landing page (spec §13.14 The landing page)', () => {
     expect(how3(undefined)).toBe(how3(false));
   });
 
+  it('(sign-up) while it is open, "Have a CD-Key? Sign up" stands under the button instead of the note; else not a byte changes', () => {
+    const plain = landingPage(lctx('password')).body;
+    const open = landingPage({ ...lctx('password'), signupOpen: true });
+    expectPublicPage(open);
+    expect(open.body).toContain('rel="nofollow">Sign in</a> <span class="signup">Have a CD-Key? <a href="/_/signup" rel="nofollow">Sign up</a></span></p>');
+    expect(open.body).not.toContain('For invited users only.');
+    expect(plain).not.toContain('.signup');
+    expect(landingPage({ ...lctx('password'), signupOpen: false }).body).toBe(plain);
+    expect(landingPage({ ...lctx('github'), signupOpen: true }).body).toBe(landingPage(lctx('github')).body);
+  });
+
   it.each(['github', 'password'] as const)('%s: every text of the spec\'s table, escaped, in document order', (auth) => {
     const p = landingPage(lctx(auth));
     expectPublicPage(p);

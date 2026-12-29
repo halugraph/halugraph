@@ -49,6 +49,15 @@
  * host, the LAN, the other probe or port 25, must reach api.github.com and DNS, and must show no /dev/nv*, CapEff 0,
  * NoNewPrivs 1, Seccomp 2, its own uid, a read-only /usr, and a failing mount / unshare -U.
  *
+ * *(spec §13.3 Sign-up with a CD-Key)* Skipped without `signup:` in cloud.yaml, except the last. What the accounts file holds comes from
+ * a child that dropped root (`auth/access.ts` `signupFacts`); doctor itself only lstats it (`signupFindings`, pure):
+ * * `signup-config` — warns for a quota below 3 GB, no `ai_daily_usd` while `ai.access: everyone`, and a reserved login
+ *   that is an account; * `signup-store` — fails for a file that is not regular, has the wrong owner or can be read by others, is
+ *   damaged or newer, or a child that failed; warns for a login with a password in the ACL as well (and the volume it would grow
+ *   to), and an ACL admin without a password who signed up; * `signup-capacity` — warns when the unused keys do not fit
+ *   the store's budget or its free disk; * `signup-off` — accounts exist but cloud.yaml has no `signup:`.
+ *   `facts.signup = {open, batches, keys, accounts, blocked, deleted}` (counts only).
+ *
  * *(spec §13.13)* Published sites, each skipped with "publish_domain unset" while publishing is off:
  * * `publish-config` — "publishing on <d>: access, N users may publish (ACL entries the access lets publish whose login
  *   can be a host), M sites, X MB"; warns with `access: everyone` (until <d> is on the Public Suffix List in stable
@@ -136,6 +145,7 @@ import { cleanAiText, formatUsd, priceFor, utcDay } from '../shared/halugraphAi'
 import { GOOGLE_KEY_MAX_BYTES, googleKeyProblem } from './aiKey';
 import { AI_USAGE_SCHEMA } from './ai/usage';
 import { AI_CONTROL_MAX_ANSWER_BYTES, AI_CONTROL_SOCKET, AI_SOCKET_DIR, AI_SOCKET_NAME, encodeControlRequest, parseControlAnswer, type HelloAnswer } from './ai/protocol';
+import type { SignupFacts, SignupFactsResult } from './auth/access';
 import type { AiConfig, BlockedHostRow, CloudConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { readDownloads, trustedDownloadKeys, type DownloadsResult } from './gateway/downloads';
@@ -197,6 +207,10 @@ export interface AclEntrySummary {
   /** *(spec §13.4)* The entry's network cap overrides (`net_down_mbit` / `net_up_mbit`), only when it sets them. */
   netDownMbit?: number;
   netUpMbit?: number;
+  /** *(spec §13.3 Sign-up with a CD-Key)* Whether the entry has a password hash, its role, and its `quota_gb` when it sets one. */
+  hasPassword?: boolean;
+  role?: 'admin' | 'user';
+  quotaGb?: number;
 }
 
 /** *(spec §13.13 sites-dir)* What a safe read of a gateway-owned file found (its content only when it is a regular file). */
@@ -217,6 +231,11 @@ export interface DoctorDeps {
    * *(spec §13.13)* `entries`: every entry's login, kind, pinned id and `publish` key (publish-config).
    */
   checkAcl(config: CloudConfig): Promise<{ error: string | null; users?: number; passwords?: { missing: string[]; invalid: { login: string; error: string }[] }; entries?: AclEntrySummary[] }>;
+  /**
+   * *(spec §13.3 Sign-up with a CD-Key)* What a child that dropped root says about the accounts file (`auth/access.ts`
+   * `signupFacts`): doctor itself never opens a file of the gateway for these checks. Absent: the checks cannot tell.
+   */
+  signupFacts?(configPath: string): Promise<SignupFactsResult>;
   /** Throws when the gateway's secrets do not load from `credDir`. */
   loadGatewaySecrets(config: CloudConfig, credDir: string): Promise<void>;
   fileInfo(file: string): Promise<FileInfo | null>;
@@ -859,6 +878,134 @@ export function blockedHostsFinding(p: {
   return { status: 'pass', detail };
 }
 
+// ------------------------------------------------------------------------------------------------ sign-up with a CD-Key
+
+const SIGNUP_CHECKS = [
+  ['signup-config', 'sign-up settings'],
+  ['signup-store', 'accounts made with a CD-Key'],
+  ['signup-capacity', 'room for the unused CD-Keys'],
+] as const;
+type SignupCheckId = (typeof SIGNUP_CHECKS)[number][0];
+
+/** Below this a new workspace cannot hold the largest template while a project is made from it (spec §13.8). */
+const SIGNUP_QUOTA_WARN_GB = 3;
+const SIGNUP_REPAIR =
+  'stop halugraph-gateway.service, keep the file as signup.json.bad, copy signup.json.prev over it (cp -p), run doctor again, start the gateway: the last change is lost, see "Repair signup.json" in deploy/ornio/README.md';
+
+/** lstat of the accounts file; its folder first, so a link in its place is reported and not walked through. */
+async function signupFileInfo(deps: DoctorDeps, dir: string, file: string): Promise<FileInfo | null> {
+  const folder = await deps.fileInfo(dir);
+  if (!folder || folder.isSymlink) return folder;
+  return deps.fileInfo(file);
+}
+
+/** The entries with those of the accounts made with a CD-Key, as far as publishing goes (`acl.ts` `mergeAccounts`). */
+function withSignedUp(entries: readonly AclEntrySummary[], accounts: SignupFacts['accounts'], signup: CloudConfig['signup']): AclEntrySummary[] {
+  if (!signup) return [...entries];
+  const byLogin = new Map(accounts.map((a) => [a.login, a]));
+  const out: AclEntrySummary[] = [];
+  for (const e of entries) {
+    const a = byLogin.get(e.login.toLowerCase());
+    byLogin.delete(e.login.toLowerCase());
+    if (!a || e.hasPassword !== false) out.push(e);
+    else if (a.state === 'active' && e.role !== 'admin') out.push({ ...e, publish: e.publish ?? signup.publish });
+  }
+  for (const a of byLogin.values()) if (a.state === 'active') out.push({ login: a.login, kind: 'password', ...(signup.publish === undefined ? {} : { publish: signup.publish }) });
+  return out;
+}
+
+/** `facts.signup` of `doctor --json`: counts, never a login or a key. */
+export function signupFactsSummary(f: SignupFacts) {
+  const sum = (k: 'unused' | 'used' | 'revoked' | 'expired') => f.batches.reduce((n, b) => n + b[k], 0);
+  return {
+    open: f.open,
+    batches: f.batches.length,
+    keys: { unused: sum('unused'), used: sum('used'), revoked: sum('revoked'), expired: sum('expired') },
+    accounts: f.accounts.length,
+    blocked: f.accounts.filter((a) => a.state === 'blocked').length,
+    deleted: f.deleted.length,
+  };
+}
+
+export interface SignupCheckInput {
+  config: Pick<CloudConfig, 'signup' | 'limits' | 'store' | 'ai' | 'publish'>;
+  facts: SignupFactsResult;
+  /** lstat of `path` (null: it does not exist yet). */
+  file: FileInfo | null;
+  path: string;
+  /** Who owns the data folder. */
+  dataUid: number | null;
+  aclEntries: readonly AclEntrySummary[] | null;
+  /** The store's free disk; null: unknown. */
+  freeBytes: number | null;
+}
+
+/** *(spec §13.3 Sign-up with a CD-Key, §13.12)* `signup-config`, `signup-store` and `signup-capacity` (pure; `signup:` is set). */
+export function signupFindings(i: SignupCheckInput): Record<SignupCheckId, { status: Finding['status']; detail: string; fix?: string }> {
+  const signup = i.config.signup!;
+  const gb = (bytes: number) => `${Math.round(bytes / GIB)} GB`;
+  const facts = i.facts.ok && i.facts.facts.problem === undefined ? i.facts.facts : null;
+  const quota = signup.limits.quotaGb ?? i.config.limits.quotaGb;
+
+  const conf: { detail: string; fix: string }[] = [];
+  if (quota < SIGNUP_QUOTA_WARN_GB) conf.push({ detail: `signup.quota_gb ${quota}: the largest template cannot be made in it`, fix: `set signup.quota_gb to ${SIGNUP_QUOTA_WARN_GB} or more` });
+  if (i.config.ai?.access === 'everyone' && signup.aiDailyUsd === undefined) conf.push({ detail: "no signup.ai_daily_usd: every new account gets ai.daily_usd_per_user of the budget all users share", fix: 'set signup.ai_daily_usd (0: no halugraph AI for them)' });
+  const reserved = (facts?.accounts ?? []).filter((a) => signup.reservedLogins.includes(a.login)).map((a) => a.login);
+  if (reserved.length > 0) conf.push({ detail: `signup.reserved_logins names an account that exists: ${reserved.join(', ')}`, fix: 'the account keeps its login; halugraph-cloud users delete removes it' });
+
+  const bad: string[] = [];
+  const f = i.file;
+  if (f) {
+    if (f.isSymlink) bad.push(`${i.path} (or its folder) is a symbolic link`);
+    else if (!f.isFile) bad.push(`${i.path} is not a regular file`);
+    else {
+      if (i.dataUid !== null && f.uid !== i.dataUid) bad.push(`${i.path} is owned by uid ${f.uid}, data_dir by uid ${i.dataUid}`);
+      if ((f.mode & 0o077) !== 0) bad.push(`${i.path}: mode ${(f.mode & 0o777).toString(8).padStart(4, '0')} (others can read it)`);
+    }
+  }
+  const ownerOnly = bad.length > 0 && f?.isFile === true && !f.isSymlink && facts !== null;
+  if (!i.facts.ok) bad.push(i.facts.error);
+  else if (i.facts.facts.problem !== undefined) bad.push(i.facts.facts.problem);
+
+  const warns: { detail: string; fix: string }[] = [];
+  const accounts = new Set(facts?.accounts.map((a) => a.login));
+  for (const e of i.aclEntries ?? []) {
+    const login = e.login.toLowerCase();
+    if (e.kind !== 'password' || !accounts.has(login)) continue;
+    if (e.hasPassword === false) {
+      if (e.role === 'admin') warns.push({ detail: `the ACL lists ${login} as an admin without a password, and ${login} signed up with a CD-Key: nobody can sign in as ${login}`, fix: `remove the ACL entry of ${login}, or give it a password with halugraph-cloud acl passwd once the account is deleted` });
+      continue;
+    }
+    if (e.hasPassword !== true) continue;
+    const grows = e.quotaGb === undefined && i.config.limits.quotaGb > quota ? `; ${login}'s volume grows to ${i.config.limits.quotaGb} GB at the next start` : '';
+    warns.push({ detail: `${login} has a password in the ACL and an account made with a CD-Key: only the ACL's counts${grows}`, fix: `remove the entry of ${login} from the ACL${grows === '' ? '' : `, or add quota_gb: ${quota} to it`}` });
+  }
+
+  const cap: { detail: string; fix: string }[] = [];
+  if (facts) {
+    const { allocatedBytes: have, budgetBytes: budget, unusedKeys } = facts.capacity;
+    const more = unusedKeys * quota * GIB;
+    if (have + more > budget)
+      cap.push({ detail: `${gb(have)} given out + ${unusedKeys} unused keys × ${quota} GB is more than the budget of ${gb(budget)}: the last keys get "no room"`, fix: 'raise store.budget_gb as far as the free disk allows, or retire volumes' });
+    if (i.freeBytes !== null && i.freeBytes - more < i.config.store.hostMinFreeGb * GIB)
+      cap.push({ detail: `${gb(i.freeBytes)} free − ${unusedKeys} unused keys × ${quota} GB is below store.host_min_free_gb (${i.config.store.hostMinFreeGb} GB): no workspace could start`, fix: `free disk under ${i.config.store.images}, or revoke keys` });
+  }
+
+  // what a new account may do, as publishing.access and ai.access read the entry's keys (publishAccess.ts, aiAccess.ts)
+  const { publish, ai } = i.config;
+  const may = [
+    ...(publish ? [(publish.access === 'everyone' ? signup.publish !== false : signup.publish === true) ? 'may publish' : 'may not publish'] : []),
+    ...(ai ? [signup.aiDailyUsd === undefined || signup.aiDailyUsd === 'default' ? (signup.aiDailyUsd === 'default' || ai.access === 'everyone' ? 'halugraph AI as everyone else' : 'no halugraph AI') : signup.aiDailyUsd === 0 ? 'no halugraph AI' : `$${signup.aiDailyUsd} of halugraph AI a day`] : []),
+  ];
+
+  const warnOr = (w: { detail: string; fix: string }[], ok: string) => (w.length > 0 ? { status: 'warn' as const, detail: w.map((x) => x.detail).join('; '), fix: w.map((x) => x.fix).join('; ') } : { status: 'pass' as const, detail: ok });
+  return {
+    'signup-config': warnOr(conf, `${signup.open ? 'open' : 'closed'}, ${[`${quota} GB for a new account`, ...may].join(', ')}`),
+    'signup-store': bad.length > 0 ? { status: 'fail', detail: bad.join('; '), fix: ownerOnly ? `chown the file to the owner of data_dir and chmod 0600 ${i.path}` : SIGNUP_REPAIR } : warnOr(warns, facts ? `${facts.accounts.length} account${facts.accounts.length === 1 ? '' : 's'}, ${facts.capacity.unusedKeys} unused key${facts.capacity.unusedKeys === 1 ? '' : 's'}` : ''),
+    'signup-capacity': facts ? warnOr(cap, `${gb(facts.capacity.allocatedBytes)} of ${gb(facts.capacity.budgetBytes)} given out, ${facts.capacity.unusedKeys} unused keys × ${quota} GB fit`) : { status: 'skip', detail: 'the accounts cannot be read (see signup-store)' },
+  };
+}
+
 /** *(spec §13.4)* Which directions of the network caps something asks for (`netCapsNeeded`). */
 export interface NetCapsNeeded {
   down: boolean;
@@ -1269,6 +1416,16 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   const inspectSites = () => (sitesInspection ??= inspectSitesDir(deps, sitesDir));
 
   const passwordMode = config.auth === 'password';
+  // (spec §13.3 Sign-up with a CD-Key) asked once, and only when there is something to ask about
+  const signupDir = `${config.dataDir}/gateway`;
+  const signupPath = `${signupDir}/signup.json`;
+  const signupInfo = passwordMode ? await signupFileInfo(deps, signupDir, signupPath).catch(() => null) : null;
+  const signupAsk: SignupFactsResult | null =
+    passwordMode && (config.signup || signupInfo)
+      ? await (deps.signupFacts ? deps.signupFacts(o.configPath) : Promise.resolve({ ok: false as const, error: 'not asked' })).catch((e: unknown) => ({ ok: false as const, error: (e as Error).message }))
+      : null;
+  const signupAccounts = signupAsk?.ok && signupAsk.facts.problem === undefined ? signupAsk.facts.accounts : [];
+  const signedUp = new Set(config.signup ? signupAccounts.map((a) => a.login) : []);
   const noApp = 'auth: password — no GitHub App (spec §13.3 Password sign-in)';
   if (passwordMode) {
     warn('auth', 'password sign-in (auth: password)', 'password sign-in is meant for demos: the ACL holds password hashes, there is no GitHub account behind a login, and Push needs each user’s own git credentials in their workspace', 'for real users create the GitHub App and set auth: github with github: in cloud.yaml (spec §13.3, deploy/ornio/README.md)');
@@ -1286,20 +1443,42 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
         if (pw.invalid.length > 0) {
           fail('acl-passwords', 'ACL password hashes', pw.invalid.map((i) => `${i.login}: ${i.error}`).join('; '), `set a new password: ${pw.invalid.map((i) => `halugraph-cloud acl passwd ${i.login}`).join('; ')}`);
         }
-        if (pw.missing.length > 0) {
-          warn('acl-passwords', 'ACL password hashes', `${pw.missing.join(', ')} ${pw.missing.length === 1 ? 'has' : 'have'} no password and cannot sign in`, `set one: ${pw.missing.map((l) => `halugraph-cloud acl passwd ${l}`).join('; ')} (or remove the entry)`);
+        // (spec §13.3 Sign-up with a CD-Key) a login that signed up has its password in the accounts file
+        const missing = pw.missing.filter((l) => !signedUp.has(l.toLowerCase()));
+        if (missing.length > 0) {
+          warn('acl-passwords', 'ACL password hashes', `${missing.join(', ')} ${missing.length === 1 ? 'has' : 'have'} no password and cannot sign in`, `set one: ${missing.map((l) => `halugraph-cloud acl passwd ${l}`).join('; ')} (or remove the entry)`);
         }
-        if (pw.invalid.length === 0 && pw.missing.length === 0) pass('acl-passwords', 'ACL password hashes', 'every user has a usable hash');
+        if (pw.invalid.length === 0 && missing.length === 0) pass('acl-passwords', 'ACL password hashes', 'every user has a usable hash');
       }
     }
   });
+
+  // (spec §13.3 Sign-up with a CD-Key) the accounts made with a CD-Key
+  if (!config.signup) {
+    for (const [id, title] of SIGNUP_CHECKS) skip(id, title, 'no signup: in cloud.yaml');
+    await guard('signup-off', 'accounts made with a CD-Key', async () => {
+      if (!signupAsk) return;
+      if (!signupAsk.ok || signupAsk.facts.problem !== undefined) return warn('signup-off', 'accounts made with a CD-Key', `cloud.yaml has no signup:, and what ${signupPath} holds cannot be read: ${signupAsk.ok ? signupAsk.facts.problem : signupAsk.error}`, SIGNUP_REPAIR);
+      const n = signupAsk.facts.accounts.length;
+      if (n > 0) warn('signup-off', 'accounts made with a CD-Key', `${n} account${n === 1 ? '' : 's'}, but cloud.yaml has no signup:, so nobody can sign in with ${n === 1 ? 'it' : 'them'} (their data stays)`, 'put the signup: block back (open: false keeps sign-up closed) and restart halugraph-gateway.service');
+    });
+  } else {
+    const f = signupFindings({ config, facts: signupAsk ?? { ok: false, error: 'not asked' }, file: signupInfo, path: signupPath, dataUid: (await deps.fileInfo(config.dataDir).catch(() => null))?.uid ?? null, aclEntries, freeBytes: await deps.statfs(config.store.images).then((s) => s.bavail * s.bsize, () => null) });
+    for (const [id, title] of SIGNUP_CHECKS) {
+      const x = f[id];
+      if (x.status === 'pass') pass(id, title, x.detail);
+      else if (x.status === 'skip') skip(id, title, x.detail);
+      else (x.status === 'fail' ? fail : warn)(id, title, x.detail, x.fix ?? '');
+    }
+    if (signupAsk?.ok && signupAsk.facts.problem === undefined) facts.signup = signupFactsSummary(signupAsk.facts);
+  }
 
   // (spec §13.13) who may publish, and what the sites hold
   if (!pub) skip('publish-config', 'publishing', PUBLISH_OFF);
   else {
     await guard('publish-config', `publishing on ${pub.domain}`, async () => {
       const { summary, featuredPins } = await inspectSites();
-      const may = aclEntries === null ? null : aclEntries.filter((e) => publishLoginProblem(e.login, pub.domain) === null && (pub.access === 'everyone' ? e.publish !== false : e.publish === true)).length;
+      const may = aclEntries === null ? null : withSignedUp(aclEntries, signupAccounts, config.signup).filter((e) => publishLoginProblem(e.login, pub.domain) === null && (pub.access === 'everyone' ? e.publish !== false : e.publish === true)).length;
       const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
       const facts = [
         `publishing on ${pub.domain}: access ${pub.access}`,
@@ -1994,7 +2173,7 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
       }
       if (!robotsSitemaps(text).includes(`${P}/sitemap.xml`)) problems.push(`robots.txt has no line Sitemap: ${P}/sitemap.xml`);
       if (problems.some((p) => p.startsWith('robots.txt'))) fixes.add(FIX_ROBOTS);
-      const ours = new Set(robotsTxt({ publicUrl: P, auth: config.auth }).split('\n').map((l) => l.trim()));
+      const ours = new Set(robotsTxt({ publicUrl: P, auth: config.auth, signup: Boolean(config.signup) }).split('\n').map((l) => l.trim()));
       const extra = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '' && !ours.has(l));
       if (extra.length) notes.push(`robots.txt has ${extra.length} line${extra.length === 1 ? '' : 's'} the gateway did not write (Cloudflare's managed robots.txt?): ${extra.slice(0, 8).map((l) => JSON.stringify(l.slice(0, 80))).join(', ')}${extra.length > 8 ? ', …' : ''}`);
     }
@@ -2395,6 +2574,9 @@ export function realDoctorDeps(): DoctorDeps {
   const runner = execRunner();
   return {
     loadConfig: async (f) => (await import('./config')).loadCloudConfig(f),
+    async signupFacts(configPath) {
+      return (await import('./auth/access')).signupFacts(configPath);
+    },
     async checkAcl(config) {
       const acl = await import('./auth/acl');
       // with its kind, as the gateway reads it: a password file must not be readable by others (spec §13.3)
@@ -2411,6 +2593,8 @@ export function realDoctorDeps(): DoctorDeps {
         ...(u.publish !== undefined ? { publish: u.publish } : {}),
         ...(u.overrides.netDownMbit !== undefined ? { netDownMbit: u.overrides.netDownMbit } : {}),
         ...(u.overrides.netUpMbit !== undefined ? { netUpMbit: u.overrides.netUpMbit } : {}),
+        // (spec §13.3 Sign-up with a CD-Key) what signup-store compares with the accounts; never the hash
+        ...(config.auth === 'password' ? { hasPassword: u.password !== undefined, role: u.role, ...(u.overrides.quotaGb !== undefined ? { quotaGb: u.overrides.quotaGb } : {}) } : {}),
       }));
       if (config.auth !== 'password') return { error: null, users: parsed.acl.users.length, entries };
       // auth: password — every entry needs a usable hash (the parser already refuses a malformed one; checked again

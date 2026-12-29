@@ -6345,7 +6345,7 @@ npm, generated apps). Every workspace is treated as hostile, and four invariants
    not by halugraph counting. *(halugraph AI)* Money is the one exception: halugraph AI's daily budgets are halugraph's
    own counting (§13.17), backed by the owner's settings at Google (a daily request quota, a monthly spend cap).
 
-M7 is for **invited users** listed in the ACL. The shared vendor kernel is the residual risk: open sign-up
+M7 is for **invited users**: listed in the ACL, or given a CD-Key (§13.3). The shared vendor kernel is the residual risk: open sign-up
 needs the `runsc` (gVisor) runtime (§13.4) and a new security review.
 
 ### 13.1 Architecture
@@ -6383,7 +6383,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `dist/server/cloud.mjs` (package.json `bin.halugraph-cloud`). It is not a `halugraph` subcommand, because
   `halugraph cloud` already starts the project in `./cloud` (§5.1). Subcommands: `gateway`, `wsd`,
   `workspace` (the supervisor), `project-server` (internal), `doctor`, `acl check [file]`,
-  `users {list,revoke,rebind,retire}`, `workspaces {list,stop,stop-all}`, `volume {check,shrink}`,
+  `users {list,revoke,rebind,retire}`, `users {passwd,delete}` and `cdkeys {create,list,revoke}` (§13.3 Sign-up with a CD-Key), `workspaces {list,stop,stop-all}`, `volume {check,shrink}`,
   `audit verify`, `dev` (§13.11), *(installers)* `downloads --check <dir> [--release <R>]` (§13.9), *(halugraph AI)*
   `ai-broker` (the broker, §13.17) and `ai usage [--day <YYYY-MM-DD>] [--json]` (read-only, root). Every subcommand
   takes `--config <cloud.yaml>` (default `/etc/halugraph/cloud.yaml`; *(halugraph AI)* `ai-broker`'s default is its
@@ -6594,6 +6594,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 | `GET /_/auth/login?return=<path>` | starts the GitHub login (§13.3); already signed in, with no return or return `/` (the landing page's link) → 302 `/<login>/`. *(`auth: password`)* 302 `/_/signin[?return=]`; already signed in → 302 to the account for any return (§13.3 Password sign-in) |
 | `GET /_/auth/callback` | the GitHub callback |
 | `GET /_/signin?return=<path>` | *(`auth: password`)* the sign-in page (the dashboard build); signed in → 302 to the account (§13.3) |
+| `GET /_/signup?return=<path>` | *(`auth: password` with `signup:`)* the sign-up page (the dashboard build); signed in → 302 to the account; without `signup:` 404 (§13.3 Sign-up with a CD-Key) |
+| `POST /_/auth/signup` | *(the same)* JSON `{key, login, password, return?}` → 200 `{redirect}` and a new session (§13.3 Sign-up with a CD-Key) |
 | `POST /_/auth/password` | *(`auth: password`)* JSON `{login, password, return?}` → a new session (§13.3 Password sign-in) |
 | `POST /_/api/logout` | JSON; ends the session (there is no GET logout) |
 | `/_/api/…` | the gateway's JSON API (`src/shared/cloudApi.ts`); identity from the session only. *(M7, zip)* Two answers are not JSON: `GET /_/api/downloads/<token>` answers a `.zip`, and `PUT /_/api/operations/<id>/upload` takes one (§13.15) |
@@ -6765,7 +6767,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     `GET /_/auth/callback` does not exist (404); with `auth: github` neither does `POST /_/auth/password`.
     The body: strings only, login ≤ 100 characters, password ≤ 1024 bytes (else 400). Success → a **new**
     session (§13.3 Sessions; a session of another user at that browser ends first), 200 `{redirect}` (the
-    validated `return`, else `/<login>/`; `return` never points under `/_/auth` or `/_/signin`). Failures are
+    validated `return`, else `/<login>/`; `return` never points under `/_/auth`, `/_/signin` or `/_/signup`). Failures are
     JSON `ApiError`s: an unknown login, a wrong password and an entry without a hash all answer the same 401
     `cloud-password-wrong` "Wrong login or password" after the same work (an unknown login is checked against
     a dummy hash with the ACL's usual parameters), so logins cannot be probed; 429 `cloud-rate-limited`; 503
@@ -6912,7 +6914,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `X-Halugraph-Client-IP` (set by Apache from `CF-Connecting-IP`, §13.9), used only for rate limits and the
   audit log, never for identity; a missing or unparsable value counts as the bucket `unknown`.
 * **Admins** (`role: admin`, pinned by id) see `/_/admin/`: users, usage, running workspaces, host memory and
-  disk, the ACL as loaded with its status, the audit log tail. They can end a user's sessions and stop a
+  disk, the ACL as loaded with its status, the CD-Keys (Sign-up with a CD-Key, below), the audit log tail. They can end a user's sessions and stop a
   workspace. They can **not** open anyone's dashboard, project UI, terminals or files. Destructive actions
   (retire, grow, shrink, rebind) are CLI-only on the host.
 
@@ -6924,6 +6926,119 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   an hour. `users rebind` leaves `revocations/<id>.rebind.json`, a separate file, so a rebind never lifts a
   revoke. `users`, `audit verify` and `users retire` started as root read the ACL and the session key and
   open wsd's admin.sock first, then drop for good to the data folder's owner and check that root is gone.
+
+#### Sign-up with a CD-Key
+
+*(M7, sign-up: implemented.)* With `auth: password` and `signup:` in cloud.yaml (§13.9), a person who has a CD-Key can make an account. Without
+`signup:` nothing here applies, except that accounts that exist keep counting disk.
+
+* **Keys** (`src/shared/cdKey.ts`). 25 characters of `BCDFGHJKMNPQRTVWXY3479`, shown in five groups with hyphens: random ones
+  and a check character. Case, spaces and hyphens do not matter when a key is typed. A key makes one account. Keys are made in
+  **batches** named after their note, `friends-1`; a key is named by its number, `friends-1 #17`. States: `used`, else `revoked`,
+  else `expired`, else `unused`.
+* **The file** `data_dir/gateway/signup.json` (0600, the data folder's owner, at most 4 MiB, 5000 keys): `{schema: 1, revision,
+  batches: [{id, note, createdAt, expiresAt?, keys: [{n, sha256, used?: {login, at}, revokedAt?}]}], accounts: [{login,
+  password, createdAt, batch, key, quotaGb, passwordChangedAt?, blockedAt?, retiredAt?}], deleted: [{login, deletedAt,
+  quotaGb, retiredAt?}]}`. Of a key only SHA-256(`halugraph-cdkey-v1:` + its 25 characters) is stored; passwords are
+  scrypt hashes as in acl.yaml. The reader is strict: an unknown field, a login or a key twice, or a form that is not
+  exactly this makes the file damaged. Gateway and host commands write under the lock `signup.lock`: read, change, check, save
+  the bytes just read as `signup.json.prev`, then one atomic rename. A key and the account it makes are one write. The lock
+  names its process with the boot and its start time, so one left by a crash or a power cut is taken over by the next writer,
+  by one only, also when the number belongs to another process by then.
+* **Who may sign in** is acl.yaml with the accounts merged in, for the gateway and for the host commands alike:
+
+  | acl.yaml | account | result |
+  |---|---|---|
+  | no entry | yes | the account: `role: user`, the limits of `signup:` |
+  | no entry, or one without a password | blocked or deleted | denied |
+  | an entry with a password | any | the entry alone; the account's password does not work |
+  | `role: user` without a password | yes | the account's password; each limit, `publish` and `ai_daily_usd`: the entry's, else `signup:`'s, else the site's |
+  | `role: admin` without a password | yes | nobody can sign in, and no session of the account is an admin's (also without `signup:`) |
+
+  An account is never an admin. A new password ends its sessions like one of acl.yaml; its revocation fingerprint is
+  login and hash, so changed `signup:` values never lift a revoke. `acl-loaded` is audited only when acl.yaml changed. While
+  acl.yaml is invalid its last valid version stays in force for the sessions that exist (above), but with the accounts as they are
+  now: a deletion, a new password or a block ends sessions within 15 s all the same. New sign-ins wait for the repair.
+* **A damaged file** never stops the gateway and never locks out acl.yaml's users. While it cannot be used, sign-ins
+  that would answer 401 answer 503 `cloud-accounts-unavailable`, the same for every login. The last good accounts and
+  blocks stay in force for sessions that exist; after a restart there are none, so signed-up people are denied until the file is
+  repaired (an acl.yaml entry without a password admits nobody meanwhile), no revoke marker is removed, and their featured works are
+  hidden but not unpinned (§13.16, `unknown`). Admins see it on the admin page (`acl.accountsProblem`), the host in `doctor`. The
+  gateway never uses `.prev` by itself: that could give back a used key or a blocked person.
+* **Host commands** (they drop root before they open the file):
+  * `cdkeys create --count <1–500> --note <text> --out <file> [--expires YYYY-MM-DD]` writes the keys to a **new** file
+    (0600, never over an existing one) and prints only where. The file is on disk before the hashes are stored; when a step fails
+    it is emptied. The keys are never shown again. `--expires` counts through that UTC day.
+  * `cdkeys list [<batch>] [--json]`: counts per batch; with a batch each key's number, state, login and time.
+  * `cdkeys revoke <batch> [--key <n>]…` ends unused keys. Accounts already made stay.
+  * `users passwd <login>`: a new password, read like `acl passwd`'s. The only thing that lifts a block; when it fails, a
+    person who was locked out stays so.
+  * `users revoke <login>` also blocks the account in the file, before it leaves its marker; the block stays through an
+    older release and a cloud.yaml without `signup:`. It works for an account that never signed in. When acl.yaml has a
+    password for the login that entry counts, and the command says so: the revoke stands until the entry changes, and for a
+    login that never signed in, which no marker can name, it exits 1 because they can still sign in.
+  * `users delete <login> --yes`: the account is gone, its data stays, its login is never given out again. It keeps counting
+    the quota it had then: that of an acl.yaml entry with a password (`limits.quota_gb` without its own) when it is more.
+  * `users retire <login>` refuses an account that may still sign in. Afterwards the account counts no disk, also when its workspace
+    never started (wsd answers `not-found`). A later sign-in, through an acl.yaml entry, makes a new image, which counts: once the
+    entry is gone, retire the login again.
+  * `acl passwd <login>` refuses a login that signed up (`users passwd` is the command), and a **new** entry gets
+    `quota_gb: <signup.quota_gb>` when that differs from `limits.quota_gb`. It stays root, so it asks a child that
+    drops root (`cdkeys list --json`; no key and no hash in the answer) and changes nothing when the child cannot tell.
+* **Disk** (§13.5): an account counts its quota from the moment it is made.
+* **Changing the password** (`src/cloud/auth/accountRoutes.ts`; the dashboard's **Password** card, shown while `/_/api/me` has
+  `passwordChange: true`, which is for a login whose password is the account's). `POST /_/api/account/password {current,
+  next}` → 200 `{ok: true}` and a new session cookie: this browser stays signed in, every other session of the user ends
+  at once. In order: `next` has at least 10 characters, is not the login and not a CD-Key (400 `cloud-password-weak`); the person
+  is still allowed (403); the password is the account's, not acl.yaml's (409 `not-available` "Your password is set by the
+  person who runs <host>."); `current` is right, checked within the sign-in's own limits for the login (429) and its checker
+  (503 `busy`). A wrong one is **403** `cloud-password-wrong` "That is not your current password", never a 401, which means
+  signed out. The hash is stored under the lock only while the account still has the one that was checked (else 409) and is
+  not blocked (403); the audit line comes first and without it nothing changes (503). Then the ACL is read again and the new
+  session starts, younger than that load, so the revocation sweep keeps it. When the session cannot be made the
+  answer is 503 `cloud-signup-signin` "Your password was changed. Sign in with your new password."
+* **The admin page's CD-Keys card** (`GET /_/api/admin/cdkeys` → `AdminCdKeysResponse`; admins only, else 404; 404 without
+  `signup:`): each batch in one line, "friends-1 · friends · 23 of 100 used · made 2026-12-29", opened to its keys by number with
+  state, login and time. View only; never a key or a hash. A file that cannot be used is `problem`. The Users table shows
+  "CD-Key friends-1 #17" under a login that signed up (`AdminUserRow.cdKey`).
+* **The sign-up page** `GET /_/signup[?return=<path>]` (`src/dashboard/SignUpPage.tsx`): served like `/_/signin` (§13.14), with
+  the title `Sign up — halugraph`. Signed in → 302 to the account; without `signup:` 404. **CD-Key**, **Login name**,
+  **Password** with **Show**, **Create account**; it says that no e-mail address is asked for, who can read the workspace, that there are
+  no backups, and the storage. The key is one input: dashes come by themselves, a pasted key may have spaces or none,
+  and a pasted line of a key list becomes its key. The page checks the key's form and check character, the login's form and
+  the password itself, so a typing mistake costs no request. A refusal about one field stands under it and the field gets the
+  focus; the fields stay as they are, the password too, except after an error the page does not know. `cloud-cdkey-used`
+  and `cloud-signup-signin` link the sign-in.
+  * Only with `signup:`, `/_/signin` and `/_/signup` carry `<meta name="halugraph-signup" content="open|closed"
+    data-storage-gb="5">` (the storage of a new account) right after their share tags.
+  * **Open**: the landing page says "Have a CD-Key? **Sign up**" under its button instead of "For invited users only.", and
+    the sign-in page "Use your login and password." and "Have a CD-Key? **Sign up**". **`open: false`**: those are as without
+    `signup:`, and `/_/signup` says "Sign-up is closed right now." with a link to the sign-in.
+* **The sign-up** `POST /_/auth/signup` `{key, login, password, return?}` (`src/cloud/auth/signupRoutes.ts`) → 200 `{redirect}`
+  and a session. After the checks of every mutating request (§13.6), in this order:
+  1. The shape (400); `open: false` → 403 `cloud-signup-closed`.
+  2. The sign-in's per-address `login` limits → 429 `cloud-rate-limited` (not audited).
+  3. The key. Its form (400 `cloud-cdkey-format`), then its hash in the file: 403 `cloud-cdkey-unknown`, 409
+     `cloud-cdkey-used`, 403 `cloud-cdkey-ended`. A stranger without an unused key learns nothing about logins and never
+     reaches scrypt.
+  4. 20 attempts an hour per key → 429. Then the address tokens of step 2 go back, so people behind one address do not
+     use up each other's attempts; when the key's attempts are spent the tokens stay taken.
+  5. The login (400 `cloud-login-form`, 409 `cloud-login-taken` when reserved) and the password (400 `cloud-password-weak`: fewer
+     than 10 characters, control characters, over 1024 bytes, the login, or a CD-Key).
+  6. The ACL and the accounts, read again: 503 `cloud-acl-invalid`, `cloud-accounts-unavailable` or `cloud-profile-damaged` (a
+     profile that names no login); a login that is taken → 409 `cloud-login-taken`, one text for every reason.
+  7. The store budget (§13.5) → 503 `cloud-store-full`.
+  8. A place in the password checker (§13.3 Password sign-in) → 503 `busy`, `Retry-After`; then the hash.
+  9. **The commit**: the key, the login and the room checked again under the lock, the audit line, one rename. Before it nothing
+     changed and the key is unused, which the 503 texts say. An audit log that cannot be written stops it.
+  10. The profile and the session. When they fail: 503 `cloud-signup-signin` "Your account was created. Sign in with your new
+      login and password."
+* **Logins** for a sign-up (`src/shared/signupLogin.ts`): 3 to 30 of `a-z0-9-` with a letter, no hyphen at the ends and no
+  two in a row; not reserved (`halugraph` anywhere, publishing's reserved hosts, staff words, `signup.reserved_logins`); not
+  taken by an ACL entry, a profile, an account or a deleted one, and not a look-alike of one (`i`/`1`/`l`, `0`/`o`, `5`/`s`,
+  `rn`/`m`, `vv`/`w`, hyphens).
+* **Routes** (contracts in `src/shared/cloudApi.ts`; served only with `signup:`, else 404): `POST /_/auth/signup`, `POST
+  /_/api/account/password` and `GET /_/api/admin/cdkeys`. Refusals carry a code of Appendix A.5 and, when they are about one input, `field`.
 
 ### 13.4 Workspaces: isolation and limits
 
@@ -7607,6 +7722,11 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   the host's free space every 60 s and below `store.host_min_free_gb` (100) starts no workspace and refuses
   uploads, compiles and new projects for everyone (507). (When the host's disk is full, writes into every
   mounted sparse image fail at once as I/O errors.)
+* **What counts.** Every profile: with the quota the ACL gives, or `limits.quota_gb` when the user is no longer in
+  it (their image stays). An account made with a CD-Key (§13.3) counts its own quota also while it is blocked or deleted or
+  cloud.yaml has no `signup:`, and before its first sign-in; nothing after `users retire`,
+  unless they signed in again since (then as a user no longer in the ACL). The admin page shows the same sum.
+  Images never shrink, so do not lower `limits.quota_gb` on a running deployment: the sum would count too little.
 * **Usage** comes from `statfs` of the mount (`wsd usage`), never from a tree walk and never from the
   workspace: every 60 s while running, and for the dashboard. Bytes and inodes; the higher ratio counts:
   < 80 % `ok`; ≥ 80 % `warn` (dashboard and a UI banner); ≥ 95 % `critical` (a toast at every UI load);
@@ -8861,16 +8981,24 @@ firewall: { extra_blocked: [],          # e.g. the host's public address when it
             extra_blocked_hosts: [fg.nilware.io, tkd.nilware.io] }
                                         # extra_blocked_hosts: DNS names (≤ 50) whose current IPv4 addresses no workspace may
                                         # reach; wsd looks them up every 60 s and keeps the last ones when a lookup fails (§13.4)
-limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
+limits:     { quota_gb: 5, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
               max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100, net_up_mbit: 20 }
                                         # max_attachment_mb ≤ 95; net_*_mbit: Mbit/s per workspace, to / from it (unset = no
                                         # cap; the host ↔ workspace traffic is not counted); ornio's line is 1000 / 500
+                                        # quota_gb: 5 is for a new deployment (without the key: 50). Do not lower it on a running
+                                        # one: images never shrink, and the gateway would count too little for existing users
 limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8,
               net_down_mbit: 1000, net_up_mbit: 500 }
 capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_available_gb: 3,
               max_concurrent_jobs: 2 }
 idle:       { stop_after_min: 30, unattended_max_h: 8 }
 sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
+# signup:                               # sign-up with a CD-Key (§13.3); auth: password only; absent = no sign-up
+#   open: true                          # false: no new accounts; existing ones keep working
+#   quota_gb: 5                         # default 5; also cpus, memory_gb, pids, max_projects, max_running_projects, net_*_mbit
+#   ai_daily_usd: 1                     # as in acl.yaml; absent = as everyone else
+#   # publish: false                    # as in acl.yaml; absent = as publishing.access says
+#   # reserved_logins: [press, jobs]    # more names nobody may take, at most 200
 project_templates:                      # New project → Start from (§13.8); Empty project is always first
   - { id: haluworld, title: haluworld, description: "The halugraph showcase: four audiovisual worlds with an attract mode.",
       repo: "https://github.com/halugraph/haluworld.git" }   # halugraph's public showcase; delete or add your own
@@ -9044,7 +9172,12 @@ in order, against doctor's own lookup, §13.4) and the network limits (`net-modu
 the kernel modules, `nsenter` and the host settings the configured caps need — cloud.yaml's and the ACL's —, every
 running workspace's bridge and container against its caps, both trees installed on the probe workspace); the
 store
-(allocated vs budget, the host's free space); memory (MemTotal, MemAvailable, committed limits); TLS (the
+(allocated vs budget, the host's free space); with `signup:` (§13.3) `signup-config` (warns: a quota below 3 GB, no
+`ai_daily_usd` while `ai.access: everyone`, a reserved login that is an account; it names the storage, publishing and halugraph AI of a new account), `signup-store` (fails: not a regular file,
+wrong owner, readable by others, damaged, newer; warns: a login with a password in the ACL as well, an ACL admin without a
+password who signed up) and `signup-capacity` (warns: the unused keys do not fit the budget or the free disk), without it
+`signup-off` (accounts that cannot sign in); `--json`: `facts.signup = {open, batches, keys, accounts, blocked, deleted}`;
+memory (MemTotal, MemAvailable, committed limits); TLS (the
 certificates' names and expiry, a handshake without a client certificate fails); end to end through
 Cloudflare (`/_/health` answers with this version and a `cf-ray` header; a random preview host reaches the
 gateway — its 401 page for a visitor without a cookie (§13.7 Preview access), or the 404 page of a gateway from before
@@ -9124,6 +9257,11 @@ Authenticated Origin Pulls certificate — and, for publishing, the publish zone
 (§13.13 Deployment). A test checks that the blocks quoted in this section equal the files
 in `deploy/ornio/`.
 
+* **`signup:`** (§13.3 Sign-up with a CD-Key; only with `auth: password`, else a startup error; absent = no sign-up): `open` (default
+  true; false = no new accounts, existing ones keep working), `quota_gb` (default 5) and the ACL's other limit keys with the
+  ACL's bounds (absent = `limits`), `ai_daily_usd` and `publish` as in acl.yaml, `reserved_logins` (at most 200). The values
+  apply to every signed-up account, now and later. A release from before sign-up refuses the block: remove it before a rollback
+  to one; signed-up people then cannot sign in, their data and `signup.json` stay.
 * **More configuration rules.** `firewall.extra_blocked_hosts` holds at most 50 host names (letters, digits, hyphens
   and dots, two labels or more, lower-cased, a trailing dot dropped; an IP address belongs in `extra_blocked`), none
   twice. `limits.net_down_mbit` / `net_up_mbit` and their `limits_max` are whole Mbit/s from 1 to 10000; a cap above its
@@ -9160,7 +9298,7 @@ in `deploy/ornio/`.
   admin, acl, shutdown, outdated, user, restart) / `workspace-refused` (capacity, firewall, store, maintenance) /
   `workspace-failed`; `volume-created` / `volume-grown` (reported by wsd in its `ensure_workspace` answer) /
   `volume-check-failed` / `volume-retired`; host-CLI stops, the host CLI's site takedowns (`sites unpublish`,
-  `block`, `unblock`, §13.13) and *(featured)* its featured pins (`sites pin`, `unpin`, and the unpins of `sites
+  `block`, `unblock`, §13.13), its CD-Keys and accounts (below) and *(featured)* its featured pins (`sites pin`, `unpin`, and the unpins of `sites
   unpublish` / `block` / `users retire`, §13.16) leave a host-audit record the gateway writes; `usage-threshold`;
   `project-created` (from a template the reason ends in ` (template <id>)`, §13.8; *(M7, zip)* from a `.zip` in
   ` (upload)` or ` (upload, <rule>)`, §13.15) / `project-renamed` / `project-trashed`; *(M7, zip)* `project-downloaded`
@@ -9179,6 +9317,11 @@ in `deploy/ornio/`.
   minute per user, the rest counted into `aggregated: N refusal(s) in the minute from <time> (<codes>)`) /
   `ai-upstream-failed` (failed, target `google`, at most once per 10 minutes, `<status> <Google's status>`, never
   Google's text) / `ai-usage-reset` (ok, target `everyone`, the operator restarted a day after a damaged usage file);
+  §13.3 Sign-up with a CD-Key: `account-created` (target `login <login>`, reason `CD-Key friends-1 #17`) / `signup-refused` (reason
+  `<code>: …`, the key by batch and number when known, the login only after a valid key; those that need no valid key at
+  most a few per network, the rest counted, as for the sign-in; never for the address limit) / `account-password-changed` (the user; also refused with `cloud-password-wrong`), and from the host commands `cdkeys-created` / `cdkeys-revoked` (target `batch
+  friends-1`, how many) / `account-password-set` / `account-blocked` / `account-deleted` (target `login <login>`; never a
+  key, a password or a hash);
   `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
   Metadata refusals, reason `origin-missing` / `origin-mismatch` / `fetch-site-<cross-site|same-site|none>`
   or `fetch-site-other`; a signed-in preview hand-off or completion for an id the user does not own, reason
@@ -9194,7 +9337,7 @@ in `deploy/ornio/`.
   `terminal-opened` write refuses the upgrade).
 * The chain starts at HMAC('') for the very first line and continues across month files. Retention removes
   files older than 12 months and records the new start in an HMAC'd `audit/audit-anchor.json`. A torn last
-  line from a crash is cut before the next write. Token-like strings and long mixed-case base64url runs are
+  line from a crash is cut before the next write. Token-like strings, anything shaped like a CD-Key and long mixed-case base64url runs are
   redacted.
 * Never logged: tokens, cookies, `code`, `state`, the workspace key, terminal input or output, request
   bodies, preview hand-off tokens and state hashes, the preview access and state cookies, *(M7, zip)* download
@@ -9543,7 +9686,7 @@ graph; no request left the server's origin; the Agent panel shows the example co
 `--stdout` writes exactly one PNG; the CLI stops its own server and
 Chromium and removes its temp world.
 
-**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>]`** starts the fake GitHub and a
+**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>] [--signup]`** starts the fake GitHub and a
 `process` gateway on `hlg.localhost` (the port is also the preview port; a given data folder is kept; previews on
 `<id>.hlgpv.localhost`, or with `--preview-same-site` on `<id>.hlg.localhost`, the same site, like ornio) with two fake users, alice
 (1001, admin) and bob (1002), and the fake App installations alice/synth-sketches, alice/drum-machine and
@@ -9552,7 +9695,8 @@ bob/first-app — for trying cloud mode on a development machine (the wip build'
 page shows a picture (from the sources there is none by default, §13.14). With
 `--auth password` it signs in with passwords instead (alice / `alice-demo`, bob / `bob-demo`, printed at the
 start; no fake GitHub; the banner suggests `git init --bare ~/hlg-demo.git` for Push), and Push goes to a bare
-repository on the machine the user names (§13.8 password mode). In both modes New project → Start from offers
+repository on the machine the user names (§13.8 password mode). `--signup` (only with `--auth password`) opens the sign-up
+and prints three new CD-Keys at each start (§13.3 Sign-up with a CD-Key; `e2e/cloud/cloud-signup.spec.ts`). In both modes New project → Start from offers
 **haluworld**, a sample project the harness serves over anonymous, read-only smart HTTP on loopback
 (`DEV_TEMPLATES`; the banner's `Template:` line; the harness's `startCloudHarness({templates})`, e2e's
 `startCloud({templates})`) — the real one on GitHub is configured on ornio. A data folder first used with the other
@@ -10748,12 +10892,13 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 | `GET /favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` | the halugraph mark | none | `public, max-age=86400` |
 | `GET /_/og/editor-<16 hex>.png` | an editor screenshot of this release | none | `public, max-age=31536000, immutable` |
 | `GET /_/signin` (`auth: password` only) | signed out: the sign-in page with share tags, not indexable; signed in: 302 to the account (§13.3 Password sign-in, Already signed in) | `noindex, nofollow` | `no-store` |
+| `GET /_/signup` (`auth: password` with `signup:` only) | the sign-up page, the same way (§13.3 Sign-up with a CD-Key) | `noindex, nofollow` | `no-store` |
 | *(installers)* `GET /_/download` | the downloads page: every file of `<D>`, size, SHA-256, what halugraph needs, updates, uninstall, what the checksums protect | `noindex, nofollow` | `no-store` |
 | *(installers)* `GET /install.sh` | the release's install script (§14.4), `text/plain; charset=utf-8` | `noindex, nofollow` | `no-store` |
 | *(installers)* `GET /_/dl/latest.json`, `/_/dl/latest.json.sig` | the manifest and its signature (§14.7, §14.8) | `noindex, nofollow` | `no-store` |
 | *(installers)* `GET /_/dl/<16 hex>/<name>` | a package of `<D>`, `content-disposition: attachment` | `noindex, nofollow` | `public, max-age=31536000, immutable` |
 
-* These answers accept GET and HEAD only, and ignore the query string — except `/_/signin` at a signed-in browser,
+* These answers accept GET and HEAD only, and ignore the query string — except `/_/signin` and `/_/signup` at a signed-in browser,
   whose 302 follows its `return` (the validated path, `/` → `/<login>/`).
 * `/` answers the landing page to everyone — signed out, signed in, or with a session the ACL no longer admits — and
   never redirects. It is the same bytes for every visitor (it never depends on the session, which is not even read for
@@ -10841,7 +10986,7 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 | lede | `halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code, Codex or OpenCode — writes the code, builds the app and shows it in the Preview.` | same |
 | *(installers)* the downloads section and the "or" line | `DOWNLOADS_TEXT` (Downloads, below) | same |
 | sign-in link | `Sign in with GitHub` | `Sign in` |
-| next to it (muted) | `For invited users only.` | same |
+| next to it (muted) | `For invited users only.` | same; while the sign-up is open (§13.3) instead, under the button: `Have a CD-Key?` **Sign up** → `/_/signup` (`rel="nofollow"`) |
 | `<ALT>` (the `img` alt, `og:image:alt`, `twitter:image:alt`) | `The halugraph editor: the conversation with the agent on the left, nodes wired together on a dark canvas, and the Inspector on the right with the selected node's action in plain words.` | same |
 | how h2 | `How it works` | same |
 | how 1 | `<strong>Patch.</strong> Drop nodes from the Library — buttons, sliders, sound, canvases, shaders — and wire them together.` | same |
@@ -10984,6 +11129,10 @@ landing page and `/_/download` have them). The gateway rewrites the cached templ
   replaces the first `<title>` only. The page `<title>` is `SIGN_IN_PAGE_TITLE`
   of `server.ts`.
 
+*(sign-up)* `/_/signup` is made the same way, with `<title>` `Sign up — halugraph` (`SIGN_UP_PAGE_TITLE`), `og:title` = `Create your
+halugraph account` (`SIGN_UP_TEXT.title`, kept equal by a test) and `og:url` = `<P>/_/signup`. With `signup:` both pages also carry the
+tag `halugraph-signup` of §13.3; without it the landing page, the sign-in page and robots.txt are byte for byte as before.
+
 *(installers)* **The dashboard and admin pages' data block** (never the sign-in page's): with `<D>` installed, the
 gateway adds one data block right after their `<meta charset>` (no share tags):
 `<script type="application/json" id="hlg-downloads">{"windows":{"href":"/_/dl/<16 hex>/<name>","size":<bytes>},"installSh":"<P>/install.sh","all":"/_/download","macosPreview":true}</script>`
@@ -11051,7 +11200,7 @@ Disallow: /_/
 Sitemap: <P>/sitemap.xml
 ```
 
-* With `auth: password`, `Allow: /_/signin` follows `Allow: /_/og/`.
+* With `auth: password`, `Allow: /_/signin` follows `Allow: /_/og/`; with `signup:` then `Allow: /_/signup`.
 * **Rule order.** `Allow: /_/og/` comes before `Disallow: /_/`. That gives the right answer both for bots that take
   the first match and for bots that take the longest match.
 * **No `Disallow: /`** with an `Allow: /$`. A parser without `$` support (RFC 9309 requires it, older bots lack it)
@@ -12371,7 +12520,8 @@ in memory: `current()` is memoised for a second and rebuilt at once after this g
   2. `siteStateOf({publish, decision, profile, blocked, projectId})` is `served`; otherwise its state:
      `project-gone` (no profile, or the project record is gone: an orphan), `access` (the ACL no longer admits the
      owner), `login` (the login can't be a host, e.g. parked as `_unbound-<id>` by `users rebind`), `blocked`,
-     `not-allowed` (publishing access removed), or `unknown` (the ACL could not be read).
+     `not-allowed` (publishing access removed), or `unknown` (the ACL could not be read, or the accounts of §13.3 Sign-up with a CD-Key could
+     not since the start and one may be what lets the owner in).
   3. The index holds a site for the project id; otherwise `not-published`.
   4. The owner did not opt out (`noFeature`); otherwise `opted-out`.
   5. The live site's version is the pin's approved `version`; otherwise `changed`.
@@ -15435,8 +15585,14 @@ decisive but has no description — the agent goes by the action).
 | `cloud-volume-check-failed` | `e2fsck -p` could not repair a user's image; the workspace is not started |
 | `cloud-firewall-missing` | `wsd` could not install or find its firewall rules; every workspace is stopped (§13.4) |
 | `cloud-net-limits-missing` | *(journal)* `wsd` could not reinstall a workspace's bandwidth caps (§13.4 Network speed); that workspace is stopped |
-| `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in) |
-| `cloud-profile-damaged` | a user profile cannot be used (damaged, unreadable, newer schema) and this sign-in may concern it — its own, one that may hold its login, or (for a first login or a rename) one whose login cannot be read; 503 "Sign-in is paused" until the profile is repaired |
+| `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in); 403 "That is not your current password" when a password is changed (§13.3 Sign-up with a CD-Key) |
+| `cloud-accounts-unavailable` | *(sign-up)* `gateway/signup.json` cannot be used: sign-ins that would be refused, and sign-ups, answer 503 until it is repaired (§13.3 Sign-up with a CD-Key) |
+| `cloud-cdkey-format`, `cloud-cdkey-unknown`, `cloud-cdkey-used`, `cloud-cdkey-ended` | *(sign-up)* the CD-Key is not complete (400), does not exist here (403), made an account already (409), or was revoked or expired (403) |
+| `cloud-login-form`, `cloud-login-taken` | *(sign-up)* the login does not have the form (400), or is taken, reserved or too like one that is (409, one text for all) |
+| `cloud-password-weak` | *(sign-up, a password change)* fewer than 10 characters, or the login or the CD-Key itself (400) |
+| `cloud-signup-closed` | *(sign-up)* `signup.open: false` (403) |
+| `cloud-signup-signin` | *(sign-up, a password change)* the account was made, or the password changed, but the session was not: sign in (503) |
+| `cloud-profile-damaged` | a user profile cannot be used (damaged, unreadable, newer schema) and this sign-in may concern it — its own, one that may hold its login, or (for a first login or a rename) one whose login cannot be read; 503 "Sign-in is paused" until the profile is repaired; *(sign-up)* a profile that names no login: 503 "Sign-up is paused" (§13.3) |
 | `cloud-preview-token` | a preview host's callback refused a hand-off token: malformed, a bad MAC, expired, already used, minted before the gateway's last start, for another preview, a missing, unsigned or different state cookie, not a navigation, or its session ended or no longer owns the preview. The browser goes to the denied page; journal only, at most one line a minute per IPv6 /64 or IPv4 address |
 | `cloud-site-refused` | *(publishing)* a publish was refused for what the workspace holds or sent, naming the rule and the escaped path (§13.13 Refusals). Nothing published changes. The rules: a link, a special file, a hard link, a name `sitePathProblem` refuses; two names that differ only in letter case or Unicode form; a file and a folder of the same name; no `index.html`; counts or sizes other than declared; an overlong or malformed archive |
 | `cloud-site-too-large` | *(publishing)* the build has more files, bytes or path bytes than `max_site_files`, `max_site_mb` or 2 MiB |

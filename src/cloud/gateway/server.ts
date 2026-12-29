@@ -57,6 +57,10 @@
  * `<meta charset>`; the account card links `/_/download` only then; their CSP hashes the final HTML) — never in the
  * sign-in page, which shows only the sign-in.
  *
+ * *(spec §13.3 Sign-up with a CD-Key)* With `signup:` in cloud.yaml `GET /_/signup` is served like `/_/signin`, with its own title
+ * and share tags; both carry `<meta name="halugraph-signup">` (open or closed, the storage of a new account), and the
+ * landing page links the sign-up while it is open. Without `signup:` it is a 404 and the other pages are unchanged.
+ *
  * With `auth: password` (spec §13.3 Password sign-in, §13.8): `GET /_/signin` is the dashboard build (its sign-in
  * screen, no session needed, the dashboard CSP — like `/_/admin/`); a browser already signed in (a session the ACL
  * admits) gets 302 to its account instead — `signedInLocation` of the `return`, as a completed sign-in redirects, with
@@ -137,7 +141,7 @@ import { startSiteSweeps } from './sites';
 import { githubNotAvailable, HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
 import { createRefusalAudit, REFUSAL_CLOSE_WAIT_MS, type RefusalAuditStats } from './refusalAudit';
 import { RouteTable } from './router';
-import { downloadsDataBlock, NOINDEX, ogImagePath, shareTags } from './site';
+import { downloadsDataBlock, NOINDEX, ogImagePath, shareTags, signupMeta } from './site';
 import { createStaticFiles, injectAfterCharset, installUiBuilds, replaceTitle, rewriteRelativeUrls, type StaticFiles, type UiBuilds } from './uiStatic';
 import { usageGate } from './usage';
 import { createAiClient, socketTransport, type AiTransport } from './aiClient';
@@ -160,6 +164,8 @@ const PREVIEW_HANDOFF_REST = PREVIEW_HANDOFF_PATH.slice(2);
 const CLOSE_WRITE_MS = 400;
 /** *(spec §13.14)* The sign-in page's `<title>`: the one `SignInPage` sets (src/dashboard/SignInPage.tsx), so it never changes. */
 export const SIGN_IN_PAGE_TITLE = 'Sign in — halugraph';
+/** *(spec §13.3 Sign-up with a CD-Key)* The sign-up page's `<title>`, as `SignUpPage` sets it. */
+export const SIGN_UP_PAGE_TITLE = 'Sign up — halugraph';
 
 export interface GatewayLimits {
   proxy?: Partial<ProxyLimits>;
@@ -289,7 +295,9 @@ async function buildDeps(
     given.acl ??
     (await (async () => {
       const { createAclSource } = await import('../auth/acl');
-      const a = createAclSource({ path: config.aclPath, config, clock, log });
+      const { createAccountsReader } = await import('../auth/signupStore');
+      // (spec §13.3 Sign-up with a CD-Key) without signup: in cloud.yaml the accounts only count disk
+      const a = createAclSource({ path: config.aclPath, config, clock, log, accounts: createAccountsReader(config.dataDir) });
       await a.reload();
       closers.push(() => a.close());
       return a;
@@ -602,12 +610,15 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     if (read.ok) downloads = read.downloads;
     else log(`gateway: no downloads (${read.reason})`);
   }
-  const pageCtx = { publicUrl, auth: config.auth, version: config.version, og: ogUrls, publish: Boolean(config.publish), downloads: downloads ? downloadsView(downloads, publicUrl) : null };
+  // (spec §13.3 Sign-up with a CD-Key) only with auth: password (config.ts refuses the block otherwise)
+  const signup = config.auth === 'password' ? (config.signup ?? null) : null;
+  const pageCtx = { publicUrl, auth: config.auth, version: config.version, og: ogUrls, publish: Boolean(config.publish), downloads: downloads ? downloadsView(downloads, publicUrl) : null, signupOpen: signup?.open === true };
   const publicFiles = buildPublicFiles({
     publicUrl,
     auth: config.auth,
     og,
     downloads: downloads && pageCtx.downloads ? { downloads, page: downloadsPage({ ...pageCtx, downloads: pageCtx.downloads }) } : null,
+    signup: signup !== null,
   });
   // (installers) the data block of the downloads (spec §13.14 The sign-in page), in the dashboard and admin pages (the
   // Workspace card's link) — never in the sign-in page, which shows only the sign-in
@@ -624,18 +635,23 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     return dashPage.page;
   };
   // auth: password — the sign-in page: the dashboard template with its own title and the share tags right after its
-  // <meta charset> (nothing scripted, no downloads: it shows only the sign-in); its hashes are the final page's
-  const signInTags = shareTags({ publicUrl, ogImageUrl: ogUrls?.url ?? null, page: 'signin' });
-  let signIn: { from: DashTemplate; page: DashTemplate } | null = null;
-  const signInPage = async (): Promise<DashTemplate | null> => {
-    const t = await dashboardTemplate();
-    if (!t) return null;
-    if (signIn?.from !== t) {
-      const html = injectAfterCharset(replaceTitle(t.html, SIGN_IN_PAGE_TITLE), signInTags);
-      signIn = { from: t, page: { html, hashes: inlineScriptHashes(html) } };
-    }
-    return signIn.page;
+  // <meta charset> (nothing scripted, no downloads: it shows only the sign-in); its hashes are the final page's. The
+  // sign-up page (spec §13.3) is made the same way; with signup: both say whether it is open
+  const signedOutPage = (page: 'signin' | 'signup', title: string) => {
+    const tags = [shareTags({ publicUrl, ogImageUrl: ogUrls?.url ?? null, page }), ...(signup ? [signupMeta({ open: signup.open, quotaGb: signup.limits.quotaGb })] : [])].join('\n');
+    let made: { from: DashTemplate; page: DashTemplate } | null = null;
+    return async (): Promise<DashTemplate | null> => {
+      const t = await dashboardTemplate();
+      if (!t) return null;
+      if (made?.from !== t) {
+        const html = injectAfterCharset(replaceTitle(t.html, title), tags);
+        made = { from: t, page: { html, hashes: inlineScriptHashes(html) } };
+      }
+      return made.page;
+    };
   };
+  const signInPage = signedOutPage('signin', SIGN_IN_PAGE_TITLE);
+  const signUpPage = signedOutPage('signup', SIGN_UP_PAGE_TITLE);
 
   const modules = o.modules ?? (await routeModulesFor(config.auth).catch(failStart));
   let routes: RouteTable;
@@ -829,8 +845,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     res.end(isHead(req) ? undefined : page.html);
   };
 
-  const sendDashboard = async (req: IncomingMessage, res: ServerResponse, which: 'dashboard' | 'signin' = 'dashboard') => {
-    const t = await (which === 'signin' ? signInPage() : dashboardPage());
+  const sendDashboard = async (req: IncomingMessage, res: ServerResponse, which: 'dashboard' | 'signin' | 'signup' = 'dashboard') => {
+    const t = await (which === 'signin' ? signInPage() : which === 'signup' ? signUpPage() : dashboardPage());
     if (!t) return sendPage(res, errorPage(pageCtx, 503, 'The dashboard is not installed', 'The administrator has to build it (npm run build).'), isHead(req));
     const csp = pageCsp({ ...config, scriptPath: '/_/dash/', scriptHashes: t.hashes });
     res.writeHead(200, { ...uiPageHeaders(config, csp), 'content-type': 'text/html; charset=utf-8', 'content-length': String(Buffer.byteLength(t.html)) });
@@ -862,9 +878,10 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     }
     // auth: password — the dashboard's sign-in screen (no session needed; it posts to POST /_/auth/password). A browser
     // already signed in (a session the ACL admits) goes to the account instead, as a completed sign-in would (spec §13.3)
-    if (rest === '/signin' && config.auth === 'password' && (method === 'GET' || method === 'HEAD')) {
+    // — and the sign-up page, the same way, while cloud.yaml has signup: (closed too: the page says so)
+    if (((rest === '/signin' && config.auth === 'password') || (rest === '/signup' && signup)) && (method === 'GET' || method === 'HEAD')) {
       if (ctx.who?.allowed) return toAccount(res, signedInLocation(new URL(req.url ?? '/', publicUrl).searchParams.get('return'), ctx.who.user.login));
-      return sendDashboard(req, res, 'signin');
+      return sendDashboard(req, res, rest === '/signup' ? 'signup' : 'signin');
     }
     // (M7, zip; spec §13.15) the .zip upload: a Content-Length over max_zip_upload_mb is refused before a byte is read; a
     // body without one is counted by the route and cut at the size its operation announced (never above the limit)

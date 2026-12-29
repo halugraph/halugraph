@@ -59,7 +59,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { CloudWorkspace } from '../../shared/cloudApi';
 import type { AclLoad, AclSource, Clock, GatewayDeps, GithubIdentity, SessionStore, UserProfile, UserStore } from '../contracts';
-import { aclEntryFingerprint, decideAcl, entryFingerprintIn, revocationStands, type StandingRevocation } from './acl';
+import { decideAcl, entryFingerprintIn, revocationStands, type StandingRevocation } from './acl';
 import type { IdentityAuditEntry } from './audit';
 import { ensurePrivateDir, errCode, readIfExists, removeIfExists, writeFileAtomic, type Owner } from './files';
 import { drainHostAudit } from './hostAudit';
@@ -98,6 +98,11 @@ export async function requestRevocation(dataDir: string, r: { id: number; login:
   const m: RevocationMarker = { schema: 1, id: r.id, login: r.login, kind: r.kind, requestedAt: new Date(clock.now()).toISOString() };
   await ensurePrivateDir(revocationsDir(dataDir), owner);
   await writeFileAtomic(markerFile(dataDir, r.id, r.kind), JSON.stringify(m) + '\n', { owner });
+}
+
+/** Remove the revoke marker of `id` (the host CLI: `users passwd` lets a signed-up person in again). */
+export async function removeRevocation(dataDir: string, id: number): Promise<void> {
+  if (isId(id)) await removeIfExists(markerFile(dataDir, id, 'revoke'));
 }
 
 function parseMarker(raw: unknown): RevocationMarker | null {
@@ -375,9 +380,10 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
         continue;
       }
       let marker = r.marker;
-      if (marker.handledAt !== undefined && marker.aclEntry === undefined && inForce) {
-        // applied while no ACL could be read (or by an older gateway): from now on it stands until this entry changes
-        marker = { ...marker, aclEntry: aclEntryFingerprint(inForce.acl, who) };
+      const entryNow = entryFingerprintIn(inForce, who);
+      if (marker.handledAt !== undefined && marker.aclEntry === undefined && entryNow !== undefined) {
+        // applied while no ACL (or no accounts file) could be read, or by an older gateway: from now on it stands until this entry changes
+        marker = { ...marker, aclEntry: entryNow };
         await writeFileAtomic(r.file, JSON.stringify(marker) + '\n', { owner: deps.owner }).catch((e: unknown) =>
           deps.log(`revocation: cannot record the entry of ${r.file}, retrying: ${(e as Error).message}`),
         );
@@ -392,11 +398,13 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
       who: `${m.login} (${m.id})`,
       async report(n, ws) {
         if (!m.handledAt) {
+          // (spec §13.3 Sign-up with a CD-Key) not recorded while the accounts are unknown: 'none' would lift the revoke once they are back
+          const entryNow = entryFingerprintIn(inForce, { id: m.id, login: m.login });
           const handled: RevocationMarker = {
             ...m,
             handledAt: new Date(deps.clock.now()).toISOString(),
             aclSha256: curSha ?? null,
-            ...(inForce ? { aclEntry: aclEntryFingerprint(inForce.acl, { id: m.id, login: m.login }) } : {}),
+            ...(entryNow !== undefined ? { aclEntry: entryNow } : {}),
           };
           await writeFileAtomic(file, JSON.stringify(handled) + '\n', { owner: deps.owner });
           await audit({ event: 'revoked', actor: null, target: `${m.login} (${m.id})`, result: 'ok', reason: `halugraph-cloud users revoke: ${n} session(s) ended${ws ?? ''}` });
@@ -611,12 +619,18 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
     });
     return running;
   }
-  const auditLoad = (load: AclLoad, why: string) =>
-    audit(
+  /** The load audited last: `acl-loaded` and `acl-invalid` say that acl.yaml changed, not that an account did (spec §13.3 Sign-up with a CD-Key). */
+  let audited: AclLoad | null = null;
+  const auditLoad = async (load: AclLoad, why: string): Promise<void> => {
+    const same = audited !== null && audited.sha256 === load.sha256 && (load.ok ? audited.ok : !audited.ok && audited.error === load.error);
+    audited = load;
+    if (same) return;
+    await audit(
       load.ok
-        ? { event: 'acl-loaded', actor: null, target: deps.config.aclPath, result: 'ok', reason: `${why}: sha256 ${load.sha256}, ${load.acl.users.length} entries` }
+        ? { event: 'acl-loaded', actor: null, target: deps.config.aclPath, result: 'ok', reason: `${why}: sha256 ${load.sha256}, ${(load.file ?? load.acl).users.length} entries` }
         : { event: 'acl-invalid', actor: null, target: deps.config.aclPath, result: 'failed', reason: `${why}: sha256 ${load.sha256 ?? 'none'}: ${load.error}` },
     );
+  };
 
   const pending = new Set<Promise<void>>();
   const track = (p: Promise<void>) => {
@@ -625,7 +639,9 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
   };
   const unsubscribe = deps.acl.onChange((load) => {
     // the load that brought a change, with its time: the sweep ends a changed password's sessions made before it
-    if (passwordMode && load.ok) observed.push(load);
+    // (also of the accounts while acl.yaml is invalid: they are in the last valid load)
+    const inForce = load.ok ? load : deps.acl.lastValid();
+    if (passwordMode && inForce) observed.push(inForce);
     track(auditLoad(load, 'changed').then(() => sweepNow()));
   });
   track(auditLoad(deps.acl.current(), 'at start').then(() => sweepNow()));

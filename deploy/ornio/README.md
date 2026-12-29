@@ -1459,7 +1459,7 @@ password file) and atomically; the first one
 creates `/etc/halugraph/acl.yaml` (0640, owned like `cloud.yaml`: root:halugraph); `--role admin` makes an admin.
 Logins are lower-case letters, digits and hyphens (they become URLs). The gateway re-reads the file at every sign-in
 (no restart). Give each user their password by a way other than the demo itself. The file then looks like
-`acl-password.yaml`; `sudoedit` it for limits (`quota_gb` …) or comments — `acl passwd` refuses to edit a file that
+`acl-password.yaml`; `sudoedit` it for limits (`quota_gb` …; with `signup:` in `cloud.yaml`, `acl passwd` writes a new user's `quota_gb` itself) or comments — `acl passwd` refuses to edit a file that
 is invalid, so the placeholder hashes of `acl-password.yaml` are never copied in.
 
 ```sh
@@ -1514,6 +1514,93 @@ sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
 
 ---
 
+## Sign-up with a CD-Key
+
+*(spec §13.3 Sign-up with a CD-Key.)* People who have a CD-Key make their own account. Only with `auth: password`. The sign-up page is `/_/signup`; the landing page and the sign-in page link it while the sign-up is open.
+
+**Room first.** Every row of `users list` counts its quota in `store.budget_gb`, also people no longer in `acl.yaml`; each unused key
+needs `signup.quota_gb` more when it is used, on the disk too. **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud users list
+sudo ls -l /var/lib/halugraph-store/images; df -h /var/lib/halugraph-store
+```
+
+**Leave `limits.quota_gb` as it is on a running deployment.** The shipped `cloud.yaml` says 5 for new deployments. Lowering it
+shrinks nothing, and the gateway would count too little for everyone whose image is larger already.
+
+**Turn it on**, after the release is installed. **Needs the host owner's approval.**
+
+```sh
+sudoedit /etc/halugraph/cloud.yaml                       # the signup: block of the shipped cloud.yaml, see below
+sudo systemctl restart halugraph-gateway.service         # at most 3 s; workspaces keep running
+sudo halugraph-cloud doctor --no-probe                   # signup-config, signup-store, signup-capacity
+curl -s https://halugraph.com/_/signup | grep -o '<meta name="halugraph-signup"[^>]*>'   # open, and the storage of a new account
+sudo halugraph-cloud cdkeys create --count 100 --note friends --out /root/cdkeys-friends.txt
+```
+
+Copy the block and take the first `# ` off each of its lines. `publish: false` and `reserved_logins` are still comments then: new
+accounts publish as `publishing.access` says, unless you uncomment `publish: false` too. `doctor`'s `signup-config` line says what
+a new account gets. Read it before you make the keys.
+
+The file is new, readable by root only, and the only place the keys are ever written. Send it through a password manager or an
+encrypted message, not plain mail or chat, then `sudo rm /root/cdkeys-friends.txt`. If it was lost or seen by others:
+`sudo halugraph-cloud cdkeys revoke friends-1`, then make a new batch.
+
+`/var/lib/halugraph/gateway/signup.json` is the only copy of these accounts' passwords: add it to whatever copies
+`/etc/halugraph`.
+
+| what | command |
+|---|---|
+| who used which key | `sudo halugraph-cloud cdkeys list friends-1`, or **CD-Keys** on the admin page (view only) |
+| end unused keys (at once) | `sudo halugraph-cloud cdkeys revoke friends-1 [--key <n>]` |
+| no new accounts | `open: false` under `signup:`, restart the gateway |
+| a password somebody still knows | they change it themselves: **Password** on their dashboard |
+| a forgotten password | `sudo halugraph-cloud users passwd <login>` (make sure who is asking: a key is no proof, others may have the list) |
+| lock a person out | `sudo halugraph-cloud users revoke <login>`; only `users passwd` lets them in again. If `acl.yaml` has a password for them too, the command says so: remove that entry |
+| delete an account and its data | `sudo halugraph-cloud users delete <login> --yes`, then `users retire <login>`; delete the file it names in `retired/` by hand. If they were let in again later through `acl.yaml`, run `users retire` again once that entry is gone: they have a new image |
+
+**Repair signup.json.** When `doctor` fails `signup-store` because the file is damaged, `acl.yaml`'s users sign in as always, people who
+signed up get "try again later". Go back to the state before the last write. **Needs the host owner's approval.**
+
+```sh
+sudo systemctl stop halugraph-gateway.socket halugraph-gateway.service
+sudo cp -p /var/lib/halugraph/gateway/signup.json /var/lib/halugraph/gateway/signup.json.bad
+sudo cp -p /var/lib/halugraph/gateway/signup.json.prev /var/lib/halugraph/gateway/signup.json
+sudo halugraph-cloud doctor --no-probe
+sudo systemctl start halugraph-gateway.socket halugraph-gateway.service
+```
+
+**The last change is lost.** Look at the newest `account-…`, `cdkeys-…` and `revoked` lines of the audit log and repeat a lost block,
+password, deletion or revoke. If it was a new account, revoke its key (`--key <n>`) and give the person access with an
+`acl.yaml` entry (below).
+
+**`signup.lock`.** The lock of that file is taken over by itself when its process is gone, also after a power cut. If
+sign-ups keep answering "try again in a moment" and a host command names the lock and a process number, look at that process:
+`ps -p <number>`. If it is not halugraph, delete `/var/lib/halugraph/gateway/signup.lock`. A release from before sign-up does not
+use this lock.
+
+**Rollback to a release without sign-up.** Remove `signup:` from `cloud.yaml` first (`release.sh --rollback` names the key).
+Signed-up people cannot sign in, their workspaces stop and their sites are offline; their data and `signup.json` stay, and
+blocked people stay blocked when the block comes back. The older release counts `limits.quota_gb` for each of them, so it may
+refuse a new user with "store full". For someone who must keep access, add an entry to `acl.yaml` first, then set its password.
+
+```yaml
+  - login: bob
+    quota_gb: 5          # signup.quota_gb. Without this line the first start grows the volume to limits.quota_gb, for good
+    ai_daily_usd: 1      # and publish:, as in signup:
+```
+
+**Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud acl passwd bob
+```
+
+Back on the newer release, remove the entry: until then it wins over the account.
+
+---
+
 ## Operating
 
 | task | command (root ones need the host owner's approval) |
@@ -1524,7 +1611,9 @@ sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
 | a new password (`auth: password`) | `sudo halugraph-cloud acl passwd <login>` (ends that user's sessions) |
 | a renamed and reclaimed login | `sudo halugraph-cloud users rebind <login>` |
 | retire a user (image to `retired/`) | `sudo halugraph-cloud users retire <login>` |
-| grow a quota | raise `quota_gb` in `acl.yaml` (within `limits_max`); applies at the next workspace start |
+| grow a quota | raise `quota_gb` in `acl.yaml` (within `limits_max`); applies at the next workspace start. For an account made with a CD-Key add an entry `- login: <login>` with `quota_gb`, without a password |
+| CD-Keys | `sudo halugraph-cloud cdkeys list [<batch>]`, `cdkeys create`, `cdkeys revoke <batch>` ("Sign-up with a CD-Key") |
+| an account made with a CD-Key: new password, block, delete | `sudo halugraph-cloud users passwd <login>`; `users revoke <login>`; `users delete <login> --yes` |
 | shrink an image | `sudo halugraph-cloud volume shrink <login> <gb> --stop` (data fits with 10 % to spare) |
 | check an image | `sudo halugraph-cloud volume check <login> --stop` (`--repair`: `e2fsck -f -y`, up to hours on a big image; each long command is bounded by 24 h, `--timeout <n>h` for another bound) |
 | what wsd is doing | `journalctl -u halugraph-wsd` (a stop that waits for volume maintenance says so) |

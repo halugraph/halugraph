@@ -33,6 +33,7 @@
 import type { ServerResponse } from 'node:http';
 import { escapeHtml } from '../../server/html';
 import { DESKTOP_DEPENDENCIES, dependencyLabel, DOWNLOAD_PAGE_PATH, DOWNLOADS_TEXT, fillText, formatMb, formatSize, needsSegments, oneLinerPieces, type DesktopOs, type PackageKind } from '../../shared/desktop';
+import { SIGNUP_LINK } from '../../shared/cloudApi';
 import { homepageLabel, normalizeHomepage } from '../../shared/featured';
 import type { WorkspaceUnavailable } from '../contracts';
 import { CLEAR_SITE_DATA, handoffPageHeaders, plainPageHeaders, previewPageHeaders, PUBLIC_PAGE_CSP, publicPageHeaders, sitePageHeaders } from './csp';
@@ -114,6 +115,8 @@ export interface LandingContext extends PageContext {
   publish?: boolean;
   /** *(installers, spec §13.14 Downloads)* The release's downloads; absent or null: none (no section, no "or"). */
   downloads?: DownloadsView | null;
+  /** *(spec §13.3 Sign-up with a CD-Key)* The sign-up is open: a link to it under the sign-in button, instead of "For invited users only.". */
+  signupOpen?: boolean;
 }
 
 /** *(installers)* What the pages show of the release's downloads (`downloads.ts` `downloadsView`). */
@@ -193,6 +196,12 @@ ${LANDING_TOKENS}
   }
 `;
 
+/** *(sign-up)* Added to the style only with the link: a line of its own under the button, tall enough for a thumb. */
+const SIGNUP_LINK_STYLE = `
+  .cta .signup { flex-basis: 100%; }
+  .cta .signup a { display: inline-block; padding: .6rem .25rem; font-weight: 600; }
+`;
+
 /**
  * `/` for every visitor, signed in or not (spec §13.14 The landing page; the same bytes for all — it never depends on
  * the session): what halugraph is, the editor screenshot and the page's only sign-in link ("Sign in with GitHub", or
@@ -209,6 +218,10 @@ export function landingPage(ctx: LandingContext): Page {
     og === null
       ? ''
       : `<img class="shot" src="${escapeHtml(og.url)}"${srcset} width="${OG_SIZES.x1[0]}" height="${OG_SIZES.x1[1]}" alt="${escapeHtml(OG_IMAGE_ALT)}" fetchpriority="high">\n`;
+  const signup = ctx.auth === 'password' && ctx.signupOpen === true;
+  const note = signup
+    ? `<span class="signup">${escapeHtml(SIGNUP_LINK.question)} <a href="${SIGNUP_LINK.path}" rel="nofollow">${escapeHtml(SIGNUP_LINK.link)}</a></span>`
+    : `<span class="muted">${escapeHtml(t.signInNote)}</span>`;
   const body = `<!doctype html>
 <html lang="en">
 <head>
@@ -217,14 +230,14 @@ export function landingPage(ctx: LandingContext): Page {
 <title>${escapeHtml(SITE_TITLE)}</title>
 ${shareTags({ publicUrl: ctx.publicUrl, ogImageUrl, page: 'landing' })}
 <script type="application/ld+json">${jsonLd({ publicUrl: ctx.publicUrl, version: ctx.version, ogImageUrl })}</script>
-<style>${LANDING_STYLE}</style>
+<style>${LANDING_STYLE}${signup ? SIGNUP_LINK_STYLE : ''}</style>
 </head>
 <body>
 <header class="top"><a class="brand" href="/">${MARK_SVG}<span>halugraph</span></a></header>
 <main>
 <h1>${escapeHtml(SITE_TITLE)}</h1>
 <p class="lede">${escapeHtml(t.lede)}</p>
-${ctx.downloads ? `${downloadsSection(ctx.downloads, { heading: true })}\n<p class="or"><span>${escapeHtml(DOWNLOADS_TEXT.or)}</span></p>\n` : ''}<p class="cta"><a class="button" href="/_/auth/login?return=%2F" rel="nofollow">${escapeHtml(t.signIn)}</a> <span class="muted">${escapeHtml(t.signInNote)}</span></p>
+${ctx.downloads ? `${downloadsSection(ctx.downloads, { heading: true })}\n<p class="or"><span>${escapeHtml(DOWNLOADS_TEXT.or)}</span></p>\n` : ''}<p class="cta"><a class="button" href="/_/auth/login?return=%2F" rel="nofollow">${escapeHtml(t.signIn)}</a> ${note}</p>
 ${img}<section class="how"><h2>${escapeHtml(t.howTitle)}</h2><ol>
 ${t.how.map((h) => `<li><strong>${escapeHtml(h.term)}</strong> ${escapeHtml(landingHowText(h.text, ctx.publish === true))}</li>`).join('\n')}
 </ol></section>

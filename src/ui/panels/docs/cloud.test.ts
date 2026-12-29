@@ -27,6 +27,8 @@ import { AI_STOPPED_TITLE, AI_SUBCHOICE_LABEL, HALUGRAPH_AI_LABEL, HALUGRAPH_AI_
 import { AI_BUDGET_TOTAL_TEXT, AI_BUDGET_USER_TEXT, AI_DIR_IN_CONTAINER, AI_REFUSALS, HALUGRAPH_AI } from '../../../shared/halugraphAi';
 import { ZIP_SKIP_TEXT, ZIP_TEXT, zipTooLargeText } from '../../cloud/zip/text';
 import { SIGN_IN_TEXT } from '../../../dashboard/SignInPage';
+import { SIGN_UP_TEXT } from '../../../dashboard/SignUpPage';
+import { SIGNUP_LINK } from '../../../shared/cloudApi';
 import { PUBLISH_PROBLEM_TEXT } from '../../../shared/cloudApi';
 import { newBranchName, publishLoginProblem, usageLevel } from '../../../shared/cloudNames';
 import { siteRefusalText } from '../../../shared/sitePaths';
@@ -132,6 +134,13 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
   });
 
   // *(M7, auth: password, spec §13.3, §13.8)* the demo sign-in and Push with your own git sign-in in the workspace
+  it('(spec §13.3 Sign-up with a CD-Key) "Create an account" quotes the sign-up page', () => {
+    const md = oneLine(section(read('cloud'), 'Create an account'));
+    for (const label of [SIGN_UP_TEXT.key, SIGN_UP_TEXT.login, SIGN_UP_TEXT.password, SIGN_UP_TEXT.show, SIGN_UP_TEXT.submit, SIGNUP_LINK.link]) expect(md).toContain(`**${label}**`);
+    for (const text of [SIGNUP_LINK.question, SIGN_UP_TEXT.closed, 'BCDFG-HJKMN-…', 'That login name is not available', 'This CD-Key has already been used']) expect(md).toContain(`*${text}`);
+    expect(SIGN_UP_TEXT.keyHelp).toContain('BCDFG-HJKMN-…');
+  });
+
   it('password sign-in (demos): the sign-in page as it is', () => {
     expect(doc).toContain(SIGN_IN_TEXT.title);
     expect(doc).toContain(SIGN_IN_TEXT.onlyHere("<the site's address>")); // spec §13.13: published sites are elsewhere

@@ -8,16 +8,21 @@
  * *(halugraph AI, spec §13.17 Dashboard and admin)* The **halugraph AI** card (`HalugraphAiCard`, while `me.ai` is sent): today's
  * use against the user's budget (UTC day) with a bar, when it resets, the problem that stops it (`me.ai.problem`, the
  * gateway's own text), and where to start it — the restart hint included. "halugraph AI" is always lower-case.
+ * *(spec §13.3 Sign-up with a CD-Key)* The **Password** card (`PasswordCard`, while `me.passwordChange` is sent): the current
+ * and a new password; this browser stays signed in, the others end.
  */
-import { useState } from 'react';
-import { Alert, Box, Button, Chip, LinearProgress, Link, Stack, Tooltip, Typography } from '@mui/material';
-import type { CloudAiInfo, CloudPublishInfo, CloudSessionInfo, CloudSite, CloudWorkspace } from '../shared/cloudApi';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Alert, Box, Button, Chip, CircularProgress, InputAdornment, LinearProgress, Link, Stack, TextField, Tooltip, Typography } from '@mui/material';
+import { SIGNUP_PASSWORD_MIN, type CloudAiInfo, type CloudPublishInfo, type CloudSessionInfo, type CloudSite, type CloudWorkspace, type PasswordChangeRequest } from '../shared/cloudApi';
 import { formatUsd, geminiDisplayName, HALUGRAPH_AI } from '../shared/halugraphAi';
 import type { CloudUsage } from '../shared/types';
-import { ConfirmDialog, Section, UsageBar } from './components';
+import { signupPasswordProblem } from '../shared/signupPassword';
+import { CloudApiError } from './api';
+import { ConfirmDialog, DialogError, Section, UsageBar } from './components';
 import { DOWNLOAD_LINK_TEXT, readDownloadsBlock } from './Downloads';
 import { formatBytes, formatDateTime, formatRelative, safeSiteUrl, workspaceStatusLabel } from './format';
 import { DASH_LABELS } from './labels';
+import { errorText } from './toast';
 
 const STATUS_COLOR: Record<CloudWorkspace['status'], 'success' | 'info' | 'default' | 'error'> = {
   running: 'success',
@@ -186,6 +191,133 @@ export function SessionsCard({
       <ConfirmDialog open={confirm} title="Sign out everywhere?" confirmLabel={DASH_LABELS.signOutEverywhere} danger onClose={() => setConfirm(false)} onConfirm={onEndAll}>
         <Typography sx={{ fontSize: 13 }}>Every browser signed in to your account is signed out, this one too. Your workspace keeps running.</Typography>
       </ConfirmDialog>
+    </Section>
+  );
+}
+
+/** *(spec §13.3 Sign-up with a CD-Key)* The Password card's sentences. */
+export const PASSWORD_CARD_TEXT = {
+  help: `At least ${SIGNUP_PASSWORD_MIN} characters.`,
+  done: 'Changed. Your other browsers were signed out.',
+  show: 'Show the new password',
+  hide: 'Hide the new password',
+} as const;
+
+/**
+ * *(spec §13.3 Sign-up with a CD-Key)* A new password for an account made with a CD-Key. Only the person who runs the site
+ * can reset a lost one, so the new password can be shown before it is sent. A refusal keeps both texts; the one at fault gets
+ * the message and the focus. While a request runs the fields are read-only, never `disabled` (that would drop the focus).
+ */
+export function PasswordCard({ login, onChange }: { login: string; onChange: (r: PasswordChangeRequest) => Promise<void> }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [shown, setShown] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<{ field: 'current' | 'next' | null; message: string; hint?: string } | null>(null);
+  const inFlight = useRef(false);
+  const currentRef = useRef<HTMLInputElement>(null);
+  const nextRef = useRef<HTMLInputElement>(null);
+  const doneRef = useRef<HTMLDivElement>(null);
+  const id = useId();
+
+  useEffect(() => {
+    if (done) doneRef.current?.focus();
+  }, [done]);
+
+  const refused = (field: 'current' | 'next' | null, message: string, hint?: string) => {
+    setError({ field, message, hint });
+    if (field) (field === 'current' ? currentRef : nextRef).current?.focus();
+  };
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (inFlight.current || current === '' || next === '') return;
+    setDone(false);
+    const weak = signupPasswordProblem(next, login); // the gateway's own rules and words, before a request
+    if (weak !== null) return refused('next', weak);
+    inFlight.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await onChange({ current, next });
+      setCurrent('');
+      setNext('');
+      setShown(false);
+      setDone(true);
+    } catch (err) {
+      const t = errorText(err);
+      const code = err instanceof CloudApiError ? err.code : undefined;
+      if (t) refused(code === 'cloud-password-wrong' ? 'current' : code === 'cloud-password-weak' ? 'next' : null, t.message, t.hint);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+  const edit = (set: (v: string) => void) => (e: { target: { value: string } }) => {
+    if (inFlight.current) return;
+    set(e.target.value);
+    setDone(false);
+    setError(null);
+  };
+  const problem = (field: 'current' | 'next') => (error?.field === field ? error.message : null);
+
+  return (
+    <Section title={DASH_LABELS.password} testId="password">
+      <Box component="form" noValidate onSubmit={(e) => void submit(e)} aria-label={DASH_LABELS.changePassword}>
+        {/* for password managers: whose password this is */}
+        <input type="text" name="username" autoComplete="username" value={login} readOnly hidden />
+        <Stack spacing={1.75} sx={{ pt: 0.5 }}>
+          <TextField
+            id={`${id}-current`}
+            label={DASH_LABELS.currentPassword}
+            type="password"
+            size="small"
+            fullWidth
+            value={current}
+            onChange={edit(setCurrent)}
+            inputRef={currentRef}
+            error={problem('current') !== null}
+            helperText={problem('current')}
+            slotProps={{ inputLabel: { shrink: true }, htmlInput: { autoComplete: 'current-password', maxLength: 1024, readOnly: busy } }}
+          />
+          <TextField
+            id={`${id}-next`}
+            label={DASH_LABELS.newPassword}
+            type={shown ? 'text' : 'password'}
+            size="small"
+            fullWidth
+            value={next}
+            onChange={edit(setNext)}
+            inputRef={nextRef}
+            error={problem('next') !== null}
+            helperText={problem('next') ?? PASSWORD_CARD_TEXT.help}
+            slotProps={{
+              inputLabel: { shrink: true },
+              htmlInput: { autoComplete: 'new-password', autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false, maxLength: 1024, readOnly: busy },
+              input: {
+                endAdornment: (
+                  <InputAdornment position="end">
+                    <Button size="small" color="inherit" aria-label={shown ? PASSWORD_CARD_TEXT.hide : PASSWORD_CARD_TEXT.show} onClick={() => setShown((v) => !v)} sx={{ minWidth: 0 }}>
+                      {shown ? 'Hide' : 'Show'}
+                    </Button>
+                  </InputAdornment>
+                ),
+              },
+            }}
+          />
+          <Box>
+            <Button type="submit" variant="contained" size="small" disabled={current === '' || next === ''} startIcon={busy ? <CircularProgress size={14} color="inherit" aria-hidden="true" /> : null}>
+              {DASH_LABELS.changePassword}
+            </Button>
+            <DialogError error={error !== null && error.field === null ? error : null} />
+            {done ? (
+              <Alert ref={doneRef} severity="success" role="status" tabIndex={-1} sx={{ mt: 1.5 }}>
+                {PASSWORD_CARD_TEXT.done}
+              </Alert>
+            ) : null}
+          </Box>
+        </Stack>
+      </Box>
     </Section>
   );
 }

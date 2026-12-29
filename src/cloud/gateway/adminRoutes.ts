@@ -35,10 +35,20 @@
  * `ai` (the broker's state and today's totals, `service: 'unreachable'` when it does not answer) and each user's row
  * `ai` (today's use and budget, whether the broker listens for a running workspace) — one `overview` call for the whole
  * table (aiClient.ts caches it). A client that fails anyway costs the overview nothing but its `ai`. No buttons.
+ *
+ * *(spec §13.3 Sign-up with a CD-Key)* Only with `signup:` in cloud.yaml, else the route does not exist:
+ *
+ *   GET  /_/api/admin/cdkeys                   AdminCdKeysResponse
+ *
+ * Every batch and key, by number: its state, who used it and when. Never a key or a hash (the file holds only hashes,
+ * and they stay there). View only: keys are made and revoked on the host. The overview's users name the key their account
+ * was made with. An accounts file that cannot be used is the answer's `problem`, and costs the overview only those names.
  */
 import fsp from 'node:fs/promises';
-import type { AdminOverviewResponse, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow } from '../../shared/cloudApi';
+import type { AdminCdKeyRow, AdminCdKeysResponse, AdminOverviewResponse, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow } from '../../shared/cloudApi';
 import type { FeaturedOut, GatewayDeps, GatewayModule, GatewayRoute, RouteContext, SiteCard, SiteStore, UserProfile } from '../contracts';
+import { allocatedBytes, everyProfile } from '../auth/allocation';
+import { createAccountsReader, keyState } from '../auth/signupStore';
 import { auditEndingAccess, auditFeaturedUnpins, auditOrRefuse } from './apiRoutes';
 import { FEATURED_CARD_BUDGET_MS, featuredGraceMs } from './featuredView';
 import { servicesState } from './operations';
@@ -140,11 +150,46 @@ export const adminRoutes: GatewayModule = (deps) => adminRoutesWith()(deps);
 
 export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
   return (deps) => {
+    /** The accounts file, parsed again only when it changed; null without `signup:`. */
+    const signup = deps.config.signup ?? null;
+    const accounts = signup ? createAccountsReader(deps.config.dataDir) : null;
+
+    /** login → the key its account was made with. The used keys say so, also for a deleted account; no login is ever given twice. */
+    async function keysByLogin(): Promise<Map<string, { batch: string; n: number }>> {
+      const read = await accounts?.read();
+      if (!read?.ok) return new Map();
+      return new Map(read.data.batches.flatMap((b) => b.keys.flatMap((k) => (k.used ? [[k.used.login, { batch: b.id, n: k.n }] as const] : []))));
+    }
+
+    async function cdKeys(c: RouteContext) {
+      requireAdmin(deps, c);
+      if (!signup || !accounts) throw new HttpError(404, 'not found');
+      const read = await accounts.read();
+      const body: AdminCdKeysResponse = { open: signup.open, batches: [] };
+      if (!read.ok) body.problem = read.error;
+      else {
+        const ids = new Map((await deps.users.list()).filter((p) => p.source === 'password').map((p) => [p.login, p.id]));
+        const now = deps.clock.now();
+        body.batches = read.data.batches.map((b) => ({
+          id: b.id,
+          note: b.note,
+          createdAt: b.createdAt,
+          ...(b.expiresAt === undefined ? {} : { expiresAt: b.expiresAt }),
+          keys: b.keys.map((k): AdminCdKeyRow => {
+            const row: AdminCdKeyRow = { n: k.n, state: keyState(b, k, now) };
+            if (!k.used) return row;
+            const userId = ids.get(k.used.login);
+            return { ...row, login: k.used.login, ...(userId === undefined ? {} : { userId }), usedAt: k.used.at };
+          }),
+        }));
+      }
+      sendJson(c.res, 200, body);
+    }
+
     async function overview(c: RouteContext) {
       requireAdmin(deps, c);
       const ext = workspacesExt(deps.workspaces);
       const profiles = await deps.users.list();
-      let allocated = 0;
       // (halugraph AI) the card first: the rows below come from its overview (one call to the broker)
       const ai = deps.ai;
       const aiCard = ai ? await ai.adminOverview().catch((e: unknown) => void deps.log(`gateway: halugraph AI's admin card failed: ${(e as Error)?.message ?? String(e)}`)) : undefined;
@@ -158,9 +203,9 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
           }),
         );
       }
+      const cdKeyOf = await keysByLogin();
       const users: AdminUserRow[] = profiles.map((p) => {
         const d = deps.acl.decide({ id: p.id, login: p.login, name: p.name, avatarUrl: p.avatarUrl });
-        allocated += d.allowed ? d.limits.quotaBytes : deps.config.limits.quotaGb * GIB;
         const row: AdminUserRow = {
           id: p.id,
           login: p.login,
@@ -173,6 +218,8 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
         if (p.lastLoginAt) row.lastLoginAt = p.lastLoginAt;
         const aiRow = aiRows.get(p.id);
         if (aiRow) row.ai = aiRow;
+        const cdKey = p.source === 'password' ? cdKeyOf.get(p.login) : undefined;
+        if (cdKey) row.cdKey = cdKey;
         return row;
       });
       users.sort((a, b) => (a.login < b.login ? -1 : a.login > b.login ? 1 : a.id - b.id));
@@ -182,10 +229,14 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
         ok: current.ok,
         path: deps.config.aclPath,
         loadedAt: new Date(current.loadedAt).toISOString(),
-        users: lastValid ? lastValid.acl.users.length : 0,
+        // acl.yaml's own entries: the accounts made with a CD-Key are in the users table
+        users: lastValid ? (lastValid.file ?? lastValid.acl).users.length : 0,
       };
       if (!current.ok) acl.error = current.error;
       if (current.sha256 !== undefined) acl.sha256 = current.sha256;
+      if (current.ok && current.accountsProblem !== undefined) acl.accountsProblem = current.accountsProblem;
+      // the sum that decides about first sign-ins (spec §13.5)
+      const allocated = allocatedBytes(deps.config, lastValid?.acl ?? null, await everyProfile(deps.users), deps.acl.signupView?.() ?? null);
       const host = await ext.hostStats();
       const body: AdminOverviewResponse = {
         users,
@@ -330,6 +381,7 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
       route('GET', '/api/admin/audit', audit),
       route('POST', '/api/admin/users/:id/stop', stopWorkspace),
       route('POST', '/api/admin/users/:id/end-sessions', endSessions),
+      ...(signup ? [route('GET', '/api/admin/cdkeys', cdKeys)] : []),
       ...(publishingOn(deps.config)
         ? [
             route('GET', '/api/admin/sites', adminSites),

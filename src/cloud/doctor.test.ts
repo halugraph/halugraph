@@ -8,6 +8,8 @@ import path from 'node:path';
 import tls from 'node:tls';
 import zlib from 'node:zlib';
 import type { AiPrice } from '../shared/halugraphAi';
+import type { SignupFacts, SignupFactsResult } from './auth/access';
+import { signupConfig } from './config';
 import type { AiConfig, BlockedHostRow, CloudConfig } from './contracts';
 import {
   ageText,
@@ -43,6 +45,9 @@ import {
   parseEtcPasswd,
   procGroups,
   unixListeners,
+  signupFindings,
+  type AclEntrySummary,
+  type SignupCheckInput,
   type DoctorDeps,
   type FileInfo,
   type Finding,
@@ -1036,6 +1041,114 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       responses: { 'https://github.example/login/oauth/access_token': () => Promise.reject(new Error('GitHub must not be asked')) as never },
     });
 
+    describe('accounts made with a CD-Key (spec §13.3 Sign-up with a CD-Key)', () => {
+      const signup = signupConfig({ publish: true, aiDailyUsd: 1 });
+      const facts = (over: Partial<SignupFacts> = {}): SignupFacts => ({
+        open: true,
+        batches: [{ id: 'friends-1', note: 'friends', createdAt: '2026-12-01T10:00:00.000Z', unused: 10, used: 1, revoked: 2, expired: 0 }],
+        accounts: [{ login: 'bob', state: 'active', profile: true }],
+        deleted: ['gone'],
+        capacity: { allocatedBytes: 100 * GIB, budgetBytes: 600 * GIB, unusedKeys: 10 },
+        ...over,
+      });
+      const FILE = '/var/lib/halugraph/gateway/signup.json';
+      const info = (over: Partial<FileInfo> = {}): FileInfo => ({ uid: 997, gid: 997, mode: 0o100600, isFile: true, isSymlink: false, ...over }) as FileInfo;
+      const input = (over: Partial<SignupCheckInput> = {}): SignupCheckInput => ({
+        config: { ...pwConfig, signup }, facts: { ok: true, facts: facts() }, file: info(), path: FILE, dataUid: 997, aclEntries: [], freeBytes: 500 * GIB, ...over,
+      });
+
+      it('all well: three passes', () => {
+        const f = signupFindings(input());
+        expect(Object.values(f).map((x) => x.status)).toEqual(['pass', 'pass', 'pass']);
+        const conf = (over: object, s = signup) => signupFindings(input({ config: { ...pwConfig, publish: null, ai: null, ...over, signup: s } as never }))['signup-config'].detail;
+        // what a new account may do is named: a forgotten publish: false is seen before the keys go out
+        expect(conf({})).toBe('open, 5 GB for a new account');
+        expect(conf({ publish: { access: 'everyone' }, ai: { access: 'everyone' } })).toBe('open, 5 GB for a new account, may publish, $1 of halugraph AI a day');
+        expect(conf({ publish: { access: 'everyone' }, ai: { access: 'acl' } }, signupConfig({ publish: false }))).toBe('open, 5 GB for a new account, may not publish, no halugraph AI');
+        expect(conf({ publish: { access: 'acl' } }, signupConfig({ open: false }))).toBe('closed, 5 GB for a new account, may not publish');
+        expect(signupFindings(input({ file: null, facts: { ok: true, facts: facts({ batches: [], accounts: [], capacity: { allocatedBytes: 0, budgetBytes: 1, unusedKeys: 0 } }) } }))['signup-store'].status).toBe('pass');
+      });
+
+      it('signup-config warns: a small quota, no AI budget while everyone has AI, a reserved login that exists', () => {
+        const small = signupFindings(input({ config: { ...pwConfig, signup: signupConfig({ limits: { quotaGb: 2 }, reservedLogins: ['bob'] }), ai: { access: 'everyone' } as never } }))['signup-config'];
+        expect(small.status).toBe('warn');
+        expect(small.detail).toMatch(/quota_gb 2.*ai_daily_usd.*account that exists: bob/);
+        expect(signupFindings(input({ config: { ...pwConfig, signup, ai: { access: 'everyone' } as never } }))['signup-config'].status).toBe('pass');
+      });
+
+      it('signup-store fails: a link, a wrong owner, readable by others, damaged, a child that failed', () => {
+        const of = (over: Partial<SignupCheckInput>) => signupFindings(input(over))['signup-store'];
+        expect(of({ file: info({ isSymlink: true, isFile: false }) })).toMatchObject({ status: 'fail', detail: expect.stringContaining('symbolic link') });
+        expect(of({ file: info({ isFile: false }) })).toMatchObject({ status: 'fail', detail: expect.stringContaining('not a regular file') });
+        expect(of({ file: info({ uid: 0 }) })).toMatchObject({ status: 'fail', detail: expect.stringContaining('owned by uid 0'), fix: expect.stringContaining('chown') });
+        expect(of({ file: info({ mode: 0o100644 }) })).toMatchObject({ status: 'fail', detail: expect.stringContaining('mode 0644') });
+        const damaged = signupFindings(input({ facts: { ok: true, facts: facts({ problem: `${FILE}: damaged` }) } }));
+        expect(damaged['signup-store']).toMatchObject({ status: 'fail', fix: expect.stringContaining('signup.json.prev') });
+        expect(damaged['signup-capacity'].status).toBe('skip');
+        expect(of({ facts: { ok: false, error: 'the child failed' } })).toMatchObject({ status: 'fail', detail: 'the child failed' });
+      });
+
+      it('signup-store warns: a login with a password in the ACL as well, and an admin without one', () => {
+        const of = (e: Partial<AclEntrySummary>) => signupFindings(input({ config: { ...pwConfig, signup, limits: { ...config.limits, quotaGb: 50 } }, aclEntries: [{ login: 'bob', kind: 'password', role: 'user', ...e }] }))['signup-store'];
+        expect(of({ hasPassword: true })).toMatchObject({ status: 'warn', detail: expect.stringContaining("bob's volume grows to 50 GB at the next start"), fix: expect.stringContaining('add quota_gb: 5') });
+        expect(of({ hasPassword: true, quotaGb: 5 }).detail).not.toContain('grows');
+        expect(of({ hasPassword: false, role: 'admin' })).toMatchObject({ status: 'warn', detail: expect.stringContaining('admin without a password') });
+        expect(of({ hasPassword: false, quotaGb: 20 }).status).toBe('pass');
+      });
+
+      it('signup-capacity warns when the unused keys do not fit the budget or the disk', () => {
+        const of = (over: Partial<SignupCheckInput>) => signupFindings(input(over))['signup-capacity'];
+        expect(of({ facts: { ok: true, facts: facts({ capacity: { allocatedBytes: 560 * GIB, budgetBytes: 600 * GIB, unusedKeys: 9 } }) } })).toMatchObject({ status: 'warn', detail: expect.stringContaining('560 GB given out + 9 unused keys × 5 GB') });
+        expect(of({ facts: { ok: true, facts: facts({ capacity: { allocatedBytes: 560 * GIB, budgetBytes: 600 * GIB, unusedKeys: 8 } }) } }).status).toBe('pass');
+        expect(of({ freeBytes: 149 * GIB })).toMatchObject({ status: 'warn', detail: expect.stringContaining('host_min_free_gb') });
+        expect(of({ freeBytes: 150 * GIB }).status).toBe('pass');
+      });
+
+      const run = async (o: { signup: boolean; ask?: () => Promise<SignupFactsResult>; missing?: string[]; file?: FileInfo | null }) => {
+        const asked: string[] = [];
+        const r = await doctor(
+          deps({
+            ...noGithub(),
+            loadConfig: async () => ({ ...pwConfig, signup: o.signup ? signup : null }) as CloudConfig,
+            checkAcl: async () => ({ error: null, users: 1, passwords: { missing: o.missing ?? [], invalid: [] }, entries: [] }),
+            signupFacts: async (p) => (asked.push(p), o.ask ? o.ask() : { ok: true, facts: facts() }),
+            ...(o.file === undefined ? {} : { files: { ...noGithub().files, [`${pwConfig.dataDir}/gateway`]: info({ isFile: false }), [`${pwConfig.dataDir}/gateway/signup.json`]: o.file } }),
+          }),
+          { configPath: '/x', probe: false },
+        );
+        return { r, asked, by: Object.fromEntries(r.findings.map((f) => [f.id, f])) };
+      };
+
+      it('doctor asks the child once with its own configuration, gives counts as facts, and sends nobody who signed up to acl passwd', async () => {
+        const { r, asked, by } = await run({ signup: true, missing: ['bob'] });
+        expect(asked).toEqual(['/x']);
+        expect(r.facts.signup).toEqual({ open: true, batches: 1, keys: { unused: 10, used: 1, revoked: 2, expired: 0 }, accounts: 1, blocked: 0, deleted: 1 });
+        expect(by['acl-passwords'].status).toBe('pass');
+        expect(by['signup-config'].status).toBe('pass');
+        expect((await run({ signup: true, ask: () => Promise.reject(new Error('boom')) })).by['signup-store']).toMatchObject({ status: 'fail', detail: expect.stringContaining('boom') });
+      });
+
+      it('without signup: skipped, nothing asked when there is no file; signup-off names accounts that cannot sign in', async () => {
+        const off = await run({ signup: false, file: null });
+        expect(off.asked).toEqual([]);
+        for (const id of ['signup-config', 'signup-store', 'signup-capacity']) expect(off.by[id].status).toBe('skip');
+        expect(off.by['signup-off']).toBeUndefined();
+        const on = await run({ signup: false, file: info(), missing: ['bob'] });
+        expect(on.by['signup-off']).toMatchObject({ status: 'warn', detail: expect.stringContaining('1 account, but cloud.yaml has no signup:') });
+        expect(on.by['acl-passwords'].status).toBe('warn');
+      });
+
+      it('a link in place of the folder is reported by lstat, never walked through', async () => {
+        const seen: string[] = [];
+        const d = deps({ ...noGithub(), loadConfig: async () => ({ ...pwConfig, signup }) as CloudConfig, checkAcl: async () => ({ error: null, users: 0, passwords: { missing: [], invalid: [] }, entries: [] }), signupFacts: async () => ({ ok: true, facts: facts() }) });
+        const real = d.fileInfo.bind(d);
+        d.fileInfo = async (p) => (seen.push(p), p === `${pwConfig.dataDir}/gateway` ? info({ isSymlink: true, isFile: false }) : real(p));
+        const r = await doctor(d, { configPath: '/x', probe: false });
+        expect(r.findings.find((f) => f.id === 'signup-store')).toMatchObject({ status: 'fail', detail: expect.stringContaining('symbolic link') });
+        expect(seen).not.toContain(`${pwConfig.dataDir}/gateway/signup.json`);
+      });
+    });
+
     it('skips the GitHub App and its credentials, and warns that password sign-in is for demos (exit 2)', async () => {
       const r = await doctor(deps({ ...noGithub(), checkAcl: async () => ({ error: null, users: 2, passwords: { missing: [], invalid: [] } }) }), { configPath: '/x', probe: false });
       const by = Object.fromEntries(r.findings.map((f) => [f.id, f]));
@@ -1085,16 +1198,16 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
         users: 3,
         passwords: { missing: ['bob', 'carol'], invalid: [] },
         entries: [
-          { login: 'alice', kind: 'password' },
-          { login: 'bob', kind: 'password' },
-          { login: 'carol', kind: 'password' },
+          { login: 'alice', kind: 'password', hasPassword: true, role: 'admin' },
+          { login: 'bob', kind: 'password', hasPassword: false, role: 'user' },
+          { login: 'carol', kind: 'password', hasPassword: false, role: 'user' },
         ],
       });
       await fsp.writeFile(file, `version: 1\nusers:\n  - login: alice\n    password: ${hash}\n    publish: true\n  - login: bob\n    publish: false\n`, { mode: 0o600 });
       const withPublish = await realDoctorDeps().checkAcl(real);
       expect(withPublish.entries).toEqual([
-        { login: 'alice', kind: 'password', publish: true },
-        { login: 'bob', kind: 'password', publish: false },
+        { login: 'alice', kind: 'password', publish: true, hasPassword: true, role: 'user' },
+        { login: 'bob', kind: 'password', publish: false, hasPassword: false, role: 'user' },
       ]);
       expect(JSON.stringify(withPublish)).not.toContain(hash.split('$')[4]);
       const broken = hash.replace('scrypt$16384$', 'scrypt$1000$');

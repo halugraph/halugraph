@@ -302,6 +302,16 @@ describe('createPasswordChecker: at most 2 checks at a time and 32 waiting (spec
     expect(await again).toBe(true);
   });
 
+  it('an admission can make a hash (spec §13.3 Sign-up with a CD-Key): it takes the same places, is used once and verifies', async () => {
+    const c = createPasswordChecker({ concurrency: 1, queue: 0 });
+    const a = c.admit()!;
+    expect(c.admit()).toBeNull();
+    const hash = await a.hash('a long password');
+    expect(verifyPasswordSync(hash, 'a long password')).toBe(true);
+    expect(c.stats()).toEqual({ running: 0, waiting: 0 });
+    expect(c.admit()).not.toBeNull();
+  });
+
   it('admit(): a place is taken before anything else (the route admits before it reads the ACL) — null when full, held until the check ends or release()', async () => {
     const { calls, derive } = heldDerive();
     const c = createPasswordChecker({ derive, concurrency: 1, queue: 1 });

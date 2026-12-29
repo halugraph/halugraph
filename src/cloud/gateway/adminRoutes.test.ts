@@ -1,6 +1,12 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { CLOUD_ROUTES, type AdminSitesResponse } from '../../shared/cloudApi';
-import type { AclDecision, AiClient, PublishConfig } from '../contracts';
+import type { AclDecision, AiClient, PublishConfig, SignupConfig } from '../contracts';
 import { fakeDeps, fakeSupervisor, invokeRoute, profile, testConfig } from '../testing/serviceFakes';
+import { signupConfig } from '../config';
+import { edit, seedAccount, seedKeys, T0 } from '../auth/testSignup';
+import { blockAccount, deleteAccount, hashCdKey, signupFile } from '../auth/signupStore';
 import { adminRoutes, adminRoutesWith } from './adminRoutes';
 import { fakeSites } from './fakeSites';
 import { createFeaturedView } from './featuredView';
@@ -17,9 +23,9 @@ const PUBLISH: PublishConfig = { domain: 'halugraph.cc', access: 'everyone', max
 const GIB = 1024 ** 3;
 const skipWin = process.platform === 'win32';
 
-function setup(probe: { mem: number | null; disk: number | null } = { mem: 7 * GIB, disk: 300 * GIB }, o: { publish?: PublishConfig | null; featured?: boolean; ai?: AiClient } = {}) {
+function setup(probe: { mem: number | null; disk: number | null } = { mem: 7 * GIB, disk: 300 * GIB }, o: { publish?: PublishConfig | null; featured?: boolean; ai?: AiClient; dataDir?: string; signup?: Partial<SignupConfig> } = {}) {
   const base = fakeDeps({
-    config: testConfig({ publish: o.publish === undefined ? PUBLISH : o.publish }),
+    config: testConfig({ publish: o.publish === undefined ? PUBLISH : o.publish, ...(o.dataDir ? { dataDir: o.dataDir } : {}), ...(o.signup ? { auth: 'password' as const, signup: signupConfig(o.signup) } : {}) }),
     users: [
       profile(1, 'root-admin', 1, [{ id: 'aaaaaaaaaaaa', slug: 'secret-project', previewId: 'a'.repeat(16), createdAt: 'x', target: { installationId: 1, repoId: 2, fullName: 'root-admin/secret' } }]),
       profile(2, 'bob'),
@@ -65,7 +71,7 @@ async function published(sites: ReturnType<typeof fakeSites>, userId: number, pr
 
 describe('admin routes (spec §13.3)', () => {
   it('serves the admin CLOUD_ROUTES, admins only', () => {
-    const { routes } = setup();
+    const { routes } = setup(undefined, { signup: {} });
     const have = routes.map((r) => `${r.method} /_${r.path.replace(/:(\w+)/g, '<$1>')}`).sort();
     const want = Object.entries(CLOUD_ROUTES)
       .filter(([k]) => k.startsWith('admin') && !FEATURED_ADMIN_KEYS.includes(k))
@@ -223,6 +229,17 @@ describe.skipIf(skipWin)('admin routes — cloud mode is Linux-only (spec §13)'
     expect(r.json.acl).toMatchObject({ ok: true, path: '/nonexistent/acl.yaml', sha256: 'a'.repeat(64), users: 0 });
     expect(r.json.host).toEqual({ diskFreeBytes: 300 * GIB, memAvailableBytes: 7 * GIB, loadAvg: [1, 2, 3], runningWorkspaces: 0, allocatedBytes: 150 * GIB, budgetBytes: 600 * GIB });
     expect(r.body).not.toContain('secret');
+  });
+
+  it('(spec §13.3 Sign-up with a CD-Key) the store sum counts the accounts made with a CD-Key; a file that cannot be used is named', async () => {
+    const t = setup();
+    const acl = t.deps.acl as unknown as Record<string, unknown>;
+    const current = t.deps.acl.current();
+    acl.current = () => ({ ...current, accountsProblem: 'signup.json: damaged' });
+    acl.signupView = () => ({ file: null, accounts: [{ login: 'new', password: 'x', quotaGb: 5, blocked: false, retired: false }], deleted: [] });
+    const r = await t.call('GET', '/api/admin/overview');
+    expect(r.json.host.allocatedBytes).toBe(155 * GIB);
+    expect(r.json.acl).toMatchObject({ ok: true, accountsProblem: 'signup.json: damaged' });
   });
 
   it("(halugraph AI, spec §13.17 Dashboard and admin) the overview carries the client's card and each user's row", async () => {
@@ -452,3 +469,85 @@ describe.skipIf(skipWin)('admin site routes with Featured works (spec §13.16) �
   });
 });
 
+
+describe.skipIf(skipWin)('the CD-Keys (spec §13.3 Sign-up with a CD-Key) — cloud mode is Linux-only (spec §13)', () => {
+  let dataDir: string;
+  beforeEach(() => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg admin keys-'));
+  });
+  afterEach(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+  /** Batch friends-1 (4 keys: used by bob, by gone and by newcomer, one revoked) and friends-2 (one key, expired). */
+  async function seeded() {
+    const keys = [...(await seedKeys(dataDir, 4)), ...(await seedKeys(dataDir, 1, { id: 'friends-2', expiresAt: '2026-09-30T23:59:59.999Z' }))];
+    for (const [i, login] of ['bob', 'gone', 'newcomer'].entries()) {
+      await seedAccount(dataDir, login, 'a long password', { key: i + 1 });
+      await edit(dataDir, (d) => void (d.batches[0].keys[i].used = { login, at: T0 }));
+    }
+    await edit(dataDir, (d) => {
+      d.batches[0].keys[3].revokedAt = T0;
+      blockAccount(d, 'bob', T0);
+      deleteAccount(d, 'gone', T0);
+    });
+    return keys;
+  }
+  const passwordProfile = (t: ReturnType<typeof setup>, id: number) => t.deps.users.update(id, (p) => ({ ...p, source: 'password' }));
+
+  it('lists every batch and key by number with its state, login and time; never a key or a hash', async () => {
+    const keys = await seeded();
+    const t = setup(undefined, { dataDir, signup: { open: false } });
+    await passwordProfile(t, 2);
+    const r = await t.call('GET', '/api/admin/cdkeys');
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({
+      open: false,
+      batches: [
+        {
+          id: 'friends-1',
+          note: 'friends',
+          createdAt: T0,
+          keys: [
+            { n: 1, state: 'used', login: 'bob', userId: 2, usedAt: T0 },
+            { n: 2, state: 'used', login: 'gone', usedAt: T0 },
+            { n: 3, state: 'used', login: 'newcomer', usedAt: T0 },
+            { n: 4, state: 'revoked' },
+          ],
+        },
+        { id: 'friends-2', note: 'friends', createdAt: T0, expiresAt: '2026-09-30T23:59:59.999Z', keys: [{ n: 1, state: 'expired' }] },
+      ],
+    });
+    for (const k of keys) for (const secret of [k, hashCdKey(k)]) expect(r.body).not.toContain(secret);
+    expect(r.body).not.toMatch(/scrypt|sha256|[0-9a-f]{64}/);
+  });
+
+  it('a non-admin gets the 404 of an unknown path; without signup: the route does not exist', async () => {
+    await seeded();
+    const t = setup(undefined, { dataDir, signup: {} });
+    const no = await t.call('GET', '/api/admin/cdkeys', 2);
+    expect([no.status, no.json]).toEqual([404, { error: 'not found' }]);
+    expect(setup(undefined, { dataDir }).routes.map((r) => r.path)).not.toContain('/api/admin/cdkeys');
+  });
+
+  it('no file yet: no batches; a damaged file: the problem and no batches', async () => {
+    const t = setup(undefined, { dataDir, signup: {} });
+    expect((await t.call('GET', '/api/admin/cdkeys')).json).toEqual({ open: true, batches: [] });
+    await seeded();
+    expect((await t.call('GET', '/api/admin/cdkeys')).json.batches).toHaveLength(2);
+    fs.writeFileSync(signupFile(dataDir), '{broken');
+    expect((await t.call('GET', '/api/admin/cdkeys')).json).toEqual({ open: true, problem: `${signupFile(dataDir)}: not valid JSON`, batches: [] });
+    expect((await t.call('GET', '/api/admin/overview')).status).toBe(200);
+  });
+
+  it('the overview names the key of a signed-up user, also of a deleted one; not of a GitHub profile with that login', async () => {
+    await seeded();
+    const t = setup(undefined, { dataDir, signup: {} });
+    await passwordProfile(t, 2);
+    const row = async (login: string) => (await t.call('GET', '/api/admin/overview')).json.users.find((u: { login: string }) => u.login === login);
+    expect((await row('bob')).cdKey).toEqual({ batch: 'friends-1', n: 1 });
+    expect(await row('alice')).not.toHaveProperty('cdKey');
+    await edit(dataDir, (d) => void deleteAccount(d, 'bob', T0));
+    expect((await row('bob')).cdKey).toEqual({ batch: 'friends-1', n: 1 });
+    await t.deps.users.update(2, (p) => ({ ...p, source: 'github' }));
+    expect(await row('bob')).not.toHaveProperty('cdKey');
+  });
+});

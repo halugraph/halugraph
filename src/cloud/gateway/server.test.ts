@@ -8,12 +8,12 @@ import path from 'node:path';
 import { WorkspaceUnavailable, type GatewayDeps, type GatewayModule } from '../contracts';
 import { sendJson } from './respond';
 import { PARENT_WATCH_URL, forceKill } from '../../server/testSpawn';
-import { routeModulesFor, runGateway, startGateway } from './server';
+import { SIGN_UP_PAGE_TITLE, routeModulesFor, runGateway, startGateway } from './server';
 import { manualClock, memoryAudit, memoryUserStore } from '../testing/serviceFakes';
 import { freePort, harnessConfig } from '../testing/harness';
 import { createSessionStore } from '../auth/sessions';
 import { DASH_HTML, INDEX_HTML, TOKEN, cloudConfig, closedWith, ogHash, ogPng, openWs, request, startKit, type Answer, type Kit } from './serverTestKit';
-import { INERT_GITHUB } from '../config';
+import { INERT_GITHUB, signupConfig } from '../config';
 import { makeRng } from '../../shared/testHelpers';
 import { inlineScriptHashes, PUBLIC_PAGE_CSP } from './csp';
 import { downloadsDataBlock, NOINDEX, ogImagePath, PREVIEW_ROBOTS_TXT, robotsTxt, shareTags, sitemapXml } from './site';
@@ -1483,6 +1483,81 @@ describe.skipIf(process.platform === 'win32')('the password-mode sign-in page\'s
   it('the page title is the one SignInPage sets (src/dashboard/SignInPage.tsx, read as text): the tab title never changes', async () => {
     const tsx = await fs.readFile(path.join(__dirname, '..', '..', 'dashboard', 'SignInPage.tsx'), 'utf8');
     expect(tsx).toContain("document.title = 'Sign in — halugraph';");
+  });
+
+  describe('(sign-up) with signup: in cloud.yaml', () => {
+    const kits: Kit[] = [];
+    const start = async (signup: ReturnType<typeof signupConfig> | null) => {
+      const kit = await startKit({ config: { auth: 'password', github: { ...INERT_GITHUB }, signup }, defaultDeps: ['github'], dashHtml: await REAL_DASH, ogDir: og });
+      kits.push(kit);
+      return kit;
+    };
+    afterEach(async () => {
+      for (const kit of kits.splice(0)) await kit.close();
+    });
+    const META = (state: string, gb = 5) => `<meta name="halugraph-signup" content="${state}" data-storage-gb="${gb}">`;
+
+    it('without it: /_/signup is a 404, and the landing page, the sign-in page and robots.txt are byte for byte as before', async () => {
+      const off = await start(null);
+      for (const cookie of [undefined, 'anna-cookie']) expect((await request(off, { path: '/_/signup', ...(cookie ? { cookie } : {}) })).status).toBe(404);
+      for (const p of ['/', '/_/signin', '/robots.txt']) {
+        const [a, b] = [await request(off, { path: p }), await request(k, { path: p })];
+        expect(a.text, p).toBe(b.text);
+        expect(a.text, p).not.toMatch(/CD-Key|signup/);
+      }
+    });
+
+    it('open: GET / HEAD /_/signup is the dashboard build with its own title and tags, and says open and the storage; so does the sign-in page', async () => {
+      const on = await start(signupConfig({ limits: { quotaGb: 7 } }));
+      const r = await request(on, { path: '/_/signup?return=%2F' });
+      expect(r.status).toBe(200);
+      const tags = shareTags({ publicUrl: 'https://halugraph.test', ogImageUrl: `https://halugraph.test${ogImagePath(ogHash(PNG1))}`, page: 'signup' });
+      expect(r.text).toContain(`<meta charset="UTF-8" />${tags}\n${META('open', 7)}`);
+      expect(r.text.match(/<title>[^<]*<\/title>/g)).toEqual([`<title>${SIGN_UP_PAGE_TITLE}</title>`]);
+      expect(r.headers['x-robots-tag']).toBe(NOINDEX);
+      expect(r.headers['cache-control']).toBe('no-store');
+      const signin = await request(on, { path: '/_/signin' });
+      expect(r.headers['content-security-policy']).toBe(signin.headers['content-security-policy']);
+      expect(signin.text).toContain(META('open', 7));
+      expect((await request(on, { method: 'HEAD', path: '/_/signup' })).status).toBe(200);
+      const landing = await request(on, { path: '/' });
+      expect(landing.text).toContain('Have a CD-Key? <a href="/_/signup" rel="nofollow">Sign up</a>');
+      expect(landing.text).not.toContain('halugraph-signup');
+      expect((await request(on, { path: '/robots.txt' })).text).toContain('\nAllow: /_/signup\n');
+      expect((await request(on, { path: '/skmp/', cookie: 'skmp-cookie' })).text).not.toContain('halugraph-signup');
+    });
+
+    it('closed: the page is there and says so; the landing page does not link it', async () => {
+      const closed = await start(signupConfig({ open: false }));
+      expect((await request(closed, { path: '/_/signup' })).text).toContain(META('closed'));
+      expect((await request(closed, { path: '/_/signin' })).text).toContain(META('closed'));
+      expect((await request(closed, { path: '/' })).text).toBe((await request(k, { path: '/' })).text);
+    });
+
+    it('signed in → 302 to the account; nothing deeper; no form target', async () => {
+      const on = await start(signupConfig());
+      for (const [p, location] of [['/_/signup', '/anna/'], ['/_/signup?return=%2Fanna%2Fx%2F', '/anna/x/'], ['/_/signup?return=%2F_%2Fsignup', '/anna/']]) {
+        const r = await request(on, { path: p, cookie: 'anna-cookie' });
+        expect([r.status, r.headers.location, r.headers['cache-control'], r.headers['referrer-policy']]).toEqual([302, location, 'no-store', 'no-referrer']);
+      }
+      for (const p of ['/_/signup/', '/_/signup/x', '/_/signup.html']) expect((await request(on, { path: p })).status, p).toBe(404);
+      const post = await request(on, { method: 'POST', path: '/_/signup', headers: { origin: 'https://halugraph.test', 'content-type': 'application/json' }, body: '{}' });
+      expect(post.status).toBe(404);
+    });
+
+    it('POST /_/auth/signup from another site, without Origin or as a form is refused before the route', async () => {
+      const on = await start(signupConfig());
+      const body = '{"key":"x","login":"bob","password":"p"}';
+      const send = (headers: Record<string, string>) => request(on, { method: 'POST', path: '/_/auth/signup', headers, body });
+      expect((await send({ origin: 'https://evil.example', 'content-type': 'application/json' })).status).toBe(403);
+      expect((await send({ 'content-type': 'application/json' })).status).toBe(403);
+      expect((await send({ origin: 'https://halugraph.test', 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' })).status).toBe(403);
+      expect((await send({ origin: 'https://halugraph.test', 'content-type': 'text/plain' })).status).toBe(415);
+    });
+
+    it('the title is the one SignUpPage sets', async () => {
+      expect(await fs.readFile(path.join(__dirname, '..', '..', 'dashboard', 'SignUpPage.tsx'), 'utf8')).toContain(`document.title = '${SIGN_UP_PAGE_TITLE}';`);
+    });
   });
 
   it('robots.txt allows /_/signin in password mode', async () => {

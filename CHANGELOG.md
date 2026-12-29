@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Sign-up with a CD-Key
+
+- **New deployments give each user 5 GB** (asked for on 2026-12-29: "make new deploys have 5GB storage"). Spec §13.9, docs/user
+  *cloud*. The shipped `cloud.yaml` says `limits.quota_gb: 5`. A configuration without the key still means 50, and running
+  deployments keep theirs. The user guide has a list of ways to free space.
+- **The sign-up page** `/_/signup` (the same request). Spec §13.2, §13.3 *Sign-up with a CD-Key*, §13.10, §13.11, §13.14, docs/user
+  *cloud*. With `signup:` in `cloud.yaml` a person types or pastes a CD-Key, chooses a login name and a password and is signed in. The
+  landing page and the sign-in page link it while it is open. A key that is refused says why and is not used up; without a
+  valid key nothing is said about logins. `halugraph-cloud dev --auth password --signup` opens it and prints three keys. Without
+  `signup:` it is a 404 and no page changes.
+- **Accounts and CD-Keys** (the same request: "add "CD-Key" which will be asked for during sign
+  up"). Spec §13.3 *Sign-up with a CD-Key* (new), §13.1, §13.5, §13.9, §13.10, Appendix A.5. With `auth: password` and the new
+  `signup:` block in `cloud.yaml`, the operator makes batches of keys with `halugraph-cloud cdkeys create`, and accounts live next
+  to `acl.yaml` in `gateway/signup.json`. New: `cdkeys create / list / revoke`, `users passwd`, `users delete`; `users revoke`
+  blocks such an account for good, `users list` and `users retire` know them, `doctor` checks them, and `acl passwd` gives a new user
+  `signup.quota_gb`. Without `signup:` nothing changes.
+- **Password and CD-Keys cards.** Spec §13.3 *Sign-up with a CD-Key*, §13.10, Appendix A.5, docs/user *cloud*. People who signed up change
+  their password on the dashboard: this browser stays signed in, the others are signed out. Admins see each batch of CD-Keys
+  with who used which key and when, never a key.
+- **Retiring a workspace without an image** answers "not found" instead of a failure, so a retire that was cut short can be repeated.
+- **A lock left behind by a crash or a power cut** is taken over also when its process number belongs to another program by
+  then, and never by two processes at once. This is the lock of the profiles, the published sites and the CD-Keys.
+
 ### Discussion first
 
 - **The conversation has its own column** (asked for on 2026-12-29: "ai-prompting the halugraph should be the default

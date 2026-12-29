@@ -6,21 +6,26 @@
  *   /_/admin/                 the admin page (admins only; the gateway answers 404 to everyone else)
  *   /_/signin?return=<path>   *(auth: password)* the sign-in page (GET /_/auth/login sends the browser here;
  *                             it posts to POST /_/auth/password and then goes to `safeRedirect(answer.redirect)`)
+ *   /_/signup?return=<path>   *(spec §13.3 Sign-up with a CD-Key)* the sign-up page (it posts to POST /_/auth/signup)
  */
+import { SIGNUP_LINK } from '../shared/cloudApi';
 import { isValidSlug, normalizeLogin } from '../shared/cloudNames';
 
-export type DashRoute = { kind: 'dashboard'; login: string } | { kind: 'admin' } | { kind: 'signin' } | { kind: 'unknown' };
+export type DashRoute = { kind: 'dashboard'; login: string } | { kind: 'admin' } | { kind: 'signin' } | { kind: 'signup' } | { kind: 'unknown' };
 
 export const ADMIN_PATH = '/_/admin/';
 export const SIGN_IN_PATH = '/_/auth/login';
 /** *(auth: password)* The sign-in page (the dashboard build, served by the gateway; spec §13.3 Password sign-in). */
 export const SIGN_IN_PAGE_PATH = '/_/signin';
+/** *(spec §13.3 Sign-up with a CD-Key)* The sign-up page (the dashboard build too; only with `signup:` in cloud.yaml). */
+export const SIGN_UP_PAGE_PATH: string = SIGNUP_LINK.path;
 /** The query parameter that opens a project's push target picker. */
 export const TARGET_PARAM = 'target';
 
 export function routeOf(pathname: string): DashRoute {
   if (pathname === '/_/admin' || pathname.startsWith(ADMIN_PATH)) return { kind: 'admin' };
   if (pathname === SIGN_IN_PAGE_PATH || pathname === `${SIGN_IN_PAGE_PATH}/`) return { kind: 'signin' };
+  if (pathname === SIGN_UP_PAGE_PATH || pathname === `${SIGN_UP_PAGE_PATH}/`) return { kind: 'signup' };
   const m = /^\/([^/]+)\/?$/.exec(pathname);
   if (!m || m[1] === '_') return { kind: 'unknown' };
   const login = normalizeLogin(m[1]);
@@ -46,7 +51,7 @@ function safeReturn(path: string): string {
 /**
  * *(auth: password)* Where the browser may go after signing in: a path on this site (the gateway's own return rule,
  * `safeReturnPath`: no other origin, no `//`, no backslash, no control character, ≤ 2048 characters, never back to
- * `/_/auth/…`) — and never back to the sign-in page itself. Anything else → `/`.
+ * `/_/auth/…`) — and never back to the sign-in or sign-up page itself. Anything else → `/`.
  */
 export function safeRedirect(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return '/';
@@ -64,7 +69,7 @@ export function safeRedirect(raw: unknown): string {
   if (u.origin !== 'https://return.invalid') return '/';
   const out = u.pathname + u.search;
   if (!out.startsWith('/') || out.startsWith('//') || out.includes('\\')) return '/';
-  if (/^\/_\/(?:auth|signin)(?:\/|$)/i.test(u.pathname)) return '/';
+  if (/^\/_\/(?:auth|signin|signup)(?:\/|$)/i.test(u.pathname)) return '/';
   return out;
 }
 
@@ -74,6 +79,11 @@ export function returnFromSearch(search: string): string | null {
   if (raw === null || raw === '') return null;
   const safe = safeRedirect(raw);
   return safe === '/' && raw !== '/' ? null : safe;
+}
+
+/** `path` (the sign-in or the sign-up page) with the `return` of this page, when it has one. */
+export function withReturn(path: string, ret: string | null): string {
+  return ret === null ? path : `${path}?return=${encodeURIComponent(ret)}`;
 }
 
 /** The sign-in page that comes back to `returnPath`. */

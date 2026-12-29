@@ -85,13 +85,14 @@ async function publishedSite(sites: ReturnType<typeof fakeSites>, projectId: str
 const PUBLISHING = { domain: 'halugraph.cc', access: 'everyone' as const, maxSites: 10, maxSiteBytes: 100 * 1024 * 1024, maxSiteFiles: 5000 };
 
 describe('the gateway API routes (spec §13.2)', () => {
-  it('serves every CLOUD_ROUTES entry except identity (logout, sessions, password sign-in), admin, publishing (publishRoutes.ts), Featured works (featuredRoutes.ts) and project archives (zipRoutes.ts)', () => {
+  it('serves every CLOUD_ROUTES entry except identity (logout, sessions, password sign-in, sign-up and password change), admin, publishing (publishRoutes.ts), Featured works (featuredRoutes.ts) and project archives (zipRoutes.ts)', () => {
     const { routes } = setup();
     const have = new Set(routes.map((r) => `${r.method} /_${r.path.replace(/:(\w+)/g, '<$1>')}`));
     const publishing: readonly string[] = [...PUBLISH_ROUTE_KEYS, ...FEATURED_ROUTE_KEYS];
     const archives: readonly string[] = ZIP_ROUTE_KEYS;
+    // signUp and changePassword (spec §13.3 Sign-up with a CD-Key) belong to auth/signupRoutes.ts and auth/accountRoutes.ts
     const owned = Object.entries(CLOUD_ROUTES)
-      .filter(([k]) => !['logout', 'sessions', 'endSession', 'endAllSessions', 'passwordSignIn'].includes(k) && !k.startsWith('admin') && !publishing.includes(k) && !archives.includes(k))
+      .filter(([k]) => !['logout', 'sessions', 'endSession', 'endAllSessions', 'passwordSignIn', 'signUp', 'changePassword'].includes(k) && !k.startsWith('admin') && !publishing.includes(k) && !archives.includes(k))
       .map(([, v]) => v);
     expect([...have].sort()).toEqual([...owned].sort());
     for (const r of routes) {
@@ -1362,5 +1363,17 @@ describe.skipIf(skipWin)('New project from a .zip: the file name in the progress
     const put = await t.put(`/api/operations/${id}/upload`, Buffer.from('12345'));
     expect(put.json.operation.progress).toBe(`Unpacking and checking ${escapeSitePath(file)}…`);
     expect(put.json.operation.progress).not.toContain('‮');
+  });
+});
+
+describe('(spec §13.3 Sign-up with a CD-Key) GET /_/api/me passwordChange', () => {
+  it('only for a user whose password is the account\'s', async () => {
+    const t = setup({ config: testConfig({ auth: 'password', github: { ...INERT_GITHUB } }) });
+    const me = async (id: number) => (await t.call('GET', '/api/me', undefined, id)).json;
+    expect(await me(1)).not.toHaveProperty('passwordChange');
+    const load = t.deps.acl.lastValid()!;
+    load.acl.users.push({ login: 'alice', password: 'x', role: 'user', overrides: {} }, { login: 'bob', password: 'x', role: 'user', overrides: {}, source: 'signup' });
+    expect(await me(1)).not.toHaveProperty('passwordChange');
+    expect(await me(2)).toMatchObject({ passwordChange: true });
   });
 });

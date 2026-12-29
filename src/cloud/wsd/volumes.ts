@@ -25,7 +25,7 @@ export const MAX_SEQ = 999_999;
 /** `mkfs.ext4 -i 8192`: one inode per 8 KiB (every compile copies node_modules, spec §13.5). */
 export const INODE_RATIO = 8192;
 
-export type VolumeErrorCode = 'cloud-store-full' | 'cloud-volume-check-failed' | 'volume-busy' | 'volume-invalid' | 'volume-failed';
+export type VolumeErrorCode = 'cloud-store-full' | 'cloud-volume-check-failed' | 'volume-busy' | 'volume-invalid' | 'volume-missing' | 'volume-failed';
 
 export class VolumeError extends Error {
   constructor(
@@ -624,7 +624,11 @@ export function createVolumeManager(o: VolumeManagerOptions): VolumeManager {
 
     async retire(seq) {
       const { image, retiredDir } = volumePaths(store, seq);
-      if (!(await inspectImage(image))) throw new VolumeError('volume-invalid', `workspace ${seq} has no volume`);
+      if (!(await inspectImage(image))) {
+        // a store that is not there (its disk is not mounted) is no proof that the workspace never had a volume
+        if (!(await fsp.lstat(store.images).catch(() => null))) throw new VolumeError('volume-failed', `the store ${store.images} is not there`);
+        throw new VolumeError('volume-missing', `workspace ${seq} has no volume`);
+      }
       if ((await attached(seq)).length > 0 || (await probe.isMounted(volumePaths(store, seq).mount))) {
         throw new VolumeError('volume-busy', `the volume of workspace ${seq} is in use; stop the workspace first`);
       }

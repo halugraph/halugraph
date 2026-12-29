@@ -7,7 +7,9 @@
  * * **The whole view** is `damaged` while `featured.json` is damaged (no pins), and `unknown` while the site store is
  *   not `ok` or the ACL never loaded valid (`acl.lastValid()` null): every pin is `unknown`, nothing is shown.
  * * **Each pin**: rules 1–5 are `featuredPinState` (siteRouting.ts) on its owner's profile (`users.get`: null → none,
- *   `project-gone`; a throw → unreadable, `unknown`), the ACL decision, the block and the live site of its project; a
+ *   `project-gone`; a throw → unreadable, `unknown`), the ACL decision (*(spec §13.3 Sign-up with a CD-Key)* none,
+ *   so `unknown`, while the accounts could not be read since the start and one may be what lets the owner in), the block and the
+ *   live site of its project; a
  *   store that cannot answer for the owner makes it `unknown`. Rule 6 counts here: a `shown` pin with `featuredMax`
  *   shown pins before it is `over-limit`. Shown pins get places 1…n (1 = the hero); hidden ones keep no place.
  * * **Cards**: one `cards.getAll(<the shown builds>, FEATURED_CARD_BUDGET_MS)` per build; a card not ready is `{}` (a
@@ -51,6 +53,7 @@ import type {
   UserSites,
   UserStore,
 } from '../contracts';
+import { entryFingerprintIn } from '../auth/acl';
 import { featuredPinState } from './siteRouting';
 import { siteOrigin, type PublishingConfig } from './siteViews';
 
@@ -81,7 +84,7 @@ export interface FeaturedOwner {
   profile: UserProfile | null | undefined;
   /** The owner's sites; null: the store could not answer. */
   sites: UserSites | null;
-  /** The ACL decision; null without a profile or a valid ACL. */
+  /** The ACL decision; null without a profile or a valid ACL, or while the accounts are not known and may decide. */
   decision: AclDecision | null;
 }
 
@@ -272,7 +275,10 @@ export function createFeaturedView(o: FeaturedViewOptions): FeaturedViewHandle {
           sites = null;
         }
         let decision: AclDecision | null = null;
-        if (profile && aclOk) {
+        // the accounts could never be read and one may be what lets the owner in: that cannot tell, which is not "denied"
+        const lv = o.acl.lastValid();
+        const known = !lv?.accountsUnknown || (profile && entryFingerprintIn(lv, { id: profile.id, login: profile.login }) !== undefined);
+        if (profile && aclOk && known) {
           try {
             decision = o.acl.decide({ id: profile.id, login: profile.login, ...(profile.name !== undefined ? { name: profile.name } : {}), ...(profile.avatarUrl !== undefined ? { avatarUrl: profile.avatarUrl } : {}) });
           } catch {

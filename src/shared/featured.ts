@@ -267,8 +267,11 @@ function isReserved(name: string): boolean {
   return onlyStaffWords(compact);
 }
 
-/** Whether `compact` is a run of staff and filler words with at least one staff word (a linear word-break table). */
-function onlyStaffWords(compact: string): boolean {
+/**
+ * Whether `compact` is a run of staff and filler words with at least one staff word (a linear word-break table). It must be
+ * a skeleton without spaces (`artistNameSkeleton`). *(spec §13.3)* Also a sign-up login's rule (`signupLogin.ts`).
+ */
+export function onlyStaffWords(compact: string): boolean {
   if (compact === '') return false;
   // reach[i]: bit 1 = the first i characters are filler words, bit 2 = staff and filler words, at least one staff word
   const reach = new Uint8Array(compact.length + 1);

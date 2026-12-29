@@ -3,6 +3,9 @@ import http from 'node:http';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { cdKeyProblem } from '../shared/cdKey';
+import { findKey, hashCdKey, readSignup } from './auth/signupStore';
+import { signupConfig } from './config';
 import { removeTree } from '../server/testSpawn';
 import { DEV_AUTH_FILE, DEV_GEMINI_TEXT, DEV_PASSWORD_USERS, DEV_PUBLISH_DOMAIN, DEV_TEMPLATES, DEV_USERS, fileDataDirAuth, GEMINI_KEY_ENV_NAMES, geminiKeyEnvProblem, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
 import { ogHash, ogPng } from './gateway/serverTestKit';
@@ -33,7 +36,7 @@ function memoryDataDirAuth(initial: Record<string, 'github' | 'password'> = {}) 
   return { auth, kinds, events };
 }
 
-function fakeDeps(extra: Partial<DevDeps> = {}) {
+function fakeDeps({ dataDir = '/nowhere', ...extra }: Partial<DevDeps> & { dataDir?: string } = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const started: DevHarnessOptions[] = [];
@@ -55,6 +58,7 @@ function fakeDeps(extra: Partial<DevDeps> = {}) {
       started.push(o);
       return {
         url: 'http://hlg.localhost:43123',
+        dataDir,
         close: async () => {
           closed++;
         },
@@ -227,6 +231,42 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     expect(await run).toBe(0);
   });
 
+  it('(sign-up, spec §13.3) --signup with --auth password: open with the defaults, three working CD-Keys in the banner, new ones at each start; none without it', async () => {
+    const dataDir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-dev-signup-')));
+    try {
+      const seen: string[] = [];
+      for (let start = 1; start <= 2; start++) {
+        const f = fakeDeps({ dataDir });
+        const run = runDev(['--auth', 'password', '--signup'], f.deps);
+        await vi.waitFor(() => expect(f.out.join('\n')).toContain('Ctrl+C'));
+        expect(f.started[0].config?.signup).toEqual(signupConfig());
+        expect(f.err).toEqual([]);
+        const text = f.out.join('\n');
+        expect(text).toContain('Sign up:  http://hlg.localhost:43123/_/signup');
+        const keys = text.match(/\b(?:[A-Z0-9]{5}-){4}[A-Z0-9]{5}\b/g) ?? [];
+        expect(keys).toHaveLength(3);
+        for (const key of keys) expect(cdKeyProblem(key)).toBeNull();
+        seen.push(...keys);
+        const store = await readSignup(dataDir);
+        if (!store.ok) throw new Error(store.error);
+        expect(store.data.batches.map((b) => b.id)).toEqual(['friends-1', 'friends-2'].slice(0, start));
+        for (const key of keys) expect(findKey(store.data, hashCdKey(key.replaceAll('-', '')))).not.toBeNull();
+        f.stop();
+        expect(await run).toBe(0);
+      }
+      expect(new Set(seen).size).toBe(6);
+    } finally {
+      await removeTree(dataDir);
+    }
+    const f = fakeDeps();
+    const run = runDev(['--auth', 'password'], f.deps);
+    await vi.waitFor(() => expect(f.out.join('\n')).toContain('Ctrl+C'));
+    expect(f.started[0].config?.signup).toBeUndefined();
+    expect(f.out.join('\n')).not.toContain('Sign up');
+    f.stop();
+    await run;
+  });
+
   it('--auth github is the default spelled out; --auth password combines with --port and --data-dir', async () => {
     const g = fakeDeps();
     const run = runDev(['--auth', 'github'], g.deps);
@@ -348,7 +388,7 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
       startHarness: async (o: DevHarnessOptions) => {
         o.log?.('gateway: listening on http://127.0.0.1:43123');
         o.log?.('gateway: no downloads (signed with an unknown key 6a0ce2f2b3fb5579)');
-        return { url: 'http://hlg.localhost:43123', close: async () => undefined };
+        return { dataDir: '/nowhere', url: 'http://hlg.localhost:43123', close: async () => undefined };
       },
     });
     const run = runDev(['--downloads-dir', 'dl'], f.deps);
@@ -386,7 +426,7 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
   });
 
   it('refuses bad arguments with the usage (exit 2) and starts nothing', async () => {
-    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes'], ['--og-dir'], ['--og-dir', ''], ['--downloads-dir'], ['--downloads-dir', '']]) {
+    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes'], ['--og-dir'], ['--og-dir', ''], ['--downloads-dir'], ['--downloads-dir', ''], ['--signup'], ['--auth', 'github', '--signup'], ['--signup=yes', '--auth', 'password']]) {
       const f = fakeDeps();
       expect(await runDev(argv, f.deps), argv.join(' ')).toBe(2);
       expect(f.err.join('\n'), argv.join(' ')).toMatch(/usage: halugraph-cloud dev/);
@@ -437,7 +477,7 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
   it('a close that fails is reported, and the exit code says so', async () => {
     const f = fakeDeps({
       startHarness: async () => ({
-        url: 'http://hlg.localhost:1',
+        dataDir: '/nowhere', url: 'http://hlg.localhost:1',
         close: async () => {
           throw new Error('a workspace would not stop');
         },

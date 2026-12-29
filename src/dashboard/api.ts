@@ -11,6 +11,9 @@
  * 401 is "Wrong login or password" (`cloud-password-wrong`), never "signed out"; a 429 / 503 says when to try again
  * (`Retry-After`), a 503 `cloud-acl-invalid` keeps the gateway's words and hint.
  *
+ * *(spec §13.3 Sign-up with a CD-Key)* `signUp` (`POST /_/auth/signup`): every refusal keeps the gateway's words, its `code` and the
+ * `field` it is about.
+ *
  * *(spec §13.13)* Publishing: `publishSite` (202, the operation), `unpublishSite` / `setDefaultSite` (the user's new
  * `CloudPublishInfo`), and the admin's `adminSites` / `adminUnpublishSite` / `adminPublishing` (the new
  * `AdminSitesResponse`). Every route is a plain 404 while the site has no publish domain. Bodies carry only the
@@ -25,6 +28,9 @@
  * new `AdminSitesResponse`); bodies carry only the contract's keys. The card picture is a thumbnail's `<img src>`
  * (`adminCardPictureUrl`, its address naming the build shown: `?build=<compile>`), never fetched.
  *
+ * *(spec §13.3 Sign-up with a CD-Key)* `changePassword` (its wrong current password is a 403, so it never reads as "signed
+ * out"; its 429 keeps the gateway's words) and the admin's `adminCdKeys` (a 404 without `signup:` in cloud.yaml).
+ *
  * *(halugraph AI, spec §13.17)* `me()` drops a malformed `ai` (`isCloudAiInfo`) and `adminOverview()` a malformed `ai`
  * of the card or of a user's row (`isAdminAiOverview`, `isAdminAiRow`), keeping the rest of the answer: the cards never
  * show a half-read figure.
@@ -34,6 +40,7 @@ import type {
   AdminAiOverview,
   AdminAiRow,
   AdminAuditResponse,
+  AdminCdKeysResponse,
   AdminOverviewResponse,
   AdminPinRequest,
   AdminPublishingRequest,
@@ -51,8 +58,11 @@ import type {
   CloudPublishRequest,
   CloudSessionsResponse,
   GithubReposResponse,
+  PasswordChangeRequest,
   PasswordSignInRequest,
   PasswordSignInResponse,
+  SignUpRequest,
+  SignUpResponse,
   CloudZipCheckResponse,
 } from '../shared/cloudApi';
 import { CLOUD_ROUTES } from '../shared/cloudApi';
@@ -72,6 +82,8 @@ export class CloudApiError extends Error {
     readonly retryAfterSec?: number,
     /** true for a 401: the session ended (the app is already on its way to the sign-in). */
     readonly signedOut = false,
+    /** The form field the problem is about (the sign-up's `key`, `login`, `password`). */
+    readonly field?: string,
   ) {
     super(message);
     this.name = 'CloudApiError';
@@ -92,6 +104,8 @@ export function routeRequest(key: CloudRouteKey, params: Record<string, string |
 export interface CloudApi {
   /** *(auth: password)* Sign in (sets the session cookie); resolves where to go next. */
   passwordSignIn(r: PasswordSignInRequest): Promise<PasswordSignInResponse>;
+  /** *(spec §13.3 Sign-up with a CD-Key)* Make an account with a CD-Key (sets the session cookie); resolves where to go next. */
+  signUp(r: SignUpRequest): Promise<SignUpResponse>;
   me(): Promise<CloudMeResponse>;
   logout(): Promise<void>;
   sessions(): Promise<CloudSessionsResponse>;
@@ -143,6 +157,10 @@ export interface CloudApi {
   adminPinSite(userId: number, projectId: string, r: AdminPinRequest): Promise<AdminSitesResponse>;
   /** *(featured)* Unpin a work (not pinned: nothing changes). */
   adminUnpinSite(userId: number, projectId: string): Promise<AdminSitesResponse>;
+  /** *(spec §13.3 Sign-up with a CD-Key)* A new password; this browser gets a new session, every other one ends. */
+  changePassword(r: PasswordChangeRequest): Promise<void>;
+  /** *(spec §13.3)* The CD-Keys by batch and number, never a key. */
+  adminCdKeys(): Promise<AdminCdKeysResponse>;
 }
 
 export interface CloudApiOptions {
@@ -154,9 +172,9 @@ export interface CloudApiOptions {
 const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 /**
  * *(M7, zip; spec §13.15)* Routes whose 429 keeps the gateway's own words: they say which limit ran out and when
- * ("too many downloads …", "your downloads for today are used up (10 GB a day) …").
+ * ("too many downloads …", "your downloads for today are used up (10 GB a day) …"); the password change's and the sign-up's, in minutes.
  */
-const OWN_429 = new Set<CloudRouteKey>(['downloadCheck', 'download']);
+const OWN_429 = new Set<CloudRouteKey>(['downloadCheck', 'download', 'changePassword', 'signUp']);
 
 /** The sign-in's 401, whatever the body says (spec §13.3: every failure reads the same). */
 export const WRONG_PASSWORD_TEXT = 'Wrong login or password';
@@ -198,6 +216,12 @@ function adminSitesOf(body: unknown): AdminSitesResponse {
   const b = body as Partial<AdminSitesResponse> | null | undefined;
   if (!b || !Array.isArray(b.sites) || !Array.isArray(b.blocks)) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no sites)');
   return b as AdminSitesResponse;
+}
+
+function adminCdKeysOf(body: unknown): AdminCdKeysResponse {
+  const b = body as Partial<AdminCdKeysResponse> | null | undefined;
+  if (!b || !Array.isArray(b.batches) || !b.batches.every((x) => Array.isArray(x?.keys))) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no CD-Keys)');
+  return b as AdminCdKeysResponse;
 }
 
 /** *(featured)* `POST /_/api/artist`'s body: only the keys given (a text or `null`; `noFeature` a boolean). */
@@ -332,7 +356,7 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
       throw new CloudApiError(429, `Too many requests — try again in ${wait} s.`, err.hint, err.code ?? 'cloud-rate-limited', wait);
     }
     const message = typeof err.error === 'string' && err.error !== '' ? err.error : `halugraph answered ${res.status}`;
-    throw new CloudApiError(res.status, message, typeof err.hint === 'string' ? err.hint : undefined, typeof err.code === 'string' ? err.code : undefined, after);
+    throw new CloudApiError(res.status, message, typeof err.hint === 'string' ? err.hint : undefined, typeof err.code === 'string' ? err.code : undefined, after, false, typeof err.field === 'string' ? err.field : undefined);
   }
 
   const done = async (p: Promise<unknown>) => {
@@ -343,6 +367,12 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     async passwordSignIn(r) {
       const body: PasswordSignInRequest = { login: r.login, password: r.password, ...(r.return !== undefined ? { return: r.return } : {}) };
       const answer = (await call('passwordSignIn', {}, body, undefined, true)) as Partial<PasswordSignInResponse> | undefined;
+      if (!answer || typeof answer.redirect !== 'string') throw new CloudApiError(200, 'halugraph sent an unexpected answer (no redirect)');
+      return { redirect: answer.redirect };
+    },
+    async signUp(r) {
+      const body: SignUpRequest = { key: r.key, login: r.login, password: r.password, ...(r.return !== undefined ? { return: r.return } : {}) };
+      const answer = (await call('signUp', {}, body)) as Partial<SignUpResponse> | undefined;
       if (!answer || typeof answer.redirect !== 'string') throw new CloudApiError(200, 'halugraph sent an unexpected answer (no redirect)');
       return { redirect: answer.redirect };
     },
@@ -410,5 +440,7 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     setArtist: async (r) => publishOf(await call('setArtist', {}, artistBody(r))),
     adminPinSite: async (id, project, r) => adminSitesOf(await call('adminPinSite', { id, project }, pinBody(r))),
     adminUnpinSite: async (id, project) => adminSitesOf(await call('adminUnpinSite', { id, project }, {})),
+    changePassword: (r) => done(call('changePassword', {}, { current: r.current, next: r.next } satisfies PasswordChangeRequest)),
+    adminCdKeys: async () => adminCdKeysOf(await call('adminCdKeys')),
   };
 }

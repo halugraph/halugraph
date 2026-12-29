@@ -12,10 +12,17 @@
  *
  * `withFileLock` is a cross-process lock (the gateway and the CLI both allocate sequence numbers and edit
  * profiles): the lock file is created complete (written under a temp name, then hard-linked into place, which
- * fails when it exists) and holds the owner's pid; a lock whose pid is gone is stale and taken over. Within one
- * process a mutex serializes callers first (they share a pid).
+ * fails when it exists) and names its process: `<pid> <boot id> <start time>` (`/proc`), a bare pid where there is no
+ * `/proc` and in a lock of an older release. A lock is stale, and taken over, when its pid is gone, when the pid is now
+ * another process (another boot or start time), or when the file is empty (a power cut: no process ever links an empty
+ * one). Within one process a mutex serializes callers first (they share a pid).
+ *
+ * **Taking over a stale lock** is itself exclusive: removing it by its path alone could remove the lock of somebody who took
+ * over a moment earlier. So whoever removes it first links a claim, a file named after this very lock (its content, inode
+ * and time), then looks again: only while that same stale lock is still there is it removed. A claim is made and
+ * judged like a lock, so one left by a crash is taken over the same way.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { constants as FS } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -212,6 +219,10 @@ export interface FileLockOptions {
   /** Whether a pid still runs (default: signal 0). */
   isAlive?: (pid: number) => boolean;
   owner?: Owner | null;
+  /** Tests: called when a stale lock was seen, before it is claimed. */
+  onStaleForTests?: () => void | Promise<void>;
+  /** Tests: called when a stale lock was claimed, before it is removed. */
+  onClaimedForTests?: () => void | Promise<void>;
 }
 
 export function pidAlive(pid: number): boolean {
@@ -235,6 +246,96 @@ export function withFileLock<T>(lockFile: string, fn: () => Promise<T>, o: FileL
   });
 }
 
+/** When `pid` started, in clock ticks since the boot (`/proc/<pid>/stat`); null when it cannot be read. */
+async function startTimeOf(pid: number | 'self'): Promise<string | null> {
+  try {
+    const stat = await fsp.readFile(`/proc/${pid}/stat`, 'utf8');
+    // the second field, the program's name, may hold spaces and parentheses
+    const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    return /^\d+$/.test(start) ? start : null;
+  } catch {
+    return null;
+  }
+}
+
+let bootId: Promise<string | null> | undefined;
+const thisBoot = () =>
+  (bootId ??= fsp.readFile('/proc/sys/kernel/random/boot_id', 'utf8').then(
+    (s) => (/^[0-9a-f-]{36}$/.test(s.trim()) ? s.trim() : null),
+    () => null,
+  ));
+
+/** What this process writes into a lock. */
+async function lockText(): Promise<string> {
+  const boot = await thisBoot();
+  const start = await startTimeOf('self');
+  return boot !== null && start !== null ? `${process.pid} ${boot} ${start}\n` : String(process.pid);
+}
+
+interface SeenLock {
+  /** This very lock: another one at the same path has another id. */
+  id: string;
+  /** Its pid; null when the text names none. */
+  pid: number | null;
+  stale: boolean;
+}
+
+/** The lock at `file` now; null when there is none. */
+async function readLock(file: string, isAlive: (pid: number) => boolean): Promise<SeenLock | null> {
+  let text: string;
+  let id: string;
+  try {
+    const fh = await fsp.open(file, FS.O_RDONLY | FS.O_NOFOLLOW);
+    try {
+      const st = await fh.stat({ bigint: true });
+      text = await fh.readFile('utf8');
+      id = createHash('sha256').update(JSON.stringify([path.basename(file), text, String(st.ino), String(st.mtimeNs)])).digest('hex').slice(0, 32);
+    } finally {
+      await fh.close();
+    }
+  } catch (e) {
+    if (errCode(e) === 'ENOENT') return null;
+    throw e;
+  }
+  if (/^\0*$/.test(text)) return { id, pid: null, stale: true };
+  const m = /^([1-9]\d{0,14})(?: ([0-9a-f-]{36}) (\d+))?\s*$/.exec(text);
+  if (!m) return { id, pid: null, stale: false };
+  const pid = Number(m[1]);
+  // Our own pid can only be a leftover: inside this process the mutex serializes the holders.
+  if (pid === process.pid || !isAlive(pid)) return { id, pid, stale: true };
+  if (m[2] === undefined) return { id, pid, stale: false };
+  const boot = await thisBoot();
+  const start = await startTimeOf(pid);
+  return { id, pid, stale: (boot !== null && boot !== m[2]) || (start !== null && start !== m[3]) };
+}
+
+/** Link `mine` (this process's complete lock text) at `file`. → false when something is there. */
+async function linkLock(mine: string, file: string): Promise<boolean> {
+  try {
+    await fsp.link(mine, file);
+    return true;
+  } catch (e) {
+    if (errCode(e) !== 'EEXIST') throw e;
+    return false;
+  }
+}
+
+/** Remove the stale lock `id` at `file`, unless somebody else does (see the module header). */
+async function removeStale(file: string, id: string, mine: string, isAlive: (pid: number) => boolean, o: FileLockOptions): Promise<void> {
+  const claim = path.join(path.dirname(file), `.${id}.claim`);
+  if (!(await linkLock(mine, claim))) {
+    const other = await readLock(claim, isAlive);
+    if (other?.stale) await removeStale(claim, other.id, mine, isAlive, o);
+    return;
+  }
+  await o.onClaimedForTests?.();
+  try {
+    if ((await readLock(file, isAlive))?.id === id) await removeIfExists(file);
+  } finally {
+    await removeIfExists(claim);
+  }
+}
+
 async function acquire(lockFile: string, o: FileLockOptions): Promise<void> {
   const timeoutMs = o.timeoutMs ?? 10_000;
   const isAlive = o.isAlive ?? pidAlive;
@@ -243,25 +344,21 @@ async function acquire(lockFile: string, o: FileLockOptions): Promise<void> {
   try {
     const fh = await fsp.open(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
     try {
-      await fh.writeFile(String(process.pid));
+      await fh.writeFile(await lockText());
       await applyOwnerTo(fh, o.owner);
     } finally {
       await fh.close();
     }
     for (let attempt = 0; ; attempt++) {
-      try {
-        await fsp.link(tmp, lockFile);
-        return;
-      } catch (e) {
-        if (errCode(e) !== 'EEXIST') throw e;
+      if (await linkLock(tmp, lockFile)) return;
+      const held = await readLock(lockFile, isAlive);
+      if (held === null) continue;
+      if (held.stale) {
+        await o.onStaleForTests?.();
+        await removeStale(lockFile, held.id, tmp, isAlive, o);
+        if ((await readLock(lockFile, isAlive))?.id !== held.id) continue;
       }
-      const holder = Number((await readIfExists(lockFile))?.toString('utf8').trim());
-      // Our own pid can only be a leftover: inside this process the mutex above serializes the holders.
-      if (Number.isSafeInteger(holder) && holder > 0 && (holder === process.pid || !isAlive(holder))) {
-        await removeIfExists(lockFile);
-        continue;
-      }
-      if (performance.now() > deadline) throw new Error(`timed out waiting for the lock ${lockFile} (held by pid ${holder || 'unknown'})`);
+      if (performance.now() > deadline) throw new Error(`timed out waiting for the lock ${lockFile} (held by pid ${held.pid ?? 'unknown'})`);
       await new Promise((r) => setTimeout(r, Math.min(50, 5 + attempt * 5)));
     }
   } finally {
