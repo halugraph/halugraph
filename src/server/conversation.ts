@@ -1,0 +1,595 @@
+/**
+ * ConversationStore — the files of the stored conversation, `agents/conversation/*.md` (tracked prompts, spec §6.7;
+ * the format is src/shared/conversation.ts).
+ *
+ * Nothing is stored unless the user's choice for this clone is `on` (git config, `Git.conversationChoice`). `add` only
+ * queues, so no request waits for the disk; one mutex task at a time appends what is queued, and deletes run in the
+ * same mutex.
+ *
+ * halugraph appends to a file only while git does not track it. Before each batch the current file must still be a
+ * regular file of the size halugraph left, below the size limit and not in the index; else a new file starts. That one
+ * check covers a save, a commit in a terminal, a checkout, a stash and an edit by hand, so an unsaved conversation
+ * never blocks Pull or a branch switch, and two branches never append to the same file.
+ *
+ * `agents/` and `agents/conversation/` must be real folders: nothing is read or written through a link. Files whose name
+ * does not match `CONVERSATION_FILE_RE` are never touched. While the disk refuses, entries wait in memory (`problem`)
+ * and are tried again with the next entry and every `retryMs`. No message text reaches a log or an error.
+ */
+import { EventEmitter } from 'node:events';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { CONVERSATION_DIR, CONVERSATION_FILE_RE, CONVERSATION_INTRO, CONVERSATION_LIMITS, formatEntry, parseConversation, removeEntries, type ConversationEntry } from '../shared/conversation';
+import type { ConversationState } from '../shared/types';
+import { Mutex, atomicWrite, rmrf } from './fsutil';
+import type { Git } from './git';
+import { AGENTS_DIR, StoreError, isDiskFullError } from './paths';
+
+const RETRY_MS = 30_000;
+const FLUSH_MS = 2000;
+/** `state()` looks for files that came or went outside halugraph (a pull, a checkout) at most this often. */
+const RECOUNT_MS = 2000;
+const NAME_TRIES = 5;
+/** Never open a link; Windows has no such flag (there the check before the open decides). */
+const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+
+/** Appends `data` to `file`; `create`: the file must not exist yet. A partial write is cut back by the store. */
+export type AppendFn = (file: string, data: string, create: boolean) => Promise<void>;
+
+export interface ConversationStoreOptions {
+  now?(): Date;
+  /** The write itself (tests: a disk that refuses or hangs). */
+  append?: AppendFn;
+  /** Wait before halugraph tries a refused write again (default 30 s). */
+  retryMs?: number;
+}
+
+interface Pending {
+  /** As the file will hold it. */
+  entry: ConversationEntry;
+  text: string;
+  bytes: number;
+}
+
+/** The user turned storing off while a batch was on its way. */
+class StoppedError extends Error {}
+
+/** `agents/conversation` is reached through a link, or is no folder. */
+class LinkError extends Error {}
+
+export class ConversationStore extends EventEmitter {
+  private readonly root: string;
+  private readonly git: Git;
+  private readonly now: () => Date;
+  private readonly append: AppendFn;
+  private readonly retryMs: number;
+
+  private readonly mutex = new Mutex();
+  private readonly choosing = new Mutex();
+  private choice: ConversationState['choice'] = 'off';
+  private problem: ConversationState['problem'];
+  private loaded = false;
+  private closed = false;
+  /** Turning off: nothing new is taken while the queue is written. */
+  private pausing = false;
+
+  private queue: Pending[] = [];
+  private scheduled = false;
+  private timer: NodeJS.Timeout | null = null;
+  /** The file this run appends to; null: the next batch starts a new one. */
+  private current: { name: string; size: number } | null = null;
+
+  private files = 0;
+  private totalBytes = 0;
+  private countedAt = 0;
+  private recounting = false;
+  private latest: ConversationEntry[] = [];
+  /** Ids deleted in this run: a late answer to a deleted question is not stored. */
+  private readonly deleted = new Set<string>();
+  /** Counts deletions and choices, so a read that overlaps one starts again. */
+  private generation = 0;
+  private lastState = '';
+
+  constructor(root: string, git: Git, opts: ConversationStoreOptions = {}) {
+    super();
+    this.root = path.resolve(root);
+    this.git = git;
+    this.now = opts.now ?? (() => new Date());
+    this.append = opts.append ?? appendToFile;
+    this.retryMs = opts.retryMs ?? RETRY_MS;
+  }
+
+  // ---- state ----------------------------------------------------------------
+
+  /** Reads the choice, counts the files and reads the newest entries. Never rejects; git that cannot answer is `off`. */
+  async load(): Promise<void> {
+    try {
+      this.choice = (await this.git.conversationChoice()) ?? ((await this.git.conversationKey()) === null ? 'off' : 'unset');
+    } catch {
+      this.choice = 'off';
+    }
+    await this.count(true).catch(() => undefined);
+    await this.refreshLatest();
+    this.lastState = JSON.stringify(this.snapshot());
+    this.loaded = true;
+  }
+
+  state(): ConversationState {
+    this.recountSoon();
+    return this.snapshot();
+  }
+
+  /** The newest entries in memory, oldest first, as the files hold them; empty unless `on`. */
+  recent(): ConversationEntry[] {
+    return this.choice === 'on' ? structuredClone(this.latest) : [];
+  }
+
+  /**
+   * The user's choice, written to the git config. Turning off first writes what is queued; what the disk still refuses
+   * is dropped, never written later. StoreError 409 when there is no repository to turn it on in.
+   */
+  setStore(on: boolean): Promise<void> {
+    return this.choosing.run(async () => {
+      if (on) {
+        await this.git.setConversationChoice('on');
+        if (this.choice !== 'on') {
+          this.problem = undefined;
+          await this.count(true).catch(() => undefined);
+          this.choice = 'on';
+          this.generation++;
+          await this.refreshLatest();
+        } else if (this.queue.length) this.schedule();
+      } else {
+        this.pausing = true;
+        try {
+          await this.flush();
+          this.stopTimer();
+          if ((await this.git.conversationKey()) !== null) await this.git.setConversationChoice('off');
+          this.choice = 'off';
+          this.generation++;
+          this.queue = [];
+          this.latest = [];
+          this.problem = undefined;
+        } finally {
+          this.pausing = false;
+        }
+      }
+      this.changed();
+    });
+  }
+
+  private snapshot(): ConversationState {
+    return { choice: this.choice, files: this.files, ...(this.choice === 'on' && this.problem ? { problem: this.problem } : {}) };
+  }
+
+  private changed(): void {
+    const state = JSON.stringify(this.snapshot());
+    if (state === this.lastState) return;
+    this.lastState = state;
+    this.emit('change');
+  }
+
+  /** `full` stays until something is deleted (or the next start). */
+  private setProblem(problem: ConversationState['problem']): void {
+    if (this.problem !== 'full') this.problem = problem;
+  }
+
+  private recountSoon(): void {
+    if (!this.loaded || this.closed || this.recounting) return;
+    if (Math.abs(this.now().getTime() - this.countedAt) < RECOUNT_MS) return;
+    this.recounting = true;
+    void this.mutex
+      .run(() => this.count(false))
+      .catch(() => undefined)
+      .finally(() => {
+        this.recounting = false;
+        this.changed();
+      });
+  }
+
+  /** Counts the files, with `sizes` also their bytes. */
+  private async count(sizes: boolean): Promise<void> {
+    this.countedAt = this.now().getTime();
+    let names: string[] = [];
+    try {
+      names = await this.names();
+    } catch (err) {
+      if (!(err instanceof LinkError)) throw err;
+      this.setProblem('link');
+    }
+    this.files = names.length;
+    if (!sizes) return;
+    const all = await Promise.all(names.map((name) => this.sizeOf(name)));
+    this.totalBytes = all.reduce<number>((sum, size) => sum + (size ?? 0), 0);
+    if (this.totalBytes >= CONVERSATION_LIMITS.totalBytes) this.setProblem('full');
+  }
+
+  // ---- writing --------------------------------------------------------------
+
+  /** Takes an entry; true: it is or will be stored. Never waits, never throws. */
+  add(e: ConversationEntry): boolean {
+    try {
+      if (!this.loaded || this.closed || this.pausing || this.choice !== 'on' || this.problem === 'full' || this.deleted.has(e.id)) return false;
+      const text = formatEntry(e);
+      const entry = parseConversation(text)[0];
+      if (!entry || entry.id !== e.id) return false;
+      const bytes = Buffer.byteLength(text);
+      const waiting = this.queue.reduce((sum, p) => sum + p.bytes, 0);
+      if (this.totalBytes + waiting + bytes + CONVERSATION_INTRO.length > CONVERSATION_LIMITS.totalBytes) {
+        this.problem = 'full';
+        this.changed();
+        return false;
+      }
+      this.queue.push({ entry, text, bytes });
+      if (this.queue.length > CONVERSATION_LIMITS.queue) this.queue.shift();
+      this.latest = newest([...this.latest, entry], CONVERSATION_LIMITS.helloEntries);
+      this.schedule();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Waits until what is queued is written or refused, at most `timeoutMs`. Never rejects. */
+  async flush(timeoutMs = FLUSH_MS): Promise<void> {
+    if (!this.queue.length && !this.mutex.busy) return;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)));
+    await Promise.race([this.mutex.run(() => this.drain()), timeout]);
+    clearTimeout(timer);
+  }
+
+  /** Server shutdown: takes nothing more, writes what is queued (as `flush`), stops trying again. */
+  async close(): Promise<void> {
+    this.closed = true;
+    this.stopTimer();
+    await this.flush();
+  }
+
+  private schedule(): void {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    void this.mutex.run(() => {
+      this.scheduled = false;
+      return this.drain();
+    });
+  }
+
+  private stopTimer(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  /** Writes the queue in batches; the first refusal ends it. Never rejects. */
+  private async drain(): Promise<void> {
+    while (this.queue.length && this.choice === 'on') {
+      const batch = nextBatch(this.queue);
+      try {
+        await this.write(batch);
+      } catch (err) {
+        if (this.choice !== 'on') break;
+        this.setProblem(err instanceof LinkError ? 'link' : isDiskFullError(err) ? 'disk-full' : 'failed');
+        if (!this.closed && !this.timer) {
+          this.timer = setTimeout(() => {
+            this.timer = null;
+            this.schedule();
+          }, this.retryMs);
+          this.timer.unref();
+        }
+        break;
+      }
+      const written = new Set(batch);
+      this.queue = this.queue.filter((p) => !written.has(p));
+      this.setProblem(undefined);
+    }
+    this.changed();
+  }
+
+  private async write(batch: readonly Pending[]): Promise<void> {
+    if ((await this.folder()) === 'missing') await this.makeFolder();
+    const data = batch.map((p) => p.text).join('');
+    const bytes = batch.reduce((sum, p) => sum + p.bytes, 0);
+    const current = this.current;
+    if (current && (await this.mayAppend(current, bytes))) {
+      try {
+        await this.appendIfOn(current.name, data, false);
+      } catch (err) {
+        if (!(await cutBack(this.abs(current.name), current.size))) this.current = null;
+        throw err;
+      }
+      current.size += bytes;
+      this.totalBytes += bytes;
+      return;
+    }
+    this.current = null;
+    const text = CONVERSATION_INTRO + data;
+    for (let attempt = 1; ; attempt++) {
+      const name = fileName(batch[0].entry.at);
+      try {
+        await this.appendIfOn(name, text, true);
+      } catch (err) {
+        const taken = (err as NodeJS.ErrnoException).code === 'EEXIST';
+        if (taken && attempt < NAME_TRIES) continue;
+        if (!taken) await fsp.rm(this.abs(name), { force: true }).catch(() => undefined);
+        throw err;
+      }
+      this.current = { name, size: Buffer.byteLength(text) };
+      break;
+    }
+    await this.count(true).catch(() => undefined);
+  }
+
+  private appendIfOn(name: string, data: string, create: boolean): Promise<void> {
+    if (this.choice !== 'on') throw new StoppedError();
+    return this.append(this.abs(name), data, create);
+  }
+
+  /** The size is read last, right before the append. */
+  private async mayAppend(current: { name: string; size: number }, bytes: number): Promise<boolean> {
+    if (current.size + bytes > CONVERSATION_LIMITS.fileBytes) return false;
+    const rel = relOf(current.name);
+    if ((await this.git.tracked([rel])).has(rel)) return false;
+    return (await this.sizeOf(current.name)) === current.size;
+  }
+
+  // ---- reading --------------------------------------------------------------
+
+  /** The newest entries, oldest first, the waiting ones included; empty unless `on`. */
+  page(): Promise<{ entries: ConversationEntry[]; more: boolean }> {
+    return this.read(CONVERSATION_LIMITS.pageEntries);
+  }
+
+  private async read(limit: number): Promise<{ entries: ConversationEntry[]; more: boolean }> {
+    for (;;) {
+      if (this.choice !== 'on') return { entries: [], more: false };
+      const generation = this.generation;
+      const result = await this.readOnce(limit);
+      if (generation === this.generation) return result;
+    }
+  }
+
+  private async readOnce(limit: number): Promise<{ entries: ConversationEntry[]; more: boolean }> {
+    const found = new Map<string, ConversationEntry>();
+    let bytes = 0;
+    let more = false;
+    /** Takes entries from the newest on; false: the page is full. */
+    const take = (entries: readonly ConversationEntry[]): boolean => {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const key = keyOf(entries[i]);
+        if (found.has(key)) continue;
+        const size = Buffer.byteLength(JSON.stringify(entries[i])) + 1;
+        const tooBig = size > CONVERSATION_LIMITS.pageBytes;
+        if (tooBig || found.size >= limit || bytes + size > CONVERSATION_LIMITS.pageBytes) more = true;
+        if (tooBig) continue;
+        if (more && (found.size >= limit || bytes + size > CONVERSATION_LIMITS.pageBytes)) return false;
+        found.set(key, entries[i]);
+        bytes += size;
+      }
+      return true;
+    };
+    // the queue first: what it holds may reach a file while the files are read
+    let room = take(this.queue.map((p) => p.entry));
+    const names = await this.names().catch((err: unknown) => {
+      if (err instanceof LinkError) return [];
+      throw err;
+    });
+    for (const name of names.reverse()) {
+      if (!room || found.size >= limit) {
+        more = true;
+        break;
+      }
+      const content = await this.readBytes(name);
+      if (content === 'too-big') more = true;
+      else if (content) room = take(parseConversation(content.toString('utf8')));
+    }
+    return { entries: sorted([...found.values()].reverse()), more };
+  }
+
+  private async refreshLatest(): Promise<void> {
+    this.latest = (await this.read(CONVERSATION_LIMITS.helloEntries).catch(() => ({ entries: [] }))).entries;
+  }
+
+  // ---- deleting -------------------------------------------------------------
+
+  /**
+   * Deletes every entry with this id (a question with its answers) from the queue and the files, whatever the choice is.
+   * A file left without entries goes. `files`: the changed ones, project-relative. Nothing found: both are empty.
+   */
+  remove(id: string): Promise<{ removed: ConversationEntry[]; files: string[] }> {
+    const before = this.deleted.has(id);
+    this.deleted.add(id); // from now on: an answer that arrives during the delete is not stored
+    return this.mutex.run(async () => {
+      const removed = new Map<string, ConversationEntry>();
+      const files: string[] = [];
+      let done = false;
+      try {
+        for (const p of this.queue) if (p.entry.id === id) removed.set(keyOf(p.entry), p.entry);
+        this.queue = this.queue.filter((p) => p.entry.id !== id);
+        const names = await this.names().catch((err: unknown) => {
+          if (err instanceof LinkError) return [];
+          throw err;
+        });
+        for (const name of names) {
+          const content = await this.readBytes(name);
+          if (!content || content === 'too-big') continue;
+          const entries = parseConversation(content.toString('utf8')).filter((e) => e.id === id);
+          if (!(await this.cut(name, content, id))) continue;
+          for (const e of entries) removed.set(keyOf(e), e);
+          files.push(relOf(name));
+        }
+        done = true;
+      } finally {
+        if (!before && !(done && (removed.size || files.length))) this.deleted.delete(id);
+        await this.afterDelete();
+      }
+      return { removed: [...removed.values()], files };
+    });
+  }
+
+  /** Deletes every conversation file and what is queued; the folder too when it is then empty. The choice stays. */
+  removeAll(): Promise<{ files: string[] }> {
+    return this.mutex.run(async () => {
+      const files: string[] = [];
+      this.queue = [];
+      try {
+        const names = await this.names(true).catch((err: unknown) => {
+          if (err instanceof LinkError) throw new StoreError(409, `${CONVERSATION_DIR} is not a normal folder`, 'halugraph does not delete through a link. Look at the folder yourself.');
+          throw err;
+        });
+        for (const name of names) {
+          await rmrf(this.abs(name)); // a link: only the link
+          files.push(relOf(name));
+        }
+        await fsp.rmdir(this.dir()).catch(() => undefined); // only when empty
+      } finally {
+        await this.afterDelete();
+      }
+      return { files };
+    });
+  }
+
+  /** Cuts the entries with this id out of one file; false: it has none. Every other byte stays, UTF-8 or not. */
+  private async cut(name: string, content: Buffer, id: string): Promise<boolean> {
+    const utf8 = content.toString('utf8');
+    const encoding = Buffer.from(utf8, 'utf8').equals(content) ? 'utf8' : 'latin1';
+    const cut = removeEntries(encoding === 'utf8' ? utf8 : content.toString('latin1'), encoding === 'utf8' ? id : Buffer.from(id, 'utf8').toString('latin1'));
+    if (!cut.removed) return false;
+    const rest = cut.text.trim();
+    if (cut.left === 0 && (rest === '' || rest === CONVERSATION_INTRO.trim())) await rmrf(this.abs(name));
+    else await atomicWrite(this.abs(name), Buffer.from(cut.text, encoding));
+    if (this.current?.name === name) this.current = null;
+    return true;
+  }
+
+  private async afterDelete(): Promise<void> {
+    this.generation++;
+    if (this.problem === 'full') this.problem = undefined;
+    await this.count(true).catch(() => undefined);
+    await this.refreshLatest();
+    this.changed();
+  }
+
+  // ---- the folder -----------------------------------------------------------
+
+  private dir(): string {
+    return path.join(this.root, ...CONVERSATION_DIR.split('/'));
+  }
+
+  private abs(name: string): string {
+    return path.join(this.dir(), name);
+  }
+
+  /** LinkError unless `agents` and `agents/conversation` are real folders or missing. */
+  private async folder(): Promise<'ok' | 'missing'> {
+    for (const dir of [path.join(this.root, AGENTS_DIR), this.dir()]) {
+      const st = await lstat(dir);
+      if (!st) return 'missing';
+      if (!st.isDirectory()) throw new LinkError();
+    }
+    return 'ok';
+  }
+
+  /** Never creates the project's own folder. */
+  private async makeFolder(): Promise<void> {
+    for (const dir of [path.join(this.root, AGENTS_DIR), this.dir()]) {
+      await fsp.mkdir(dir).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'EEXIST') throw err;
+      });
+    }
+    await this.folder();
+  }
+
+  /** The conversation files, oldest first; `links`: also links that have such a name. */
+  private async names(links = false): Promise<string[]> {
+    if ((await this.folder()) === 'missing') return [];
+    const entries = await fsp.readdir(this.dir(), { withFileTypes: true });
+    return entries
+      .filter((e) => CONVERSATION_FILE_RE.test(e.name) && (e.isFile() || (links && e.isSymbolicLink())))
+      .map((e) => e.name)
+      .sort();
+  }
+
+  /** The size of a regular file, else null. */
+  private async sizeOf(name: string): Promise<number | null> {
+    const st = await lstat(this.abs(name));
+    return st?.isFile() ? st.size : null;
+  }
+
+  private async readBytes(name: string): Promise<Buffer | 'too-big' | null> {
+    const size = await this.sizeOf(name);
+    if (size === null) return null;
+    if (size > CONVERSATION_LIMITS.readFileBytes) return 'too-big';
+    try {
+      return await fsp.readFile(this.abs(name), { flag: fs.constants.O_RDONLY | NO_FOLLOW });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ELOOP') return null; // gone, or a link by now
+      throw err;
+    }
+  }
+}
+
+async function lstat(p: string): Promise<fs.Stats | null> {
+  try {
+    return await fsp.lstat(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+const appendToFile: AppendFn = (file, data, create) =>
+  fsp.writeFile(file, data, { flag: create ? 'wx' : fs.constants.O_WRONLY | fs.constants.O_APPEND | NO_FOLLOW });
+
+/** After a refused append: the file as it was. false: it is not (then a new file starts). */
+async function cutBack(file: string, size: number): Promise<boolean> {
+  try {
+    const fh = await fsp.open(file, fs.constants.O_RDWR | NO_FOLLOW);
+    try {
+      const st = await fh.stat();
+      if (!st.isFile() || st.size < size) return false;
+      if (st.size > size) await fh.truncate(size);
+      return true;
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+function relOf(name: string): string {
+  return `${CONVERSATION_DIR}/${name}`;
+}
+
+/** `2026-12-29T10:11:12.345Z` → `20261229-101112-<8 hex>.md`. */
+function fileName(at: string): string {
+  return `${at.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${randomBytes(4).toString('hex')}.md`;
+}
+
+/** The first entries that fit one file; at least one. */
+function nextBatch(queue: readonly Pending[]): Pending[] {
+  let bytes = CONVERSATION_INTRO.length;
+  let n = 0;
+  while (n < queue.length && (n === 0 || bytes + queue[n].bytes <= CONVERSATION_LIMITS.fileBytes)) bytes += queue[n++].bytes;
+  return queue.slice(0, n);
+}
+
+function keyOf(e: ConversationEntry): string {
+  return `${e.from} ${e.id}`;
+}
+
+function sorted(entries: ConversationEntry[]): ConversationEntry[] {
+  return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+/** The last `n` by time; for the same kind and id the later one counts. */
+function newest(entries: readonly ConversationEntry[], n: number): ConversationEntry[] {
+  const byKey = new Map<string, ConversationEntry>();
+  for (const e of entries) {
+    byKey.delete(keyOf(e));
+    byKey.set(keyOf(e), e);
+  }
+  return sorted([...byKey.values()]).slice(-n);
+}

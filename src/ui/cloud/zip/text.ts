@@ -27,6 +27,8 @@ export const ZIP_TEXT = {
   /** The dashboard, while `GET /_/api/me` says the workspace is not running (the check starts it). */
   starting: 'Starting your workspace…',
   intro: "The .zip holds your project's files except what git ignores (node_modules, builds, runtime files).",
+  /** *(tracked prompts, spec §6.7)* The gateway does not know whether the project stores it. */
+  conversation: 'If the conversation with the agent is stored in the project, the .zip holds it too.',
   history: 'Include history (.git)',
   historyHelp:
     'Every commit, branch and tag — also commits you undid (amend, reset). The .zip is a complete git repository, without hooks and with only its remotes and branch settings (passwords and tokens in remote addresses are removed).',

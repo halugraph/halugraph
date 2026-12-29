@@ -15,7 +15,11 @@
  * `taskId`: while open it stands after every ended or ordinary item (by its start) and before the live compile cards,
  * ended it is anchored at `finishedAt`. A task with a compile has no card of its own: the compile's card carries it
  * while it is open. Lines of a task the server no longer lists are ordinary lines.
+ *
+ * *(tracked prompts, spec §6.7)* Entries of the stored conversation become the ordinary items with `restored: true`, unless
+ * their id is live; they never count as new.
  */
+import type { ConversationEntry } from '../../../shared/conversation';
 import type { AgentTask, CompileRecord, DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
 
 /** A dialog that is no longer open (answered or cancelled), as remembered by the panel. */
@@ -57,11 +61,17 @@ export interface TaskItem {
 }
 
 export type TimelineItem =
-  | { kind: 'log'; id: string; at: number; entry: LogEntry }
-  | { kind: 'notification'; id: string; at: number; entry: NotificationEntry }
-  | { kind: 'dialog'; id: string; at: number; dialog: DialogEntry }
+  | { kind: 'log'; id: string; at: number; entry: LogEntry; restored?: true }
+  | { kind: 'notification'; id: string; at: number; entry: NotificationEntry; restored?: true }
+  | { kind: 'dialog'; id: string; at: number; dialog: DialogEntry; restored?: true }
   | CompileItem
   | TaskItem;
+
+/** What the page loaded of the stored conversation, and the dialogs that are shown elsewhere (open, or just closed). */
+export interface StoredEntries {
+  entries: readonly ConversationEntry[];
+  dialogs: readonly string[];
+}
 
 /** A server log line within this window of a notification with the same text is a duplicate. */
 const DUPLICATE_WINDOW_MS = 5000;
@@ -94,9 +104,9 @@ function liveOrder(a: CompileItem, b: CompileItem): number {
 /**
  * Merge everything into one list, oldest first (stable for equal times). With `compiles` (the server's
  * records), compile cards of queued / running compiles are live and come last; without it nothing is live.
- * `tasks`: the server's background tasks (absent from an older server).
+ * `tasks`: the server's background tasks (absent from an older server). `stored`: see {@link StoredEntries}.
  */
-export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[], closed: ClosedDialog[], compiles?: readonly CompileRecord[], tasks: readonly AgentTask[] = []): TimelineItem[] {
+export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[], closed: ClosedDialog[], compiles?: readonly CompileRecord[], tasks: readonly AgentTask[] = [], stored?: StoredEntries): TimelineItem[] {
   const notes = notifications.map((n) => ({ id: n.id, text: n.message.trim(), at: time(n.createdAt) }));
   const nearNote = (text: string, at: number) => notes.find((n) => n.text === text && Math.abs(n.at - at) <= DUPLICATE_WINDOW_MS);
   const records = new Map((compiles ?? []).map((r) => [r.id, r]));
@@ -149,6 +159,11 @@ export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[
   }
   for (const c of closed) items.push({ item: { kind: 'dialog', id: `dialog:${c.dialog.id}`, at: time(c.closedAt), dialog: c.dialog }, i: items.length, card: false });
 
+  if (stored) {
+    const live = new Set([...log, ...notifications, ...tasks, ...closed.map((c) => c.dialog)].map((x) => x.id).concat(stored.dialogs));
+    for (const item of restoredItems(stored.entries.filter((e) => !live.has(e.id)))) items.push({ item, i: items.length, card: false });
+  }
+
   const openCards = [...taskCards.values()].filter((c) => c.live).sort((a, b) => a.at - b.at);
   for (const card of taskCards.values()) if (!card.live) items.push({ item: card, i: items.length, card: true });
 
@@ -172,14 +187,71 @@ export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[
   return [...rest.map((x) => x.item), ...openCards, ...live.sort(liveOrder)];
 }
 
+/** Stored entries as ordinary items; a question and its answer are one dialog item. */
+function restoredItems(entries: readonly ConversationEntry[]): TimelineItem[] {
+  const out: TimelineItem[] = [];
+  const dialogs = new Map<string, Extract<TimelineItem, { kind: 'dialog' }>>();
+  const dialogOf = (e: ConversationEntry) => {
+    let item = dialogs.get(e.id);
+    if (!item) {
+      const dialog: DialogEntry = { id: e.id, title: e.title ?? '', markdown: '', actions: [], input: null, source: 'agent', createdAt: e.at, state: 'open' };
+      item = { kind: 'dialog', id: `dialog:${e.id}`, at: time(e.at), dialog, restored: true };
+      dialogs.set(e.id, item);
+      out.push(item);
+    }
+    return item;
+  };
+  for (const e of entries) {
+    const at = time(e.at);
+    const base = { id: e.id, level: 'info' as const, createdAt: e.at };
+    switch (e.from) {
+      case 'user':
+        out.push({ kind: 'log', id: `log:${e.id}`, at, entry: { ...base, text: e.text, source: 'user' }, restored: true });
+        break;
+      case 'agent':
+        out.push({
+          kind: 'notification',
+          id: `notification:${e.id}`,
+          at,
+          entry: { ...base, level: e.level ?? 'info', message: e.text, source: 'agent', ...(e.title ? { title: e.title } : {}) },
+          restored: true,
+        });
+        break;
+      case 'task':
+        out.push({
+          kind: 'log',
+          id: `log:${e.id}`,
+          at,
+          entry: { ...base, level: e.state === 'failed' ? 'error' : 'info', text: `${e.title ?? ''}: ${e.state === 'failed' ? 'failed' : 'done'}.${e.text ? ` ${e.text}` : ''}`, source: 'agent' },
+          restored: true,
+        });
+        break;
+      case 'question': {
+        const { dialog } = dialogOf(e);
+        Object.assign(dialog, { markdown: e.text, actions: e.choices ?? [], createdAt: e.at }, e.title ? { title: e.title } : {}, e.kind ? { kind: e.kind } : {});
+        break;
+      }
+      case 'answer': {
+        const item = dialogOf(e);
+        item.at = at;
+        item.dialog.state = 'answered';
+        item.dialog.answer = { action: e.action ?? '', answeredAt: e.at, ...(e.text ? { text: e.text } : {}) };
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * The ids that tell the timeline "something new arrived" (stick-to-bottom, "N new"): every item, plus the
  * lines of live cards (`compile:<id>/<entry id>`, `task:<id>/<entry id>`). A line added to an ended card is not new — it is not at the
- * bottom — and a card that ends keeps its id.
+ * bottom — and a card that ends keeps its id. Restored items are never new.
  */
 export function timelineEntryIds(items: readonly TimelineItem[]): string[] {
   const out: string[] = [];
   for (const item of items) {
+    if ('restored' in item && item.restored) continue;
     out.push(item.id);
     if ((item.kind === 'compile' || item.kind === 'task') && item.live) for (const e of item.entries) out.push(`${item.id}/${e.id}`);
   }

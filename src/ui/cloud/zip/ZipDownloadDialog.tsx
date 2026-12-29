@@ -218,7 +218,9 @@ export function ZipDownloadDialog(props: ZipDownloadDialogProps) {
         ) : null}
         {info ? (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, fontSize: 13 }}>
-            <Typography sx={{ fontSize: 13 }}>{ZIP_TEXT.intro}</Typography>
+            <Typography sx={{ fontSize: 13 }}>
+              {ZIP_TEXT.intro} {ZIP_TEXT.conversation}
+            </Typography>
             <Box>
               <FormControlLabel
                 control={

@@ -173,8 +173,9 @@ export interface Store {
    * Queue a message for the agent. *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated
    * (Problems › Ask agent to fix, the Inspector's review); none for a text the artist typed (spec §7.2).
    */
-  sendAgentMessage(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin): Promise<void>;
-  answerDialog(id: string, action: string, text?: string): Promise<void>;
+  sendAgentMessage(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin, keep?: false): Promise<void>;
+  /** `keep: false` *(tracked prompts, spec §6.7)*, here and for a message: leave it out of the stored conversation. */
+  answerDialog(id: string, action: string, text?: string, keep?: false): Promise<void>;
   dismissDiagnostic(id: string): Promise<void>;
   clearAgentDiagnostics(): Promise<void>;
   reloadFromDisk(kind: DocKind, name: string): Promise<void>;
@@ -1134,12 +1135,12 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         return (await api.cancelTask(id)).cancelled;
       },
 
-      async sendAgentMessage(text, context, origin) {
-        await api.agentMessage({ text, ...(context ? { context } : {}), ...(origin ? { origin } : {}) });
+      async sendAgentMessage(text, context, origin, keep) {
+        await api.agentMessage({ text, ...(context ? { context } : {}), ...(origin ? { origin } : {}), ...(keep === false ? { keep } : {}) });
       },
 
-      async answerDialog(id, action, text) {
-        await api.answerDialog(id, text === undefined ? { action } : { action, text });
+      async answerDialog(id, action, text, keep) {
+        await api.answerDialog(id, { action, ...(text === undefined ? {} : { text }), ...(keep === false ? { keep } : {}) });
         set((s) => (s.server ? { server: { ...s.server, dialogs: s.server.dialogs.filter((d) => d.id !== id) } } : s));
       },
 

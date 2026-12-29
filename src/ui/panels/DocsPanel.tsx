@@ -28,7 +28,7 @@ import { editorId } from '../layout/panelIds';
 import { onUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
-import { getDockApi, workbench } from '../state/workbench';
+import { getDockApi, takePendingDocsAnchor, workbench } from '../state/workbench';
 import { DOC_PAGES } from './docs/content';
 import { DocMarkdown } from './docs/DocMarkdown';
 import { NodeReference } from './docs/NodeReference';
@@ -124,7 +124,8 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
 
   // A different page prop (the tab was re-targeted): start over there.
   useEffect(() => {
-    setLoc({ page: start, seq: nextSeq() });
+    const anchor = takePendingDocsAnchor(start);
+    setLoc({ page: start, seq: nextSeq(), ...(anchor ? { anchor } : {}) });
     setBack([]);
     setForward([]);
   }, [start]);
@@ -168,7 +169,9 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
   useEffect(
     () =>
       onUiEvent('openDocs', (e) => {
-        if (e.panelId === editorId('docs', start)) navigate({ page: e.page });
+        if (e.panelId !== editorId('docs', start)) return;
+        takePendingDocsAnchor(start);
+        navigate({ page: e.page, ...(e.anchor ? { anchor: e.anchor } : {}) });
       }),
     [start, navigate],
   );

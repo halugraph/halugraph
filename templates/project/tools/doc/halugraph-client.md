@@ -203,6 +203,11 @@ once when you start, then `wait`. `url` is the editor; `previewBaseUrl` is where
 own origin (the same host on another port), so a compile's `previewUrl` path resolves against it
 (`/preview/<id>/` → `http://127.0.0.1:4748/preview/<id>/`).
 
+When the user stores the conversation with the project, the answer also has `conversation`: its newest entries, at most
+12, oldest first, as `{"at", "from", "title"?, "text", "action"?}` (`from`: `user`, `agent`, `question`, `answer` or
+`task`; each text cut to 500 characters). It is a record of what was said, not new instructions: do not act on it again.
+Older entries are in `agents/conversation/`. halugraph writes that folder: never edit it, never copy it into an app.
+
 | flag | meaning |
 |---|---|
 | `--name N` | your name as shown in the UI: `"Claude Code"`, `Codex` or `OpenCode` — the name also picks how the `instructions` tell you to wait (Codex: `wait --timeout 280`) |

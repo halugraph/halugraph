@@ -1154,6 +1154,19 @@ describe.skipIf(!LINUX)('projectZip (cloud mode is Linux-only, spec §13)', () =
       expect(written.find((w) => w.name === `${STEM}/graphs-link`)).toMatchObject({ kind: 'link' });
     });
 
+    it('(tracked prompts, spec §13.15) an unpacked .zip holds the stored conversation, but not the choice to store it', async () => {
+      const root = path.join(dir, 'talked');
+      await initProject(root, { git: { env } });
+      expect(await new Git(root, { env }).conversationChoice()).toBe('on');
+      const file = 'agents/conversation/20261229-101112-0a1b2c3d.md';
+      await write(root, { [file]: 'marker-4711' });
+      const { unpacked } = await downloadReal(root, 'talked-out');
+      expect(await fsp.readFile(path.join(unpacked, file), 'utf8')).toBe('marker-4711');
+      expect(await new Git(unpacked, { env }).conversationChoice()).toBeNull();
+      await initProject(unpacked, { git: { env } });
+      expect(await new Git(unpacked, { env }).conversationChoice()).toBeNull();
+    });
+
     it('backpressure: a consumer that does not read stops the reading of files (a few entries ahead at most); reading on finishes it', async () => {
       const seed = 20261003;
       const rng = makeRng(seed);

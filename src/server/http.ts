@@ -61,6 +61,13 @@
  * event held for it comes after the lead learned of the end. A worker never reads the compile's own refusals (their hints
  * say "wait"): `taskUpdate` answers the task's. What each compile event was written from is kept while its compile is
  * queued or running: `task show` writes the worker's brief from it.
+ *
+ * *(tracked prompts, spec §6.7)* `AppContext.conversation` is the stored conversation (conversation.ts; absent: its routes
+ * are unknown). `GET` / `POST /api/conversation` and `POST /api/conversation/delete` answer only over TCP: the agent can
+ * neither choose nor delete. `keep: false` of a message or an answer goes to the bridge, which decides what follows from
+ * it; `requestAgentCompile` gives a left-out turn's message and reason to no record, and no message with the choice `off`.
+ * `POST /api/save` waits for queued entries first. Over the agent socket or with the agent's header, reading the queue
+ * or a dialog counts as the agent reading it.
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -72,6 +79,9 @@ import {
   MCP_UPGRADE_PROTOCOL,
   type ActivityResponse,
   type AgentMessageResponse,
+  type ConversationChoiceResponse,
+  type ConversationDeleteResponse,
+  type ConversationResponse,
   type CompileRequestResponse,
   type DependencyReport,
   type CompileCancelResponse,
@@ -94,21 +104,23 @@ import {
   type TaskResponse,
   TERMINAL_TOKEN_META,
 } from '../shared/api';
+import { CONVERSATION_LIMITS, type ConversationEntry } from '../shared/conversation';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
-import type { AgentEvent, AgentTask, CompileRecord, Diagnostic, DiagnosticInput, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
+import type { AgentEvent, AgentTask, CompileRecord, Diagnostic, DiagnosticInput, DialogEntry, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
 import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
 import { AgentActivity, isAgentActivityRequest } from './activity';
-import { CLI_CONSUMER, shortLine, type AgentBridge, type AgentTransport } from './bridge';
+import { CLI_CONSUMER, firstLineOf, shortLine, type AgentBridge, type AgentTransport } from './bridge';
 import { assetRouter } from './assetRoutes';
 import { type CompileManager, type CompilePreparation, type CompileRequestResult, MAX_REQUEST_REASON, SEED_COPY_FAILED, externalLoadLogText, previewPath } from './compiles';
+import type { ConversationStore } from './conversation';
 import type { Git } from './git';
 import { GitRemoteService, gitRouter } from './gitRoutes';
 import { htmlPage, injectMeta } from './html';
 import { dependencyReport } from './desktop/deps';
 import { installInfo } from './desktop/install';
-import { cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, taskShowInstructions, taskStartedInstructions, type CompileTextFields, type Dialect, type InstructionContext } from './instructions';
+import { LEFT_OUT_NOTE, cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, taskShowInstructions, taskStartedInstructions, type CompileTextFields, type Dialect, type InstructionContext } from './instructions';
 import { DISK_FULL_HINT, StoreError, assertEntityName, entityFile, isDiskFullError, isStoreError } from './paths';
 import { AGENT_PROMPT, userShell } from './platform';
 import { projectAgentFacts } from './projectManual';
@@ -181,7 +193,12 @@ export interface AppContext {
    * .agentCompileGate`, server.ts). Omitted → none (local mode).
    */
   agentCompileGate?: AgentCompileGate;
+  /** *(tracked prompts, spec §6.7)* The stored conversation. Omitted → its routes answer 404, nothing is stored. */
+  conversation?: ConversationAccess;
 }
+
+/** *(tracked prompts)* What the routes and the agent operations use of the stored conversation. */
+export type ConversationAccess = Pick<ConversationStore, 'state' | 'flush' | 'setStore' | 'page' | 'recent' | 'remove' | 'removeAll'>;
 
 /**
  * *(agent compiles, spec §5.6, §13.5)* Called once per agent compile request (after the turn checks, before anything is
@@ -302,7 +319,7 @@ const ORIGIN_WHERE: Readonly<Record<MessageOrigin, string>> = {
   review: 'Inspector › Ask the agent (a review)',
 };
 
-export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compiles' | 'bridge' | 'info' | 'agentCompileGate'>): AgentOps {
+export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compiles' | 'bridge' | 'info' | 'agentCompileGate' | 'conversation'>): AgentOps {
   const { store, compiles, bridge } = ctx;
   const syncCompileStatus = (): void => {
     const active = compiles
@@ -475,9 +492,15 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
         }
         if (refusal) throw new StoreError(refusal.status, refusal.error, refusal.hint);
       }
-      const result = await compiles.request(graph, undefined, { by: 'agent', reason, message: turn.firstLine || undefined, requireApp: true });
+      // *(tracked prompts, spec §5.6, §6.7)* compile.json is committed: it quotes nothing the user left out, deleted or
+      // does not store
+      const leftOutNow = (): boolean => bridge.isLeftOut(consumer) || bridge.turnById(turn.messageId)?.leftOut === true;
+      const leftOut = leftOutNow();
+      const message = leftOut || ctx.conversation?.state().choice === 'off' ? '' : (bridge.turnById(turn.messageId)?.firstLine ?? turn.firstLine);
+      const result = await compiles.request(graph, undefined, { by: 'agent', reason: leftOut ? undefined : reason, message: message || undefined, requireApp: true });
       const { record } = result;
       created = record.id;
+      if (leftOut || leftOutNow()) bridge.leaveOutCompile(record.id);
       bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested by the agent${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}${reason ? `: ${reason}` : ''}`, compileId: record.id });
       const replaced = await replaceOlder(record, bridge.turnById(turn.messageId)?.userCompiles ?? turn.userCompiles);
       await deliverWhenReady(result);
@@ -498,6 +521,7 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
       bridge.hello(name, transport, consumer);
       bridge.log({ source: 'server', text: `Agent connected${name?.trim() ? `: ${name.trim()}` : ''}${transport === 'mcp' ? ' (MCP)' : ''}` });
       const project = ctx.info();
+      const conversation = (ctx.conversation?.recent() ?? []).map(helloEntry);
       const instructions = helloInstructions({
         project,
         pendingEvents: bridge.pendingEvents,
@@ -505,8 +529,9 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
         openTasks: bridge.tasks().filter(isOpenTask),
         agentName: bridge.presence().name,
         dialect: transport === 'mcp' ? 'mcp' : 'cli',
+        conversation: conversation.length > 0,
       });
-      return { project, instructions, pendingEvents: bridge.pendingEvents };
+      return { project, instructions, pendingEvents: bridge.pendingEvents, ...(conversation.length ? { conversation } : {}) };
     },
     syncCompileStatus,
     async compileStart(id, consumer) {
@@ -616,7 +641,8 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
     taskShow(id, dialect) {
       const task = bridge.task(id);
       const compile = task.compileId === undefined ? undefined : { graph: compiles.get(task.compileId)?.graph ?? '', text: compileTexts.get(task.compileId) };
-      return { task, instructions: taskShowInstructions(task, { dialect, compile }) };
+      const brief = taskShowInstructions(task, { dialect, compile });
+      return { task, instructions: isOpenTask(task) && bridge.taskLeftOut(id) ? `${brief}\n${LEFT_OUT_NOTE}` : brief };
     },
     taskCancel(id) {
       const cancelled = bridge.cancelTask(id);
@@ -650,6 +676,24 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** *(tracked prompts)* An entry as the hello answer carries it: its text cut to 500 characters, never inside a pair. */
+function helloEntry(e: ConversationEntry): NonNullable<HelloResponse['conversation']>[number] {
+  const text = e.text.slice(0, CONVERSATION_LIMITS.helloChars).replace(/[\ud800-\udbff]$/, '');
+  return { at: e.at, from: e.from, ...(e.title !== undefined ? { title: e.title } : {}), text, ...(e.action !== undefined ? { action: e.action } : {}) };
+}
+
+/** *(tracked prompts)* `keep` of a message or an answer: absent / null → kept as the user chose; false → left out; else 400. */
+function keepOf(body: Record<string, unknown>): false | undefined {
+  if (body.keep === undefined || body.keep === null) return undefined;
+  if (body.keep !== false) throw new StoreError(400, '"keep" must be false', 'Send "keep": false to leave it out of the stored conversation, or leave the field out.');
+  return false;
+}
+
+/** *(tracked prompts)* The agent reads over this request (its socket / pipe, or its client's header); absent: the UI. */
+function readingConsumer(req: Request): { consumer?: string } {
+  return !isTcpRequest(req) || req.get(AGENT_CLIENT_HEADER) === AGENT_CLIENT_VALUE ? { consumer: CLI_CONSUMER } : {};
 }
 
 /** The JSON body as an object ({} when empty); a list / plain value → 400. */
@@ -782,7 +826,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   api.get('/state', async (_req, res) => {
     const [info] = await Promise.all([freshInfo(), head.refresh(), store.assets.list()]);
-    const state = buildServerState({ info, bridge, compiles, head: head.get(), assets: store.assets.current() });
+    const state = buildServerState({ info, bridge, compiles, head: head.get(), assets: store.assets.current(), conversation: ctx.conversation?.state() });
     if (ctx.terminals) state.terminals = ctx.terminals.access.manager.list();
     res.json(state);
   });
@@ -861,6 +905,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   api.post('/save', async (req, res) => {
     const body: unknown = req.body ?? {};
     if (!isPlainObject(body)) throw new StoreError(400, 'save request must be a JSON object', 'Send {"graphs": {…}, "nodes": {…}, "deleted": {…}, "message": "…"}.');
+    await ctx.conversation?.flush(); // *(tracked prompts)* the messages sent so far go into this commit; at most 2 s
     const result = await store.save(body as SaveRequest, git);
     await head.refresh();
     res.json(result);
@@ -992,8 +1037,8 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     res.json(event);
   });
 
-  api.get('/agent/events', (_req, res) => {
-    res.json({ events: bridge.peek() });
+  api.get('/agent/events', (req, res) => {
+    res.json({ events: bridge.peek(readingConsumer(req)) });
   });
 
   api.post('/agent/message', (req, res) => {
@@ -1006,6 +1051,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const text = requiredString(body, 'text', 'Send {"text": "what the agent should do"}.');
     const context = messageContext(body.context);
     const origin = messageOrigin(body.origin);
+    const keep = keepOf(body);
     const files: { graph?: string; nodeType?: string } = {};
     if (context?.graph && isValidEntityName(context.graph)) files.graph = entityFile(ctx.root, 'graph', context.graph).rel;
     if (context?.nodeType && isValidEntityName(context.nodeType)) files.nodeType = entityFile(ctx.root, 'node', context.nodeType).rel;
@@ -1019,11 +1065,12 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         text,
         ...(context ? { context } : {}),
         ...(origin ? { origin } : {}),
+        ...(keep === false ? { keep } : {}),
         instructions: messageInstructions(e, textCtx),
       },
       { mcpInstructions: messageInstructions(e, { ...textCtx, dialect: 'mcp', tasks: true }) },
     ) as MessageEvent;
-    bridge.log({ source: 'user', text });
+    bridge.log({ source: 'user', text, context, origin, keep, eventId: event.id });
     res.json({ event } satisfies AgentMessageResponse);
   });
 
@@ -1089,6 +1136,9 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   // ---- dialogs (§6.3) ---------------------------------------------------------
 
+  /** *(tracked prompts)* An answer handed to a blocked call has no event text: the agent reads here that the user left it out. */
+  const leftOutHint = (dialog: DialogEntry): { hint?: string } => (dialog.state === 'answered' && bridge.dialogLeftOut(dialog.id) ? { hint: LEFT_OUT_NOTE } : {});
+
   api.get('/dialogs', (_req, res) => {
     res.json({ dialogs: bridge.openDialogs() } satisfies DialogListResponse);
   });
@@ -1102,19 +1152,19 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
       return;
     }
     const alive = connectionAlive(res);
-    const waiter = bridge.waitDialog(dialog.id, ms, { alive });
+    const waiter = bridge.waitDialog(dialog.id, ms, { alive, consumer: CLI_CONSUMER });
     cancelOnClose(res, waiter.cancel);
     const result = await waiter.promise;
-    if (alive()) res.json({ dialog: result });
+    if (alive()) res.json({ dialog: result, ...leftOutHint(result) });
   });
 
   api.get('/dialogs/:id', async (req, res) => {
     const ms = waitMs(queryParam(req, 'wait'), 0, 'wait');
     const alive = connectionAlive(res);
-    const waiter = bridge.waitDialog(String(req.params.id), ms, { alive });
+    const waiter = bridge.waitDialog(String(req.params.id), ms, { alive, ...readingConsumer(req) });
     cancelOnClose(res, waiter.cancel);
     const dialog = await waiter.promise;
-    if (alive()) res.json({ dialog });
+    if (alive()) res.json({ dialog, ...(readingConsumer(req).consumer === undefined ? {} : leftOutHint(dialog)) });
   });
 
   api.delete('/dialogs/:id', (req, res) => {
@@ -1124,8 +1174,12 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   api.post('/dialogs/:id/answer', (req, res) => {
     const body = bodyOf(req);
     const action = requiredString(body, 'action', 'Send {"action": "<one of the dialog\'s actions>", "text": "…"}.');
-    res.json({ dialog: bridge.answerDialog(String(req.params.id), action, optionalString(body, 'text')) });
+    res.json({ dialog: bridge.answerDialog(String(req.params.id), action, optionalString(body, 'text'), { keep: keepOf(body) }) });
   });
+
+  // ---- the stored conversation *(tracked prompts, spec §6.7)* ----------------------
+
+  if (ctx.conversation) conversationRoutes(api, { compiles, bridge, git, conversation: ctx.conversation });
 
   // ---- activity (M7, §13.4) and push / pull (M7, §13.8) ----------------------------
 
@@ -1176,6 +1230,55 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     res.status(404).json({ error: `unknown API route: ${req.method} ${req.originalUrl.split('?')[0]}`, hint: 'The routes are listed in docs/spec.md §5.4.' });
   });
   return api;
+}
+
+/** *(tracked prompts, spec §6.7)* Read, choose, delete: the user's alone, so all three refuse the agent socket / pipe. */
+function conversationRoutes(api: express.Router, ctx: Pick<AppContext, 'compiles' | 'bridge' | 'git'> & { conversation: ConversationAccess }): void {
+  const { compiles, bridge, git, conversation } = ctx;
+  api.use('/conversation', (req, _res, next) => {
+    if (!isTcpRequest(req)) {
+      throw new StoreError(403, 'the stored conversation belongs to the halugraph window, not to the agent socket', 'Only the user chooses what is stored and deletes it (the Agent panel). hello gives you the last messages.');
+    }
+    next();
+  });
+
+  api.get('/conversation', async (_req, res) => {
+    res.set('Cache-Control', 'no-store').json((await conversation.page()) satisfies ConversationResponse);
+  });
+
+  api.post('/conversation', async (req, res) => {
+    const { store } = bodyOf(req);
+    if (typeof store !== 'boolean') throw new StoreError(400, '"store" must be true or false', 'Send {"store": true} to store the conversation with the project, {"store": false} to stop.');
+    await conversation.setStore(store);
+    res.json({ conversation: conversation.state() } satisfies ConversationChoiceResponse);
+  });
+
+  /** Unknown (git failed) counts as committed: the UI must not say "never committed" then. */
+  const inHistory = async (files: string[]): Promise<boolean> => (files.length === 0 ? false : git.everCommitted(files).catch(() => true));
+
+  api.post('/conversation/delete', async (req, res) => {
+    const { id, all } = bodyOf(req);
+    const hint = 'Send {"id": "<entry id>"} or {"all": true}.';
+    const one = id !== undefined && id !== null;
+    if (one === (all !== undefined && all !== null)) throw new StoreError(400, 'expected either "id" or "all"', hint);
+    if (one) {
+      if (typeof id !== 'string' || !id) throw new StoreError(400, '"id" must be a non-empty string', hint);
+      const live = bridge.forget(id); // first: an answer given during the deletion is not stored
+      const { removed, files } = await conversation.remove(id);
+      const lines = new Set([live.firstLine, ...removed.filter((e) => e.from === 'user').map((e) => firstLineOf(e.text))]);
+      const records: string[] = [];
+      for (const line of lines) if (line) records.push(...(await compiles.forgetRequestMessage(line)));
+      if (removed.length === 0) throw new StoreError(404, `unknown entry ${JSON.stringify(id)}`, 'It may have been deleted already.');
+      res.json({ deleted: removed.length, inHistory: await inHistory([...files, ...records]) } satisfies ConversationDeleteResponse);
+      return;
+    }
+    if (all !== true) throw new StoreError(400, '"all" must be true', hint);
+    const ids = bridge.storedIds();
+    const { files } = await conversation.removeAll();
+    for (const stored of ids) bridge.forget(stored);
+    const records = await compiles.forgetRequestMessage(null);
+    res.json({ deleted: files.length, inHistory: await inHistory([...files, ...records]) } satisfies ConversationDeleteResponse);
+  });
 }
 
 /** The `compile` status text of a compile whose app is being seeded. */

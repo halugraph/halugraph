@@ -281,6 +281,17 @@ describe.skipIf(skipWin)('pass 2: the stream (spec §13.13 step 6, Wire format) 
     expect(siteArchiveHeader(plan).length).toBeLessThanOrEqual(4096);
   });
 
+  it('(tracked prompts, spec §13.13) never holds the stored conversation', async () => {
+    await compile('20261001-100000');
+    await fsp.mkdir(path.join(root, 'agents', 'conversation'), { recursive: true });
+    await fsp.writeFile(path.join(root, 'agents', 'conversation', '20261229-101112-0a1b2c3d.md'), 'marker-4711');
+    const { outcome, bytes } = await collect(await planSiteArchive(root, { compile: 'latest', ...LIMITS }));
+    expect(outcome).toBe('end');
+    expect(parseArchive(bytes).files.map(([p]) => p)).toEqual(['index.html']);
+    expect(bytes.includes('marker-4711')).toBe(false);
+    expect(bytes.includes('conversation')).toBe(false);
+  });
+
   it('a file that changed before its frame → the abort frame (changed), then the end', async () => {
     const build = await compile('20261001-100000', { files: { 'index.html': 'i', 'z.txt': 'old' } });
     const plan = await planSiteArchive(root, { compile: '20261001-100000', ...LIMITS });

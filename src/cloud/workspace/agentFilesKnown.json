@@ -343,6 +343,7 @@
   },
   "tools/doc/halugraph-client.md": {
    "ids": [
+    "147126391f9a1f284ed04a42768b50d0734586b9",
     "3e51bcebb7567205324629056a8d87d406c17d87",
     "5b6b31aab21724f01f3cb33b7810f6e57ce12d0d",
     "602167f14272dd7ef236ef9fd7a128ef0e9fc364",
@@ -357,6 +358,7 @@
   "tools/doc/halugraph-mcp.md": {
    "ids": [
     "39748f4f42f968641b8cebcdb49c7af700c59332",
+    "3a5ed5672cbc8e2173dfd55a4db20cd370f882d7",
     "60b2ce68cb1fb302a0f268e55e9389389c20afd2",
     "6f42483ca64e79eb468895c7ff6833f5a6870876",
     "80527cbc24d16acc0c8abf325a6869c149f7a09f",

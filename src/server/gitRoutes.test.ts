@@ -26,6 +26,7 @@ import type { HostedInfo, ProjectInfo } from '../shared/types';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
+import { ConversationStore } from './conversation';
 import { Git } from './git';
 import { GitRemoteService, isLoopbackPeer, OPERATION_KEEP_MS, type GitRemoteServiceOptions } from './gitRoutes';
 import { runGit as realRunGit, type GitRunResult } from './gitRemote';
@@ -500,6 +501,29 @@ describe('POST /api/git/pull', () => {
     g(h.root, 'checkout', '--', '.');
     await fsp.writeFile(path.join(h.root, 'loose ✨.txt'), 'untracked');
     expect((await pull(h)).state).toBe('done');
+  });
+
+  it('(tracked prompts, spec §6.7) talking never makes the tree dirty: right after a message, after a save and the next message', async () => {
+    const h = await harness();
+    await addOrigin(h);
+    await push(h);
+    const conversation = new ConversationStore(h.root, new Git(h.root, { env }));
+    await conversation.load();
+    expect(conversation.state().choice).toBe('on'); // a new project
+    const say = async (n: number): Promise<void> => {
+      expect(conversation.add({ id: `log-${n}`, from: 'user', at: `2026-12-29T10:00:0${n}.000Z`, text: `m${n}` })).toBe(true);
+      await conversation.flush();
+    };
+    await say(1);
+    await otherPushes(h, 'one.txt', '1\n');
+    expect((await pull(h)).state).toBe('done');
+    await new Git(h.root, { env }).commitAll('save');
+    await say(2);
+    expect(fs.readdirSync(path.join(h.root, 'agents', 'conversation'))).toHaveLength(2);
+    await otherPushes(h, 'two.txt', '2\n');
+    expect((await pull(h)).state).toBe('done');
+    expect(fs.existsSync(path.join(h.root, 'two.txt'))).toBe(true);
+    await conversation.close();
   });
 
   it('pull waits for a running save (the store’s save lock) and saves wait for the pull', async () => {

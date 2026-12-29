@@ -597,3 +597,17 @@ describe('assets/ (attachments, spec §12)', () => {
     expect(h.calls()).toBe(0);
   });
 });
+
+describe('agents/conversation/ (tracked prompts, spec §6.7)', () => {
+  it('a stored message calls nothing: no change, no asset, no activity of a graph', async () => {
+    const h = await harness();
+    await put(h.root, 'agents/conversation/20261229-101112-0a1b2c3d.md', 'marker-4711');
+    await h.barrier();
+    await fsp.appendFile(path.join(h.root, 'agents/conversation/20261229-101112-0a1b2c3d.md'), 'more');
+    await h.barrier();
+    await fsp.rm(path.join(h.root, 'agents/conversation/20261229-101112-0a1b2c3d.md'));
+    await h.barrier();
+    expect(h.all().filter((c) => !c.name.startsWith('zz-sentinel-'))).toEqual([]);
+    expect(classifyProjectPath(h.root, path.join(h.root, 'agents/conversation/20261229-101112-0a1b2c3d.md'))).toBeNull();
+  });
+});

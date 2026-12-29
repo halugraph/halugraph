@@ -6,7 +6,7 @@ import { __resetCommandsForTests, registerCommand } from '../commands/registry';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi, type ToastEntry } from '../state/ui';
 import { makeCloudMe, makeFakeApi, makeGitOperation, makeGitRemoteInfo, makeGraph, makeHosted, makeProject, makeServerState } from '../test/fixtures';
-import { pullFlow, pushFlow, REMOTE_SIGN_IN_TEXT, resetNestedWarningForTests } from './flows';
+import { pullFlow, PUSH_CONVERSATION_KEY, pushFlow, REMOTE_SIGN_IN_TEXT, resetNestedWarningForTests } from './flows';
 import { resetGitForTests, setGitDepsForTests, useGit } from './state';
 
 const initial = useStore.getState();
@@ -56,6 +56,72 @@ beforeEach(() => {
   resetCloudSessionForTests();
   resetNestedWarningForTests();
   __resetCommandsForTests();
+});
+
+describe('Push — the stored conversation (tracked prompts, spec §13.8)', () => {
+  const holds = (files: number, root = '/p') => useStore.setState({ server: makeServerState({ project: makeProject({ root }), conversation: { choice: 'off', files } }) });
+  const asks = () => useUi.getState().localDialogs.length > 0;
+  beforeEach(() => localStorage.clear());
+
+  it('asks once per destination, also with nothing unsaved; Cancel pushes nothing', async () => {
+    const { api } = setup();
+    holds(2);
+    let flow = pushFlow();
+    const d = await answer('Cancel');
+    expect(d).toMatchObject({
+      title: 'Push the conversation too?',
+      markdown: 'This repository holds your conversation with the agent (`agents/conversation/`). Everyone who can read `origin/main` can read it.',
+      actions: ['Cancel', 'Push'],
+    });
+    await flow;
+    expect(api.gitPush).not.toHaveBeenCalled();
+    flow = pushFlow();
+    await answer('Push');
+    await flow;
+    await pushFlow();
+    expect(api.gitPush).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(PUSH_CONVERSATION_KEY)).toContain('origin/main');
+  });
+
+  it.each([
+    ['another remote-tracking branch', { upstream: 'backup/main' }, '/p'],
+    ['another repository under the same remote name', { url: 'https://example.com/public.git' }, '/p'],
+    ['another project on the same browser origin', {}, '/other'],
+  ])('asks again for %s', async (_name, patch, root) => {
+    setup();
+    holds(1);
+    const first = pushFlow();
+    await answer('Push');
+    await first;
+    const { api } = setup({ info: makeGitRemoteInfo(patch) });
+    holds(1, root);
+    const flow = pushFlow();
+    expect((await answer('Cancel')).title).toBe('Push the conversation too?');
+    await flow;
+    expect(api.gitPush).not.toHaveBeenCalled();
+  });
+
+  it('comes before the unsaved-changes question', async () => {
+    const { api } = setup();
+    holds(1);
+    makeDirty();
+    const flow = pushFlow();
+    expect((await answer('Push')).title).toBe('Push the conversation too?');
+    await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Push'));
+    await answer('Push saved commits');
+    await flow;
+    expect(api.gitPush).toHaveBeenCalledTimes(1);
+  });
+
+  it('never without conversation files, or with an older server', async () => {
+    const { api } = setup();
+    holds(0);
+    await pushFlow();
+    useStore.setState({ server: makeServerState() });
+    await pushFlow();
+    expect(asks()).toBe(false);
+    expect(api.gitPush).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('Push — local mode', () => {

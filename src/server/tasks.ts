@@ -10,6 +10,8 @@
  *    of a blocked one, the same running text and progress.
  *  - Titles are one line of at most `MAX_TASK_TITLE` characters, texts at most `MAX_TASK_TEXT`; longer ones are cut with
  *    `…`, never refused.
+ *  - *(tracked prompts, spec §6.7)* A record can be `leftOut` of the stored conversation (the bridge decides), or `forgotten`:
+ *    the user deleted its stored result, so `list` no longer has it; its agent still finds it by id.
  */
 import { randomBytes } from 'node:crypto';
 import type { AgentTask, TaskState } from '../shared/types';
@@ -37,6 +39,10 @@ export interface TaskRecord {
   byUser?: boolean;
   /** Order of ending (1, 2, …): which ended tasks are the newest. */
   ended?: number;
+  /** *(tracked prompts)* It follows from something the user left out of the stored conversation. */
+  leftOut?: boolean;
+  /** *(tracked prompts)* The user deleted its stored result. */
+  forgotten?: boolean;
 }
 
 /** A checked update. */
@@ -128,7 +134,22 @@ export class TaskBoard {
 
   /** Every open task and the ones that ended last, oldest first (copies). */
   list(): AgentTask[] {
-    return [...this.records.values()].map((r) => structuredClone(r.task));
+    return [...this.records.values()].filter((r) => !r.forgotten).map((r) => structuredClone(r.task));
+  }
+
+  /** *(tracked prompts)* Leave open tasks out of the stored conversation: this one, or every one of a turn. */
+  leaveOut(which: { id: string } | { turnId: string }): void {
+    for (const record of this.records.values()) {
+      const match = 'id' in which ? record.task.id === which.id : record.turnId === which.turnId;
+      if (!match || !isOpenTask(record.task)) continue;
+      record.leftOut = true;
+      if (record.task.compileId === undefined) record.task.stored = false; // a compile task is never stored
+    }
+  }
+
+  /** *(tracked prompts)* Is a left-out task open? */
+  hasOpenLeftOut(): boolean {
+    return [...this.records.values()].some((r) => r.leftOut === true && isOpenTask(r.task));
   }
 
   /** The open task that builds a compile (there is at most one), or undefined (a copy). */

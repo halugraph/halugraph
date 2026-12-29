@@ -2158,3 +2158,93 @@ describe('(agent compiles) the request under the save lock, provenance, held att
     expect(s.mgr.get(plain.record.id)).not.toHaveProperty('summary');
   });
 });
+
+describe('(tracked prompts, spec §6.7) forgetRequestMessage', () => {
+  const ask = (s: Setup, message: string) => s.mgr.request('main', T0, { by: 'agent', reason: 'why', message });
+  const fileOf = (id: string): string => `agents/compiles/${id}/compile.json`;
+
+  it('a line: only the records with it, in compile.json, the change event and after a restart; null: all', async () => {
+    const s = await setup();
+    const a = (await ask(s, 'make it pink')).record.id;
+    const b = (await ask(s, 'make it blue')).record.id;
+    const c = (await ask(s, 'make it pink')).record.id;
+    const user = (await s.mgr.request('main', T0)).record.id;
+    expect(await s.mgr.forgetRequestMessage('nothing like it')).toEqual([]);
+    expect(await s.mgr.forgetRequestMessage('')).toEqual([]);
+    s.events.length = 0;
+    expect((await s.mgr.forgetRequestMessage('make it pink')).sort()).toEqual([fileOf(a), fileOf(c)].sort());
+    expect(s.events.map((e) => e.id).sort()).toEqual([a, c].sort());
+    for (const id of [a, c]) {
+      expect(await readRecord(s.root, id)).toMatchObject({ requestedBy: 'agent', requestReason: 'why' });
+      expect(await readRecord(s.root, id)).not.toHaveProperty('requestMessage');
+      expect(s.mgr.get(id)).not.toHaveProperty('requestMessage');
+    }
+    expect((await readRecord(s.root, b)).requestMessage).toBe('make it blue');
+    expect(await s.mgr.forgetRequestMessage(null)).toEqual([fileOf(b)]);
+    expect(await s.mgr.forgetRequestMessage(null)).toEqual([]);
+    expect(await readRecord(s.root, user)).not.toHaveProperty('requestMessage');
+  });
+
+  it('a line whose invisible characters the stored text lost, also when both are cut at 120', async () => {
+    const s = await setup();
+    const long = `${'\u2067a\u2069'.repeat(39)}aa…`;
+    const a = (await ask(s, '\u202bmake\u202c it pink')).record.id;
+    const b = (await ask(s, long)).record.id;
+    expect(await s.mgr.forgetRequestMessage('make it pink')).toEqual([fileOf(a)]);
+    expect(await s.mgr.forgetRequestMessage(`${'a'.repeat(119)}…`)).toEqual([fileOf(b)]);
+  });
+
+  it('a request still in flight gets no message either', async () => {
+    const s = await setup();
+    let open!: () => void;
+    const held = s.store.withSaveLock(() => new Promise<void>((r) => (open = r)));
+    const asked = ask(s, 'secret');
+    expect(await s.mgr.forgetRequestMessage('secret')).toEqual([]);
+    open();
+    await held;
+    const { record } = await asked;
+    expect(record.requestedBy).toBe('agent');
+    expect(record).not.toHaveProperty('requestMessage');
+    expect(await readRecord(s.root, record.id)).not.toHaveProperty('requestMessage');
+  });
+
+  it('a compile being deleted is not brought back', async () => {
+    const s = await setup();
+    const { record } = await ask(s, 'secret');
+    await s.mgr.cancel(record.id);
+    const removing = s.mgr.remove(record.id);
+    expect(await s.mgr.forgetRequestMessage('secret')).toEqual([fileOf(record.id)]);
+    await removing;
+    expect(fs.existsSync(path.join(s.root, 'agents', 'compiles', record.id))).toBe(false);
+  });
+
+  it('a compile whose deletion fails afterwards is written without the message', async () => {
+    const s = await setup();
+    const { record } = await ask(s, 'secret');
+    await s.mgr.cancel(record.id);
+    // Windows: a program in the compile's folder; POSIX: a read-only parent
+    const lock = await lockFolder(path.join(s.root, 'agents', 'compiles', ...(WIN ? [record.id] : [])));
+    try {
+      const removing = s.mgr.remove(record.id).catch((e: unknown) => e);
+      expect(await s.mgr.forgetRequestMessage('secret')).toEqual([fileOf(record.id)]);
+      expect(isStoreError(await removing)).toBe(true);
+      expect(await readRecord(s.root, record.id)).not.toHaveProperty('requestMessage');
+    } finally {
+      await lock.release();
+    }
+  });
+
+  it('a record that cannot be written keeps its message and the call rejects; a repeat works', async () => {
+    const s = await setup();
+    const { record } = await ask(s, 'secret');
+    const file = path.join(s.root, 'agents', 'compiles', record.id, 'compile.json');
+    await fsp.rename(file, `${file}.bak`);
+    await fsp.mkdir(path.join(file, 'in the way'), { recursive: true }); // a rename onto a folder fails on every OS
+    await expect(s.mgr.forgetRequestMessage('secret')).rejects.toThrow();
+    expect(s.mgr.get(record.id)?.requestMessage).toBe('secret');
+    await rmrf(file);
+    await fsp.rename(`${file}.bak`, file);
+    expect(await s.mgr.forgetRequestMessage('secret')).toEqual([fileOf(record.id)]);
+    expect(await readRecord(s.root, record.id)).not.toHaveProperty('requestMessage');
+  });
+});

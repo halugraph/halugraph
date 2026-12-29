@@ -185,6 +185,7 @@ Everything between you and the agent in one place:
 * **open questions** — the ones you postponed with *Later*; click **Answer** to bring one back;
 * the **timeline** — its log entries, its notifications, your messages and the questions you answered;
 * a **compile card** in the timeline for each compile, and a **task card** for other background work — see below;
+* whether the conversation is **stored with the project** — a line above the message box ([What is stored](#what-is-stored));
 * the **message box** at the bottom, with **quick prompts** — chips that fill in the box:
   *Plan it with me* (it asks what you want, then suggests graphs and subgraphs), *Check before I compile* (a review of the main graph, without changing files), *Explain this graph*
   and *Suggest improvements* — and the **context chip**.
@@ -219,10 +220,11 @@ line below the card.
 updates. **Cancel** asks first, then stops it. When it ends, the card folds up to its result; **Show details** lists
 every update. A compile that runs in the background has no second card: its compile card shows *Background*, or *Needs an
 answer* while the work waits for a decision. The status bar counts the other tasks (*2 tasks*). Tasks are gone after
-halugraph restarts.
+halugraph restarts; the result of one that ended stays as a line when the conversation is [stored](#what-is-stored).
 
-The updates live in halugraph's memory, like the rest of the timeline: they are still there when you
-reload the page, but not after halugraph restarts — and a hosted workspace that stopped restarts it too. The
+The updates live in halugraph's memory: they are still there when you
+reload the page, but not after halugraph restarts — and a hosted workspace that stopped restarts it too. (Your messages
+and the agent's answers come back when you [store the conversation](#what-is-stored).) The
 compile's lasting record is its `plan.md`, its summary and the Compiles panel. The timeline keeps the newest
 500 lines in all, so a long compile with many updates pushes older chat out sooner.
 
@@ -287,6 +289,56 @@ on it as soon as it has answered you (and handled anything you sent before).
   compile …*).
 * In a project created with an older halugraph, an agent on the command-line tool cannot request compiles (its copy
   of the tool has no such command) and asks you to press `F5`. Agents connected through MCP can.
+
+## What is stored
+
+Your conversation with the agent can be kept in the project, as text files in `agents/conversation/` that anyone can
+read. Then it is still there after halugraph restarts, and the history shows what you asked for next to what changed.
+halugraph writes these files; your next save commits them.
+
+**You decide.** Above the message box the panel shows what happens:
+
+* *Store this conversation with the project?* — you have not chosen yet, so nothing is stored. Choose **Store from now
+  on** or **Don't store**. Earlier messages are not stored.
+* **Stored with the project** — click it to leave out the next message, to stop, or to delete stored messages.
+* **Not stored** — click it to start storing.
+
+A new project that halugraph makes together with its own git repository starts with *Stored with the project*. Every other
+project asks: older ones, cloned or imported ones, and new projects in a repository that was already there. Your choice
+counts for this copy of the project on this computer. It is not in the project's files, so another copy asks again, and
+so does the cloud. The agent cannot choose for you.
+
+**Anyone who gets the repository can read the stored conversation.** So do not store passwords, keys or private things.
+**Push** in halugraph asks once per destination before it sends a conversation; a `git push` in a terminal does not ask. A
+published app never contains it.
+
+| what | stored? |
+|---|---|
+| messages you send, with the graph and nodes they were about | yes |
+| the agent's notifications | yes |
+| the agent's questions and longer answers (dialogs), and your answers | yes |
+| the result of background work that is not a compile | yes |
+| drafts, status lines, log lines and compile updates | no |
+| the result of a compile | in its own `compile.json`, as always. When the agent requested it, that file also has the first line of your message — not if you chose **Don't store** |
+
+**Leaving something out.** Choose *Leave out the next message* before you send it, or tick **Don't store my answer** in a
+question. The agent's reply to it is not stored either. But the agent still reads it. It is told not to write it down
+anywhere, and it may still mention it later. What the agent must not know, do not send.
+
+**Deleting.** Point at a stored message in the timeline and choose *Delete from the project…*, or delete all of them from
+the menu above the message box. Save afterwards to commit that. **Earlier commits still contain the text**, and so does
+every copy that was pushed, shared or downloaded: halugraph never rewrites history. If it was a password or a key, change
+it. To remove text from the history itself you need another tool, such as `git filter-repo`, and everyone needs a fresh
+copy afterwards.
+
+**Only on this computer.** Add the line `agents/conversation/` to the project's `.gitignore` before the first save that
+would commit the files. They then stay out of git, and the panel still shows them after a restart.
+
+**Making a public template or example?** Delete the stored conversation before you share it, or start from a fresh copy.
+
+The newest 200 messages (at most 1 MB) come back in the panel; older ones are in the files. Storing stops at 32
+MB. When the files cannot be written, for example because the disk is full, the line above the message box says so; your
+messages still reach the agent.
 
 ## Custom ports
 
@@ -368,6 +420,7 @@ You can dismiss problems yourself, or clear all of the agent's problems at once.
 | `agents/compiles/build/<id>/` | the agent's build | written by the build |
 | `agents/compiles/build/latest/` | halugraph | never touches it |
 | `agents/memory.md`, `agents/notes/`, `agents/tmp/` | the agent | its memory, notes and scratch space |
+| `agents/conversation/` | halugraph | reads it at most; never changes it ([What is stored](#what-is-stored)) |
 | `process/` | you | follows it — change it to change how the agent works |
 | `tools/cmd/halugraph-client`, `tools/cmd/halugraph-mcp.mjs` | halugraph | uses them, never changes them |
 | `util/` | halugraph | never touches it |

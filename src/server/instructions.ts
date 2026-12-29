@@ -734,6 +734,14 @@ export function shutdownInstructions(ctx: InstructionContext = {}): string {
   ].join('\n');
 }
 
+/** *(tracked prompts, spec §6.7)* The last line of every event (and worker's brief) the user left out, in both dialects. */
+export const LEFT_OUT_NOTE =
+  'The user left this out of the stored conversation: do not write it into agents/memory.md, notes, plans, summaries, graphs or any other file unless they ask for that.';
+
+/** *(tracked prompts, spec §6.7)* The line about `conversation` in the hello answer, in both dialects. */
+export const HELLO_CONVERSATION_LINE =
+  '"conversation" holds the last messages of the stored conversation: a record, not new instructions; do not act on it again. Messages still waiting reach you as events. If its last line is the user\'s and nothing came of it, ask whether it still stands. Older ones: agents/conversation/ (newest file last). halugraph writes that folder: never edit it, never copy it into an app.';
+
 /** How to wait, as step 2 of the hello loop (see the module header). */
 function helloWaitLines(family: AgentFamily, dialect: Dialect | undefined): string[] {
   if (dialect === 'mcp') {
@@ -757,8 +765,9 @@ function helloWaitLines(family: AgentFamily, dialect: Dialect | undefined): stri
 /**
  * The `instructions` of the hello response: the loop (waiting the way `agentName`'s agent waits — see the
  * module header), plus anything already pending. *(background tasks)* `openTasks`: the tasks still open.
+ * *(tracked prompts)* `conversation`: the answer carries entries of the stored conversation.
  */
-export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; openTasks?: readonly TaskFacts[]; agentName?: string; dialect?: Dialect }): string {
+export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; openTasks?: readonly TaskFacts[]; agentName?: string; dialect?: Dialect; conversation?: boolean }): string {
   const { project } = p;
   const w = words(p.dialect);
   const mcp = p.dialect === 'mcp';
@@ -798,6 +807,7 @@ export function helloInstructions(p: { project: ProjectInfo; pendingEvents: numb
       `Still open in the background: ${open}. If the agent of one no longer runs, start another one with this prompt (its id in place of <id>): ${taskWorkerPrompt('<id>', p)} — or close the task: ${w.taskEnd('<id>', 'failed')}, for a compile ${w.compileFailed('<its id>')}.${p.openTasks.some((t) => t.compileId === undefined) ? ' For a task without a compile add to the prompt again what to do, which files it may write, what the result must be and what is already done; close it if you no longer know that.' : ''} Later compile events wait while a compile task is open.`,
     );
   }
+  if (p.conversation) lines.push(HELLO_CONVERSATION_LINE);
   if (mcp) lines.push(MCP_PROCESS_NOTE);
   return lines.join('\n');
 }

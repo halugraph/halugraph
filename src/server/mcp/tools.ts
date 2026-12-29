@@ -31,6 +31,10 @@
  * `taskShow` (without an id: `bridge.tasks()`). None blocks, so a worker on the lead's connection never supersedes the
  * lead's `wait_for_event`.
  *
+ * *(tracked prompts, spec §6.7)* `hello` carries `conversation` when entries are stored. The session's consumer also goes
+ * with `list_events` and the dialog waits (who read a left-out message or answer); a left-out answer handed to a blocked
+ * call has no event text, so its result says so in `hint`. No tool reads, chooses or deletes what is stored.
+ *
  * `get_attachment {file, compile_id?}`: `file` is an attachment's `file` (`assets/<hash16>-<name>`, or just
  * the name); anything that is not a content-address path (`isAssetPath`) is refused without touching the
  * disk. Only regular files listed by an AssetIndex (the project's `assets/`, or the compile snapshot's
@@ -48,7 +52,7 @@ import type { AgentActivity } from '../activity';
 import type { AgentBridge, Waiter } from '../bridge';
 import { compilePaths, type CompileManager } from '../compiles';
 import { COMPILE_STATUS_KEY, type AgentOps } from '../http';
-import { CLIENT } from '../instructions';
+import { CLIENT, LEFT_OUT_NOTE } from '../instructions';
 import { StoreError, isStoreError } from '../paths';
 import type { ProjectStore } from '../store';
 import { isCompileId } from '../timestamp';
@@ -380,7 +384,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
     const before = bridge.dialog(id);
     const slot = before?.state === 'open' && ms > 0 && !bridge.closed ? claimBlocking() : null;
     try {
-      const waiter = bridge.waitDialog(id, ms, { alive: alive(ctx, slot ?? undefined) });
+      const waiter = bridge.waitDialog(id, ms, { alive: alive(ctx, slot ?? undefined), consumer });
       const dialog = await awaitWaiter(ctx, waiter, {
         totalMs: ms,
         intervalMs,
@@ -415,7 +419,10 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
     },
   });
 
-  const DIALOG_OUT = output({ dialog: OBJ }, ['dialog']);
+  /** *(tracked prompts)* The hint of an answer the user left out of the stored conversation. */
+  const leftOutHint = (dialog: DialogEntry): JsonObject => (dialog.state === 'answered' && bridge.dialogLeftOut(dialog.id) ? { hint: LEFT_OUT_NOTE } : {});
+
+  const DIALOG_OUT = output({ dialog: OBJ, hint: STR }, ['dialog']);
   const COMPILE_OUT = output({ compile: OBJ }, ['compile']);
   const DIAGNOSTICS_OUT = output({ diagnostics: ARR }, ['diagnostics']);
 
@@ -427,7 +434,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       description:
         'Call once when you start: connects you to the halugraph project the artist has open and returns the project info and the event loop to run (instructions). The artist sees you as connected.',
       inputSchema: input({ name: str('Your name as the artist should see it, e.g. "Claude Code" or "Codex" (default: your client\'s name).') }),
-      outputSchema: output({ project: OBJ, instructions: STR, pendingEvents: NUM }, ['project', 'instructions', 'pendingEvents']),
+      outputSchema: output({ project: OBJ, instructions: STR, pendingEvents: NUM, conversation: { type: 'array', items: OBJ } }, ['project', 'instructions', 'pendingEvents']),
       annotations: IDEMPOTENT,
       async run(args) {
         const name = optString(typeof args.name === 'string' ? args.name.trim() : undefined) ?? agentNameFor(session.clientInfo());
@@ -471,7 +478,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       outputSchema: output({ events: ARR }, ['events']),
       annotations: READ,
       async run() {
-        return { events: bridge.peek().map((e) => bridge.inDialect(e, 'mcp')) };
+        return { events: bridge.peek({ consumer }).map((e) => bridge.inDialect(e, 'mcp')) };
       },
     }),
 
@@ -506,7 +513,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
         const dialog = bridge.createDialog({ title, markdown: String(args.question), actions, input: withInput ? {} : null, kind }, 'agent', { consumer });
         if (ms === 0) return askResult(dialog);
         const answered = await waitDialog(ctx, dialog.id, ms);
-        return answered && askResult(answered);
+        return answered && { ...askResult(answered), ...leftOutHint(answered) };
       },
     }),
     tool({
@@ -535,7 +542,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
         const ms = args.wait === false ? 0 : blockMs(args.timeout_s, session.waitCapSeconds());
         if (ms === 0) return { dialog };
         const result = await waitDialog(ctx, dialog.id, ms);
-        return result && { dialog: result };
+        return result && { dialog: result, ...leftOutHint(result) };
       },
     }),
     tool({
@@ -547,7 +554,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       annotations: READ,
       async run(args, ctx) {
         const dialog = await waitDialog(ctx, String(args.id), blockMs(args.timeout_s, session.waitCapSeconds()));
-        return dialog && { dialog };
+        return dialog && { dialog, ...leftOutHint(dialog) };
       },
     }),
     tool({

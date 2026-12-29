@@ -48,7 +48,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CommitInfo } from '../shared/types';
 import { Mutex } from './fsutil';
-import { sameFolder } from './paths';
+import { StoreError, sameFolder } from './paths';
 
 export const FALLBACK_NAME = 'halugraph';
 export const FALLBACK_EMAIL = 'halugraph@localhost';
@@ -553,6 +553,57 @@ export class Git {
         await Promise.all([index, `${index}.lock`].map((f) => fs.promises.rm(f, { force: true }).catch(() => undefined)));
       }
     });
+  }
+
+  /**
+   * *(tracked prompts, spec §6.7)* The git config key of this project's choice: `halugraph.conversation`, for a project
+   * nested in a bigger repository `halugraph.<prefix>.conversation`. null: no repository, or a prefix with a line break
+   * (git config cannot hold one). Rejects when git cannot run.
+   */
+  async conversationKey(): Promise<string | null> {
+    if (!this.rootExists()) return null;
+    const r = await this.run(['rev-parse', '--is-inside-work-tree', '--show-prefix'], { allow: [128], readOnly: true });
+    if (r.code !== 0 || !r.stdout.startsWith('true')) return null;
+    const prefix = r.stdout.replace(/^true\r?\n/, '').replace(/\r?\n$/, '');
+    if (/[\r\n]/.test(prefix)) return null;
+    return prefix ? `halugraph.${prefix}.conversation` : 'halugraph.conversation';
+  }
+
+  /** *(tracked prompts)* The user's choice for this clone, from its own git config only; null: none, or another value. */
+  async conversationChoice(): Promise<'on' | 'off' | null> {
+    const key = await this.conversationKey();
+    if (key === null) return null;
+    const value = (await this.run(['config', '--local', '--get', key], { allow: [1], readOnly: true })).stdout.replace(/\r?\n$/, '');
+    return value === 'on' || value === 'off' ? value : null;
+  }
+
+  /** *(tracked prompts)* Writes the choice into this clone's git config; no key (`conversationKey`) → StoreError 409. */
+  async setConversationChoice(choice: 'on' | 'off'): Promise<void> {
+    const key = await this.conversationKey();
+    if (key === null) {
+      throw new StoreError(409, 'the conversation cannot be stored: this project has no usable git repository', 'Run "git init" in the project folder (its path inside the repository must not contain a line break), then try again.');
+    }
+    await this.run(['config', '--local', '--replace-all', key, choice]);
+  }
+
+  /**
+   * *(tracked prompts)* Has a commit any ref or HEAD reaches changed one of `paths` (relative to root, literal)?
+   * `--full-history`: also one on a side branch whose merge dropped the file. When git cannot say, true: "never
+   * committed" is only said when it is known.
+   */
+  async everCommitted(paths: readonly string[]): Promise<boolean> {
+    const wanted = uniquePaths(paths);
+    if (!wanted.length || !this.rootExists()) return false;
+    try {
+      if ((await this.conversationKey()) === null && !(await this.isRepo())) return false;
+      for (const chunk of chunks(wanted)) {
+        const r = await this.run(['--literal-pathspecs', '-c', 'log.showSignature=false', 'log', '--all', '--full-history', '-1', '--format=%H', '--', ...chunk], { readOnly: true });
+        if (r.stdout.trim()) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   /**

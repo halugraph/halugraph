@@ -61,7 +61,8 @@ git history (it will not commit — you save).
 ## What is in git and what is not
 
 Committed: `.hlg`, `graphs/`, `nodes/`, `AGENTS.md`, `process/`, `tools/`, the agent's memory and
-notes, and each compile's snapshot, plan and generated source code (`agents/compiles/<id>/`).
+notes, your conversation with the agent if you store it (`agents/conversation/`, see
+[What is stored](agent.md#what-is-stored)), and each compile's snapshot, plan and generated source code (`agents/compiles/<id>/`).
 
 Not committed (listed in `.gitignore`): `node_modules/`, the built apps (`agents/compiles/build/`),
 the agent's scratch folder (`agents/tmp/`), and the running server's files (`util/*.sock`,
@@ -110,7 +111,10 @@ is safe somewhere else and others can clone it. It is the button next to **Save*
   and how to fix it — sign in once by running `git push` in a terminal, or set up an SSH key.
 * Only **saved** commits are pushed. With unsaved changes Push asks first: **Save and push** or **Push
   saved commits**. Files changed on disk but not committed (the agent's edits since your last save, say)
-  are named: *3 changed files are not committed and are not pushed.* — save to include them.
+  are named: *3 changed files are not committed and are not pushed.* — save to include them. After you talked to the
+  agent it may say *1 changed file is not committed*: the newest stored messages. Your next save commits them.
+* **Push the conversation too?** When the project holds your [stored conversation](agent.md#what-is-stored), Push asks once
+  per destination, because everyone who can read the remote can read it. A `git push` in a terminal does not ask.
 * While git works a note shows its progress, then the result, e.g. *Pushed main to origin (a1b2c3d →
   e4f5a6b).*
 * The status bar shows **↑2** while two saved commits are not pushed yet — click it to push. The

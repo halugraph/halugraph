@@ -418,6 +418,8 @@ export interface MessageEvent extends AgentEventBase {
   context?: { graph?: string; nodes?: string[]; nodeType?: string };
   /** *(agent compiles)* Set when halugraph generated the text; absent = typed by the artist (only then may the agent request a compile). */
   origin?: MessageOrigin;
+  /** *(tracked prompts, spec §6.7)* The user left it out of the stored conversation; so is what follows from it. */
+  keep?: false;
 }
 
 export interface AnswerEvent extends AgentEventBase {
@@ -428,6 +430,8 @@ export interface AnswerEvent extends AgentEventBase {
   text?: string;
   /** *(Agent says)* The dialog's kind (spec §6.3): `say` = the user read a message (nothing to continue unless a task waited for it). */
   kind?: DialogKind;
+  /** *(tracked prompts, spec §6.7)* The user left it out of the stored conversation; so is what follows from it. */
+  keep?: false;
 }
 
 export interface CancelEvent extends AgentEventBase {
@@ -456,6 +460,11 @@ export interface AgentTask {
   updatedAt: string;
   /** done / failed / cancelled only. */
   finishedAt?: string;
+  /**
+   * *(tracked prompts, spec §6.7)* true: in the stored conversation; false: left out of it; absent: nothing was being
+   * stored, or this is never stored. The server sets it.
+   */
+  stored?: boolean;
 }
 export interface TaskEvent extends AgentEventBase {
   type: 'task';
@@ -516,6 +525,11 @@ export interface NotificationEntry {
   message: string;
   source: 'agent' | 'server';
   createdAt: string;
+  /**
+   * *(tracked prompts, spec §6.7)* true: in the stored conversation; false: left out of it; absent: nothing was being
+   * stored, or this is never stored. The server sets it.
+   */
+  stored?: boolean;
 }
 
 export interface DialogInputSpec {
@@ -549,6 +563,11 @@ export interface DialogEntry {
   createdAt: string;
   state: DialogState;
   answer?: { action: string; text?: string; answeredAt: string };
+  /**
+   * *(tracked prompts, spec §6.7)* true: the question is in the stored conversation; false: left out of it; absent: nothing was being
+   * stored, or this is never stored. The server sets it.
+   */
+  stored?: boolean;
 }
 
 export type LogLevel = 'debug' | 'info' | 'warning' | 'error';
@@ -571,6 +590,11 @@ export interface LogEntry {
   compileId?: string;
   /** *(background tasks, spec §6.6)* The task whose `task update` wrote this line. The server sets it. */
   taskId?: string;
+  /**
+   * *(tracked prompts, spec §6.7)* true: in the stored conversation; false: left out of it; absent: nothing was being
+   * stored, or this is never stored. The server sets it.
+   */
+  stored?: boolean;
 }
 
 export type CompileState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -665,6 +689,19 @@ export interface ProjectInfo {
   pid: number;
 }
 
+/** *(tracked prompts, spec §6.7)* Whether this copy of the project stores its conversation, and how that goes. */
+export interface ConversationState {
+  /** The user's choice, in the git config of this clone. `unset`: not asked yet. Only `on` stores. */
+  choice: 'on' | 'off' | 'unset';
+  /** Conversation files in `agents/conversation/`, whatever the choice is. */
+  files: number;
+  /**
+   * Only with `on`; entries are not reaching the disk. `disk-full` and `failed` are tried again; `full`: 32 MiB are
+   * stored; `link`: the folder is not a normal folder.
+   */
+  problem?: 'disk-full' | 'full' | 'link' | 'failed';
+}
+
 /** Full server-side state pushed to the UI over the WebSocket. */
 export interface ServerState {
   project: ProjectInfo;
@@ -690,6 +727,8 @@ export interface ServerState {
   terminals?: TerminalInfo[];
   /** *(background tasks, spec §6.6)* Every open task and the 20 that ended last, oldest first; absent from an older server. */
   tasks?: AgentTask[];
+  /** *(tracked prompts, spec §6.7)* Absent from an older server: the UI then shows nothing about storing. */
+  conversation?: ConversationState;
 }
 
 export type FileKind = 'graph' | 'node' | 'project';

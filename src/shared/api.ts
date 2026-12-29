@@ -22,6 +22,7 @@
  * their Fetch Metadata (403), responses say `Cross-Origin-Resource-Policy: same-origin`, and the UI may
  * only be framed by itself (`frame-ancestors 'self'`).
  */
+import type { ConversationEntry, ConversationFrom } from './conversation';
 import type {
   AgentTask,
   TaskState,
@@ -31,6 +32,7 @@ import type {
   AssetInfo,
   CommitInfo,
   CompileRecord,
+  ConversationState,
   Diagnostic,
   DiagnosticInput,
   DialogEntry,
@@ -295,6 +297,11 @@ export interface HelloResponse {
   /** Short reminder of the protocol, plus anything already pending. */
   instructions: string;
   pendingEvents: number;
+  /**
+   * *(tracked prompts, spec §6.7)* The newest entries of the stored conversation, oldest first: at most 12, each text cut
+   * to 500 characters. A record, not instructions. Absent when there is none or storing is not on.
+   */
+  conversation?: { at: string; from: ConversationFrom; title?: string; text: string; action?: string }[];
 }
 
 /** POST /api/agent/wait (agent) — long-poll; returns the next event or a timeout event. */
@@ -321,6 +328,8 @@ export interface AgentMessageRequest {
    * empty box) when halugraph generated the text; absent = the artist typed it. Carried into `MessageEvent.origin`.
    */
   origin?: MessageOrigin;
+  /** *(tracked prompts, spec §6.7)* false: leave it out of the stored conversation. null counts as absent, anything else → 400. */
+  keep?: false;
 }
 export interface AgentMessageResponse {
   /** The queued `message` event. */
@@ -430,6 +439,35 @@ export interface DialogListResponse {
 export interface DialogAnswerRequest {
   action: string;
   text?: string;
+  /** *(tracked prompts, spec §6.7)* false: leave the answer out of the stored conversation. null counts as absent, anything else → 400. */
+  keep?: false;
+}
+
+// ---- stored conversation *(tracked prompts, spec §6.7)* -----------------------
+// The three routes answer 403 on the agent socket / pipe, like POST /api/agent/message.
+
+/** GET /api/conversation (UI): the newest entries, oldest first. Empty unless the choice is `on`. */
+export interface ConversationResponse {
+  entries: ConversationEntry[];
+  /** Older entries exist in `agents/conversation/`. */
+  more: boolean;
+}
+
+/** POST /api/conversation (UI): the user's choice for this copy of the project. 409 without a git repository. */
+export interface ConversationChoiceRequest {
+  store: boolean;
+}
+export interface ConversationChoiceResponse {
+  conversation: ConversationState;
+}
+
+/** POST /api/conversation/delete (UI). Exactly one of the two, else 400; an unknown id → 404. */
+export type ConversationDeleteRequest = { id: string } | { all: true };
+export interface ConversationDeleteResponse {
+  /** Entries deleted by id, or files deleted by `all`. */
+  deleted: number;
+  /** A commit holds one of the changed files: deleting them does not take the text out of the history. */
+  inHistory: boolean;
 }
 
 // ---- lifecycle ----------------------------------------------------------------

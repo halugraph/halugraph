@@ -38,6 +38,11 @@ import {
   type CompileRequest,
   type CompileResponse,
   type DependencyReport,
+  type ConversationChoiceRequest,
+  type ConversationChoiceResponse,
+  type ConversationDeleteRequest,
+  type ConversationDeleteResponse,
+  type ConversationResponse,
   type DiagnosticsPostRequest,
   type DiagnosticsResponse,
   type DialogAnswerRequest,
@@ -419,6 +424,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
       get<DialogResponse>(`/api/dialogs/${seg(id)}`, { wait }, opts.signal),
     cancelDialog: (id: string) => done(del(`/api/dialogs/${seg(id)}`)),
     answerDialog: (id: string, body: DialogAnswerRequest) => done(post(`/api/dialogs/${seg(id)}/answer`, body)),
+    // ---- the stored conversation (tracked prompts, spec §6.7)
+    getConversation: () => get<ConversationResponse>('/api/conversation'),
+    setConversation: (body: ConversationChoiceRequest) => post<ConversationChoiceResponse>('/api/conversation', body),
+    deleteConversation: (body: ConversationDeleteRequest) => post<ConversationDeleteResponse>('/api/conversation/delete', body),
     // ---- lifecycle
     shutdown: () => done(post('/api/shutdown', {})),
     // ---- what halugraph needs on this computer (installers, spec §14.2): `refresh` checks again (`?refresh=1`)

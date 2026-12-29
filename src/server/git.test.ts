@@ -1225,3 +1225,92 @@ describe("(plugins) Claude Code's personal files never reach a save (spec §2, �
     });
   });
 });
+
+describe('(tracked prompts, spec §6.7) the choice in the git config, and everCommitted', () => {
+  it('on, off, no value, another value; written once even when the key stood twice; only this clone\'s own config counts', async () => {
+    const { dir, git, env } = await repo('[halugraph]\n\tconversation = on\n');
+    expect(await git.conversationKey()).toBe('halugraph.conversation');
+    expect(await git.conversationChoice()).toBeNull(); // the global value is not this clone's
+    for (const v of ['on', 'off'] as const) {
+      await git.setConversationChoice(v);
+      expect(await git.conversationChoice()).toBe(v);
+      expect(rawGit(dir, env, 'config', '--local', '--get-all', 'halugraph.conversation').trim()).toBe(v);
+    }
+    rawGit(dir, env, 'config', '--local', '--add', 'halugraph.conversation', 'maybe');
+    expect(await git.conversationChoice()).toBeNull();
+    await git.setConversationChoice('off');
+    expect(rawGit(dir, env, 'config', '--local', '--get-all', 'halugraph.conversation').trim()).toBe('off');
+  });
+
+  it('nested projects: each has its own value; a clone has none', async () => {
+    const { dir, git, env } = await repo();
+    const [a, b] = ['sub dir ü/a.b', 'sub dir ü/A.b2'].map((p) => path.join(dir, ...p.split('/')));
+    for (const p of [a, b]) {
+      await fsp.mkdir(p, { recursive: true });
+      await fsp.writeFile(path.join(p, 'f'), 'x');
+    }
+    const [ga, gb] = [new Git(a, { env }), new Git(b, { env })];
+    expect(await ga.conversationKey()).toBe('halugraph.sub dir ü/a.b/.conversation');
+    await ga.setConversationChoice('on');
+    await gb.setConversationChoice('off');
+    expect([await ga.conversationChoice(), await gb.conversationChoice(), await git.conversationChoice()]).toEqual(['on', 'off', null]);
+    await git.commitAll('all');
+    const clone = path.join(await tmp(), 'clone');
+    rawGit(dir, env, 'clone', '--quiet', dir, clone);
+    expect(await new Git(path.join(clone, 'sub dir ü', 'a.b'), { env }).conversationChoice()).toBeNull();
+  });
+
+  it('no repository, a missing folder: no key, setting refuses with 409', async () => {
+    const env = await gitEnv();
+    const dir = await tmp();
+    for (const git of [new Git(dir, { env }), new Git(path.join(dir, 'missing'), { env })]) {
+      expect(await git.conversationKey()).toBeNull();
+      expect(await git.conversationChoice()).toBeNull();
+      await expect(git.setConversationChoice('on')).rejects.toMatchObject({ status: 409 });
+      expect(await git.everCommitted(['x'])).toBe(false);
+    }
+  });
+
+  // (Windows: a folder name cannot hold a line break)
+  it.skipIf(WIN)('a nested project whose path holds a line break has no key', async () => {
+    const { dir, env } = await repo();
+    const p = path.join(dir, 'a\nb');
+    await fsp.mkdir(p);
+    expect(await new Git(p, { env }).conversationKey()).toBeNull();
+    expect(await new Git(p, { env }).everCommitted(['x'])).toBe(false);
+  });
+
+  it('everCommitted: no commits, untracked, staged, committed, deleted since, a glob name, on another branch, dropped by a merge', async () => {
+    const { dir, git, env } = await repo();
+    const write = (name: string): Promise<void> => fsp.writeFile(path.join(dir, name), name);
+    expect(await git.everCommitted(['a'])).toBe(false);
+    await write('a');
+    await write('decoy');
+    rawGit(dir, env, 'add', 'decoy');
+    expect(await git.everCommitted(['a', 'decoy'])).toBe(false);
+    await git.commitAll('one');
+    await write('b');
+    expect(await git.everCommitted(['b'])).toBe(false);
+    expect(await git.everCommitted(['deco[y]'])).toBe(false); // literal, not a glob
+    expect(await git.everCommitted(['b', 'a'])).toBe(true);
+    await fsp.rm(path.join(dir, 'a'));
+    await git.commitAll('delete a');
+    expect(await git.everCommitted(['a'])).toBe(true);
+    const id = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
+    rawGit(dir, env, 'checkout', '--quiet', '-b', 'side');
+    await write('s');
+    await git.commitAll('side');
+    await fsp.rm(path.join(dir, 's'));
+    await git.commitAll('side again');
+    rawGit(dir, env, 'checkout', '--quiet', 'main');
+    expect(await git.everCommitted(['s'])).toBe(true);
+    await write('m');
+    await git.commitAll('main');
+    rawGit(dir, env, ...id, 'merge', '--quiet', '-m', 'merge', 'side');
+    rawGit(dir, env, 'branch', '--quiet', '-D', 'side');
+    expect(await git.everCommitted(['s'])).toBe(true);
+    // git that cannot answer: never "never committed"
+    await fsp.writeFile(path.join(dir, '.git', 'refs', 'heads', 'broken'), `${'1'.repeat(40)}\n`);
+    expect(await git.everCommitted(['zz'])).toBe(true);
+  });
+});

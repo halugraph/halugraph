@@ -14,6 +14,10 @@
  * The initial commit is only made when this call created files or the repository (re-running init on
  * a complete project makes no commit; re-running it on one missing template files commits just those).
  *
+ * *(tracked prompts, spec §6.7)* When one call creates the project (`.hlg`) and its repository, it stores the
+ * conversation: `halugraph.conversation=on` in that repository's git config, unless a value is there. In a repository
+ * that was there before (it may be public) init sets nothing, and the UI asks.
+ *
  * `.gitignore`: the rules spec §2 requires (`REQUIRED_GITIGNORE`) that the file lacks are appended —
  * typically when the folder already had its own `.gitignore` (so the template's was skipped) — so saves
  * never commit runtime files, `node_modules/`, build outputs or *(plugins)* Claude Code's personal files. The user's
@@ -132,11 +136,21 @@ export async function initProject(root: string, opts: InitOptions = {}): Promise
     await git.init();
     gitInitialized = true;
     commit = await git.commitAll(INIT_COMMIT_MESSAGE, { executable });
+    if (result.created.includes(HLG_FILE)) await storeConversation(git);
   } else if (sameFolder(toplevel, abs) && (result.created.length > 0 || amendedGitignore)) {
     // the user's repository: commit what init created (and the .gitignore rules it added), nothing else
     commit = await git.commitPaths(INIT_COMMIT_MESSAGE, amendedGitignore ? [...result.created, GITIGNORE] : result.created, { executable });
   }
   return { root: abs, created: result.created, skipped: result.skipped, commit, gitInitialized };
+}
+
+/** A failure leaves the choice open: the UI then asks. */
+async function storeConversation(git: Git): Promise<void> {
+  try {
+    if ((await git.conversationChoice()) === null) await git.setConversationChoice('on');
+  } catch {
+    // unset
+  }
 }
 
 /**

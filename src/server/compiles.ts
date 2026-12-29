@@ -55,6 +55,9 @@
  * keeps the record. `cancel(id, {summary, onCancelled})` stores the summary and calls `onCancelled` synchronously with
  * the state change, before its first await (http.ts withdraws the queued event there).
  *
+ * *(tracked prompts, spec §6.7)* `forgetRequestMessage(line)` takes a deleted message's `requestMessage` out of every
+ * record (null: every one), also of a request still in flight and of a compile whose deletion then fails.
+ *
  * `remove(id)` deletes a finished compile (its folder and its build) — 409 for queued / running /
  * finishing compiles, the latest build, a compile being copied as a seed or chosen as `previous` by a
  * request in flight (claimed), and the `previous` of a queued / running compile; emits `'removed'` (id).
@@ -1095,6 +1098,19 @@ function isOneLine(value: unknown, max: number): boolean {
   return typeof value === 'string' && value !== '' && !/[\r\n]/.test(value) && [...value].length <= max;
 }
 
+/** *(tracked prompts)* What the stored conversation keeps of a line: a deleted entry's text lost these characters. */
+function comparableLine(line: string): string {
+  return line.replace(/[\s\p{Cc}\p{Cs}\ufffd\u202a-\u202e\u2066-\u2069]/gu, '');
+}
+
+/** Equal, or both cut with `…` and one the beginning of the other (the cut counts characters the other lost). */
+function sameLine(a: string, b: string): boolean {
+  if (a === b) return a !== '';
+  if (!a.endsWith('…') || !b.endsWith('…')) return false;
+  const [x, y] = [a.slice(0, -1), b.slice(0, -1)];
+  return x !== '' && y !== '' && (x.startsWith(y) || y.startsWith(x));
+}
+
 export class CompileManager extends EventEmitter {
   readonly root: string;
   private readonly store: ProjectStore;
@@ -1124,6 +1140,10 @@ export class CompileManager extends EventEmitter {
   private readonly previousOf = new Map<string, string>();
   /** *(plugins)* The `external-load` warnings of a succeeded `done`, until `takeBuildWarnings` hands them over. */
   private readonly buildWarnings = new Map<string, DiagnosticInput[]>();
+  /** *(tracked prompts)* The messages of requests whose record does not exist yet (`forgetRequestMessage`). */
+  private readonly asking = new Set<{ message?: string }>();
+  /** *(tracked prompts)* Compiles being deleted whose record lost its message: written again if the delete fails. */
+  private readonly rewriteAfterDelete = new Set<string>();
   private closed = false;
 
   constructor(root: string, store: ProjectStore, git: Git, opts: CompileManagerOptions = {}) {
@@ -1269,6 +1289,8 @@ export class CompileManager extends EventEmitter {
     let attachments = { reference: 0, embed: 0 };
     let held: string[] = [];
     let release: () => void = () => undefined;
+    const asked = { message: opts.message };
+    this.asking.add(asked);
     try {
       // *(agent compiles)* steps 1–3 under the save lock: a save is in the snapshot entirely or not at all
       await this.store.withSaveLock(async () => {
@@ -1305,14 +1327,16 @@ export class CompileManager extends EventEmitter {
       record = { id, graph: name, state: 'queued', requestedAt: now.toISOString(), commit };
       if (opts.by === 'agent') record.requestedBy = 'agent';
       if (opts.by === 'agent' && opts.reason) record.requestReason = opts.reason;
-      if (opts.by === 'agent' && opts.message) record.requestMessage = opts.message;
+      if (opts.by === 'agent' && asked.message) record.requestMessage = asked.message;
       if (seed !== undefined) record.preparingFrom = seed;
       this.records.set(id, record);
+      this.asking.delete(asked);
       if (previous !== undefined) this.previousOf.set(id, previous);
       this.reserved.delete(id);
       await this.commitChange(id);
       seeding = seed === undefined ? undefined : this.prepare(id, seed);
     } finally {
+      this.asking.delete(asked);
       if (previous !== undefined) this.claim(previous, -1);
     }
     const paths = compilePaths(id);
@@ -1423,7 +1447,39 @@ export class CompileManager extends EventEmitter {
       return { removed };
     } finally {
       this.deleting.delete(id);
+      if (this.rewriteAfterDelete.delete(id) && this.records.has(id)) await this.commitChange(id).catch(() => undefined);
     }
+  }
+
+  /**
+   * *(tracked prompts, spec §6.7)* Take `requestMessage` out of every record whose message is `line` (a message's first
+   * line, `firstLineOf`; null: out of every record). Returns the changed `compile.json` paths. Rejects when one cannot be
+   * written; that record keeps its message, so the call can be repeated.
+   */
+  async forgetRequestMessage(line: string | null): Promise<string[]> {
+    const wanted = line === null ? null : comparableLine(line);
+    const matches = (message: string | undefined): boolean => message !== undefined && (wanted === null || sameLine(comparableLine(message), wanted));
+    for (const asked of this.asking) if (matches(asked.message)) delete asked.message;
+    const hit = [...this.records.values()].filter((r) => matches(r.requestMessage)).sort((a, b) => compareCompileIds(a.id, b.id));
+    const results = await Promise.allSettled(
+      hit.map(async (r) => {
+        const message = r.requestMessage;
+        delete r.requestMessage;
+        if (this.deleting.has(r.id)) {
+          this.rewriteAfterDelete.add(r.id); // a write now would bring the folder back
+          return;
+        }
+        try {
+          await this.commitChange(r.id);
+        } catch (err) {
+          r.requestMessage = message;
+          throw err;
+        }
+      }),
+    );
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+    return hit.map((r) => `${COMPILES_DIR}/${r.id}/${RECORD_FILE}`);
   }
 
   /**
