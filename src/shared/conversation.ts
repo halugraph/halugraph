@@ -7,7 +7,8 @@
  * linear time and skips what it does not know. The rule for "this line starts an entry" lives once (`isHeaderLine`):
  * writing escapes every text line it matches, so a text can never forge an entry. No Node or DOM dependencies.
  */
-import type { DialogKind, MessageEvent, MessageOrigin, NotificationLevel } from './types';
+import { MAX_VIA_NAME, parseVia } from './assistants';
+import type { DialogKind, MessageEvent, MessageOrigin, NotificationLevel, Via } from './types';
 import { getOwn } from './util';
 
 export type ConversationFrom = 'user' | 'agent' | 'question' | 'answer' | 'task';
@@ -36,6 +37,8 @@ export interface ConversationEntry {
   context?: MessageEvent['context'];
   /** user */
   origin?: MessageOrigin;
+  /** user, answer: the assistant it came through *(assistants, spec §13.19)*. */
+  via?: Via;
   /** The text was longer than `CONVERSATION_LIMITS.entryBytes`. */
   cut?: true;
 }
@@ -81,10 +84,10 @@ const JSON_ESCAPED_RE = /[<>\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g;
 type Optional = Exclude<keyof ConversationEntry, 'id' | 'from' | 'at' | 'text' | 'cut'>;
 /** The optional fields of each kind of entry, in the order they are written. */
 const FIELDS: Record<string, readonly Optional[]> = {
-  user: ['context', 'origin'],
+  user: ['context', 'origin', 'via'],
   agent: ['title', 'level'],
   question: ['title', 'kind', 'choices'],
-  answer: ['title', 'action'],
+  answer: ['title', 'action', 'via'],
   task: ['title', 'state'],
 };
 
@@ -104,16 +107,17 @@ export function formatEntry(e: ConversationEntry): string {
 
 function headerWords(e: ConversationEntry): string {
   const title = oneLine(e.title ?? '');
+  const via = e.via ? `, via ${oneLine(e.via.name)}` : '';
   const titled = (words: string) => (title ? `${words}: ${title}` : words);
   switch (e.from) {
     case 'user':
-      return 'You';
+      return `You${via}`;
     case 'agent':
       return titled('Agent');
     case 'question':
       return titled(e.kind === 'say' ? 'Agent says' : 'Agent asks');
     case 'answer':
-      return `You answered “${oneLine(e.action ?? '')}”`;
+      return `You answered “${oneLine(e.action ?? '')}”${via}`;
     case 'task':
       return titled(e.state === 'failed' ? 'Task failed' : 'Task done');
   }
@@ -275,7 +279,14 @@ function optionalField(key: Optional, value: unknown): unknown {
       return strings(value)?.map(oneLine);
     case 'context':
       return contextOf(value);
+    case 'via':
+      return viaOf(value);
   }
+}
+
+function viaOf(value: unknown): Via | undefined {
+  const name = typeof value === 'object' && value !== null ? (value as { name?: unknown }).name : undefined;
+  return typeof name === 'string' && name.length <= 2 * MAX_VIA_NAME ? (parseVia(encodeURIComponent(wellFormed(name))) ?? undefined) : undefined;
 }
 
 function contextOf(value: unknown): MessageEvent['context'] {

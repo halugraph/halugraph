@@ -209,7 +209,8 @@ reserve a few combinations (Chrome: Ctrl+N/T/W; Firefox: Ctrl+Shift+P) — use t
   *Open questions* (**Answer** shows it again) — work is never blocked. *(Agent says)* The chip follows the
   dialog's `kind` (`selectors.dialogKind`): **Agent asks** or **Agent says** (a message to read); postponed
   messages count apart (`waitingDialogs`: "1 question · 1 message"), are listed as *Messages to read* with
-  **Read**, and the timeline says "You read it" for one acknowledged with its only button.
+  **Read**, and the timeline says "You read it" for one acknowledged with its only button. *(assistants, spec §13.19)* What came
+  through the user's assistant adds "via <name>": live from `LogEntry.via` / `answer.via`, restored from the stored entry.
 * `showDialog({title, markdown, actions, input})` shows the same dialog locally and resolves with
   `{action, text}` (`action: ''` when dismissed).
 * `notify(message, level, {title, actions})` → toast (bottom-right, max 5, auto-hide 6 s except

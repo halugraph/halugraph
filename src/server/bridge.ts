@@ -83,10 +83,25 @@
  *  - `unquote(id)` and `forget(id)`: the user deleted that entry. A message's first line is no longer given to compiles;
  *    then the entry leaves the state, and a later answer to it is not stored. `enqueue`'s `quote: false`: a message
  *    compiles never quote; `quote: 'unless-stored'` is only passed on, as the turn's `unlessStored`.
+ *
+ * *(assistants, spec §13.19)* **What belongs to which message**, for the user's own assistant (brief.ts):
+ *  - `messageId` on notifications, dialogs and tasks (`aboutMessage`): the consumer's turn; while it works on a compile, the
+ *    message that compile was requested for, if any; else the last message it took itself since its hello. A consumer that took
+ *    none gets the last one anybody took, unless both it and another one run a loop (waited or said hello): two agents.
+ *  - the newest `MAX_SENT` messages with how far each is (`SentMessage`, `messageState`): `open` from its delivery, or that of
+ *    an answer, a task or a compile of it, until every consumer that got one of these (`holders`) waits again. A hello before
+ *    that means that the agent was started anew: `lost`.
+ *  - **Its session closed** (`closed`): the relay opens a new one within seconds, so the next wait or hello of a consumer that
+ *    came later decides, never one of an agent that was there already; `lost` when none came for the presence limit.
+ *  - **Its command-line agent is gone** (`holderGone`), by the rule of `counts`: its terminal ended, or another agent said hello
+ *    since and `cli` is silent. The message is `lost` while that holds; a request of that agent takes it back.
+ *  - `via` of a message or an answer is only stored and passed on. A `pageOnly` dialog refuses an answer with `via`, and one
+ *    that does not come from the user's side (`fromAgent`).
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import type { DialogRequest, LogRequest, NotifyRequest, StatusRequest } from '../shared/api';
+import { takePageOnly } from '../shared/assistants';
 import type { ConversationEntry } from '../shared/conversation';
 import type {
   AgentEvent,
@@ -110,9 +125,10 @@ import type {
   StatusEntry,
   StatusState,
   TaskEvent,
+  Via,
 } from '../shared/types';
 import type { UndoneChange } from './graphChanges';
-import { LEFT_OUT_NOTE, answerInstructions, shutdownInstructions, taskInstructions, timeoutInstructions, withUndone, type Dialect } from './instructions';
+import { LEFT_OUT_NOTE, answerHint, answerInstructions, shutdownInstructions, taskInstructions, timeoutInstructions, withUndone, type Dialect } from './instructions';
 import { StoreError } from './paths';
 import { TaskBoard, isOpenTask, type EndState, type TaskChange } from './tasks';
 
@@ -142,6 +158,40 @@ export const MAX_DELIVERED_COMPILES = 1000;
 export const MAX_FIRST_LINE = 120;
 /** *(tracked prompts)* The seeded manual sends this notification at each start: not part of the conversation. */
 const READY_MESSAGE = 'Agent ready';
+
+/** *(assistants)* Messages whose state is known (the oldest are forgotten first). */
+export const MAX_SENT = 50;
+
+/** *(assistants, spec §13.19)* How far a message of the user is. */
+export type MessageProgress = 'queued' | 'working' | 'needs-you' | 'done' | 'lost';
+
+interface SentMessage {
+  id: string;
+  at: string;
+  via?: Via;
+  phase: 'queued' | 'open' | 'over' | 'lost';
+  /** The consumers that got it, or an event of it, and have not waited since. */
+  holders: Set<string>;
+  /** The session of its last holder closed: when (ms), and the other agents of then. */
+  closed?: { at: number; known: Set<string> };
+  /** Of a command-line holder: its terminal when known, whether that ended, and whether another agent said hello since. */
+  terminal?: string;
+  ended?: boolean;
+  successor?: boolean;
+}
+
+/** *(assistants)* What brief.ts reads: references into the bridge's state, never to be changed. */
+export interface BriefSource {
+  agent: AgentPresence;
+  /** The agent has a message or a compile and has not gone back to its loop. */
+  busy: boolean;
+  /** A call of the agent waits for the user's answer. */
+  asking: boolean;
+  messages: { id: string; at: string; via?: Via; state: MessageProgress }[];
+  notifications: readonly NotificationEntry[];
+  /** Open and closed ones, oldest first. */
+  dialogs: readonly DialogEntry[];
+}
 
 /** *(agent compiles)* A consumer's turn as `turn()` returns it (a copy). */
 export interface AgentTurn {
@@ -196,6 +246,12 @@ interface ConsumerState {
   leftOut: LeftOut | null;
   /** *(tracked prompts)* It said hello. */
   greeted?: boolean;
+  /** *(assistants)* It waited for events. */
+  waited?: boolean;
+  /** *(assistants)* Its last sign (ms). */
+  seenMs?: number;
+  /** *(assistants)* The last message it took since its hello, and the one before. */
+  last?: { id: string; before?: string };
 }
 
 /**
@@ -413,6 +469,12 @@ export class AgentBridge extends EventEmitter {
   private readonly unquoted = new Set<string>();
   /** *(tracked prompts)* Messages not delivered yet that no compile may quote once the user stores. */
   private readonly unlessStored = new Set<string>();
+  /** *(assistants)* The newest messages, by id (insertion order = age). */
+  private readonly sent = new Map<string, SentMessage>();
+  /** *(assistants)* An agent took a message since the last hello. */
+  private hasMessage = false;
+  /** *(assistants)* The halugraph terminal of the last command-line request, and whether it ended since. */
+  private lastTerminal: { id: string; ended: boolean } | null = null;
   private lastBroadcastPresence = '';
   private lastSeenBroadcastMs = 0;
   private readonly presenceTimer: NodeJS.Timeout;
@@ -445,6 +507,10 @@ export class AgentBridge extends EventEmitter {
     if (this.eventLeftOut(full)) this.noteLeftOut(full);
     if (opts.quote === false) this.unquoted.add(full.id);
     if (opts.quote === 'unless-stored') this.unlessStored.add(full.id);
+    if (full.type === 'message') {
+      this.sent.set(full.id, { id: full.id, at: full.createdAt, ...(full.via ? { via: full.via } : {}), phase: 'queued', holders: new Set() });
+      while (this.sent.size > MAX_SENT) this.sent.delete(this.sent.keys().next().value as string);
+    }
     const compile = opts.beforeCompiles ? this.queue.findIndex((e) => e.type === 'compile') : -1;
     if (compile >= 0) this.queue.splice(compile, 0, full);
     else this.queue.push(full);
@@ -462,13 +528,20 @@ export class AgentBridge extends EventEmitter {
   requeue(event: AgentEvent, opts: { drop?: boolean } = {}): void {
     if (this.agentCompile?.fromEvent !== undefined && this.agentCompile.fromEvent === event.id) this.agentCompile = null;
     // *(agent compiles)* the consumer never got it: the turn / the compile work its delivery set ends
-    for (const c of this.consumers.values()) {
+    const sent = this.sent.get((event.type === 'message' ? event.id : this.messageOfEvent(event)) ?? '');
+    for (const [id, c] of this.consumers) {
+      if (c.turn?.fromEvent === event.id || c.working?.fromEvent === event.id) sent?.holders.delete(id);
+      if (c.last?.id === event.id) c.last = c.last.before === undefined ? undefined : { id: c.last.before };
       if (c.turn?.fromEvent === event.id) c.turn = null;
       if (c.working?.fromEvent !== undefined && c.working.fromEvent === event.id) c.working = null;
       if (c.leftOut?.fromEvent !== undefined && c.leftOut.fromEvent === event.id) c.leftOut = null;
       if (c.leftOut?.successor === event.id) delete c.leftOut.successor;
     }
     if (event.type === 'compile') this.deliveredCompiles.delete(event.compileId);
+    if (sent && sent.holders.size === 0) {
+      sent.phase = event.type === 'message' ? 'queued' : 'over';
+      delete sent.closed;
+    }
     if (this.lastMessage?.id === event.id) this.lastMessage = this.lastMessage.before;
     if (opts.drop) {
       this.mcpTexts.delete(event.id);
@@ -543,7 +616,10 @@ export class AgentBridge extends EventEmitter {
     this.agentCompile = null;
     // *(agent compiles)* … and that consumer's turn ends
     const consumer = opts.consumer ?? (opts.transport === 'mcp' ? 'mcp' : CLI_CONSUMER);
+    this.noteConsumer(consumer, opts.terminal);
     this.endTurn(consumer);
+    this.messagesOver(consumer, 'over');
+    this.consumerState(consumer).waited = true;
     if (this.isClosed) return settled(this.systemEvent('shutdown'));
     // waiting for events is the agent loop: it counts like a hello (an agent resuming after a restart)
     this.greeted = true;
@@ -589,8 +665,14 @@ export class AgentBridge extends EventEmitter {
     if (typeof name === 'string' && name.trim()) this.agentName = name.trim();
     this.agentCompile = null; // *(compile updates)* a (re)starting agent works on no compile yet
     const who = consumer ?? (transport === 'mcp' ? 'mcp' : CLI_CONSUMER);
+    this.noteConsumer(who);
     this.endTurn(who); // *(agent compiles)* … and is in no turn
-    this.consumerState(who).greeted = true;
+    this.messagesOver(who, 'lost');
+    if (who !== CLI_CONSUMER) for (const m of this.sent.values()) if (m.holders.has(CLI_CONSUMER)) m.successor = true;
+    this.hasMessage = false;
+    const state = this.consumerState(who);
+    state.greeted = true;
+    delete state.last;
     this.transport = transport;
     this.greeted = true;
     this.lastSeenMs = Date.now();
@@ -604,7 +686,11 @@ export class AgentBridge extends EventEmitter {
    */
   touch(from: { consumer?: string; terminal?: string } = {}): void {
     if (!this.greeted) return;
-    if (from.consumer !== undefined) this.seen(from.consumer, from.terminal);
+    if (from.consumer !== undefined) {
+      this.seen(from.consumer, from.terminal);
+      this.noteConsumer(from.consumer, from.terminal);
+    }
+    this.lastTerminal = from.terminal === undefined ? null : { id: from.terminal, ended: false };
     this.lastSeenMs = Date.now();
     this.gone = false;
     this.presenceMaybeChanged(false);
@@ -676,7 +762,7 @@ export class AgentBridge extends EventEmitter {
   // -------------------------------------------------------------------------
 
   /** Add a notification (toast); keeps the newest 50. Emits 'notification' and 'change'. */
-  notify(input: NotifyRequest & { source?: NotificationEntry['source'] }): NotificationEntry {
+  notify(input: NotifyRequest & { source?: NotificationEntry['source'] }, opts: { consumer?: string } = {}): NotificationEntry {
     if (!isPlainObject(input)) throw bad('notification must be an object { message, level?, title? }', 'Send {"message": "…"}.');
     const message = nonEmptyString(input.message, 'message', 'Send the notification text as "message".');
     const entry: NotificationEntry = {
@@ -689,6 +775,7 @@ export class AgentBridge extends EventEmitter {
     const title = optionalString(input.title, 'title');
     if (title !== undefined) entry.title = title;
     if (entry.source === 'agent' && message !== READY_MESSAGE) {
+      this.setMessageId(entry, opts.consumer);
       this.keep(entry, this.anyLeftOut() || this.openLeftOutTask(), {
         id: entry.id,
         from: 'agent',
@@ -712,7 +799,7 @@ export class AgentBridge extends EventEmitter {
    * *(tracked prompts)* A user line's `context`, `origin` and `keep` go into the stored entry only; `eventId` is its event.
    * *(graphs by default)* A server line may carry the graph change it reports (`changeId`).
    */
-  log(input: LogRequest & { source?: LogEntry['source']; compileId?: string; context?: MessageEvent['context']; origin?: MessageOrigin; keep?: false; eventId?: string; changeId?: string }, task?: Pick<AgentTask, 'id' | 'compileId'>): LogEntry {
+  log(input: LogRequest & { source?: LogEntry['source']; compileId?: string; context?: MessageEvent['context']; origin?: MessageOrigin; keep?: false; eventId?: string; changeId?: string; via?: Via }, task?: Pick<AgentTask, 'id' | 'compileId'>): LogEntry {
     if (!isPlainObject(input)) throw bad('log entry must be an object { text, level? }', 'Send {"text": "…"}.');
     const text = nonEmptyString(input.text, 'text', 'Send the log line as "text".');
     const source: LogEntry['source'] = input.source === 'server' || input.source === 'user' ? input.source : 'agent';
@@ -722,8 +809,9 @@ export class AgentBridge extends EventEmitter {
     if (task) entry.taskId = task.id;
     if (source === 'server' && input.changeId !== undefined) entry.changeId = input.changeId;
     if (source === 'user') {
-      const { context, origin } = input;
-      this.keep(entry, input.keep === false, { id: entry.id, from: 'user', at: entry.createdAt, text, ...(context ? { context } : {}), ...(origin ? { origin } : {}) });
+      const { context, origin, via } = input;
+      if (via) entry.via = { ...via };
+      this.keep(entry, input.keep === false, { id: entry.id, from: 'user', at: entry.createdAt, text, ...(context ? { context } : {}), ...(origin ? { origin } : {}), ...(via ? { via } : {}) });
       if (entry.stored && input.eventId !== undefined) this.storedMessages.set(entry.id, { eventId: input.eventId, firstLine: firstLineOf(text) });
     }
     this.logEntries.push(entry);
@@ -739,7 +827,11 @@ export class AgentBridge extends EventEmitter {
    */
   setAgentCompile(id: string, consumer: string = CLI_CONSUMER): void {
     this.agentCompile = { id };
-    this.consumerState(consumer).working = { id }; // *(agent compiles)* that consumer works on a compile
+    const c = this.consumerState(consumer);
+    c.working = { id }; // *(agent compiles)* that consumer works on a compile
+    // *(assistants)* one that never waits (tools used beside another transport) would hold the message for good
+    const sent = this.sent.get(this.messageOfCompile(id) ?? '');
+    if (sent && sent.holders.size === 0 && (c.waited || c.greeted)) this.hold(sent, consumer);
   }
 
   // -------------------------------------------------------------------------
@@ -803,6 +895,150 @@ export class AgentBridge extends EventEmitter {
     if (this.consumers.get(consumer)?.leftOut) this.leftOutGone = true;
     for (const d of this.dialogs.values()) if (d.consumer === consumer) delete d.consumer;
     this.consumers.delete(consumer);
+    const at = Date.now();
+    for (const m of this.sent.values()) {
+      if (m.holders.delete(consumer) && m.holders.size === 0) {
+        m.closed = { at, known: new Set([...this.consumers.keys()].filter((id) => id !== CLI_CONSUMER || !this.cliSilent())) };
+      } else if (m.closed && !m.closed.known.has(consumer)) {
+        m.closed.at = at;
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // *(assistants, spec §13.19)* messages and what belongs to them (see the module header)
+  // -------------------------------------------------------------------------
+
+  /** The message for which compile `id` was requested. */
+  messageOfCompile(id: string): string | undefined {
+    for (const t of this.turns.values()) if (t.requested.includes(id)) return t.messageId;
+    return undefined;
+  }
+
+  /** What brief.ts reads. `isActive`: is this compile queued or running? */
+  briefSource(isActive: (compileId: string) => boolean): BriefSource {
+    this.settleClosed();
+    const agent = this.presence();
+    if (this.lastTerminal?.ended && !agent.waiting && this.holds === 0) agent.connected = false;
+    return {
+      agent,
+      busy: !this.gone && !this.lastTerminal?.ended && [...this.consumers.values()].some((c) => c.turn !== null || (c.working !== null && !c.working.ended)),
+      asking: [...this.dialogs.values()].some((d) => d.waiters.some((w) => w.consumer !== undefined && w.alive())),
+      messages: [...this.sent.values()].map((m) => ({ id: m.id, at: m.at, ...(m.via ? { via: m.via } : {}), state: this.messageState(m, isActive) })),
+      notifications: this.notifications,
+      dialogs: [...this.dialogs.values()].map((d) => d.entry),
+    };
+  }
+
+  /** A sign of `consumer`, or its session opened (mcp/session.ts): who is there when another one's session closes. */
+  noteConsumer(consumer: string, terminal?: string): void {
+    this.settleClosed();
+    this.consumerState(consumer).seenMs = Date.now();
+    if (consumer !== CLI_CONSUMER) return;
+    for (const m of this.sent.values()) {
+      if (!m.ended || !m.holders.has(consumer)) continue;
+      if (terminal === undefined || terminal === m.terminal) delete m.ended; // it outlived its terminal (tmux)
+      else {
+        m.holders.delete(consumer);
+        if (m.holders.size === 0) m.phase = 'lost';
+      }
+    }
+  }
+
+  /** `consumer` got the message, or an event of it. */
+  private hold(m: SentMessage, consumer: string, terminal?: string): void {
+    m.phase = 'open';
+    m.holders.add(consumer);
+    delete m.closed;
+    if (consumer !== CLI_CONSUMER) return;
+    delete m.ended;
+    delete m.successor;
+    if (terminal === undefined) delete m.terminal;
+    else m.terminal = terminal;
+  }
+
+  /** Messages of a closed session are lost when no new consumer is there and the presence limit passed. */
+  private settleClosed(): void {
+    for (const m of this.sent.values()) {
+      const { closed } = m;
+      if (!closed || Date.now() - closed.at <= this.presenceWindowMs) continue;
+      if ([...this.consumers.keys()].some((id) => !closed.known.has(id) && (id !== CLI_CONSUMER || !this.cliSilent()))) continue;
+      m.phase = 'lost';
+      delete m.closed;
+    }
+  }
+
+  /** Only a command-line agent has it, and that one is known to be gone (module header). */
+  private holderGone(m: SentMessage): boolean {
+    return m.holders.size === 1 && m.holders.has(CLI_CONSUMER) && (m.ended === true || (m.successor === true && this.cliSilent()));
+  }
+
+  /** No command-line agent made a request for the presence limit (since `seenMs`), and nothing says that one still works. */
+  private cliSilent(seenMs = this.consumers.get(CLI_CONSUMER)?.seenMs ?? 0): boolean {
+    if (Date.now() - seenMs <= this.presenceWindowMs) return false;
+    const blocked = (w: PendingWaiter<never>): boolean => w.consumer === CLI_CONSUMER;
+    const working = this.consumers.get(CLI_CONSUMER)?.working ?? null;
+    return !(
+      this.waiters.some(blocked) ||
+      [...this.dialogs.values()].some((d) => d.waiters.some(blocked)) ||
+      (working !== null && !working.ended) ||
+      this.board.list().some(isOpenTask)
+    );
+  }
+
+  private messageState(m: SentMessage, isActive: (compileId: string) => boolean): MessageProgress {
+    if (m.phase === 'queued') return 'queued';
+    if ([...this.dialogs.values()].some(({ entry: e }) => e.state === 'open' && e.source === 'agent' && e.kind !== 'say' && e.messageId === m.id)) return 'needs-you';
+    if (
+      (m.phase === 'open' && !this.holderGone(m)) ||
+      this.queue.some((e) => this.turnOfEvent(e) === m.id) ||
+      this.board.list().some((t) => t.messageId === m.id && isOpenTask(t)) ||
+      this.turns.get(m.id)?.requested.some(isActive)
+    ) {
+      return 'working';
+    }
+    return m.phase === 'over' ? 'done' : 'lost';
+  }
+
+  /** `consumer` waits or says hello: what only it had, and what a session that closed before it came left, is over. */
+  private messagesOver(consumer: string, phase: 'over' | 'lost'): void {
+    for (const m of this.sent.values()) {
+      const had = m.holders.delete(consumer) && m.holders.size === 0;
+      if (!had && !(m.closed && !m.closed.known.has(consumer))) continue;
+      m.phase = phase;
+      delete m.closed;
+    }
+  }
+
+  /** The message whose turn an `answer` or `task` event reopens. */
+  private turnOfEvent(event: AgentEvent): string | undefined {
+    if (event.type === 'answer') return this.dialogs.get(event.dialogId)?.turnId;
+    return event.type === 'task' ? this.board.record(event.taskId)?.turnId : undefined;
+  }
+
+  /** The message an `answer`, a `task` or a `compile` event belongs to. */
+  private messageOfEvent(event: AgentEvent): string | undefined {
+    return event.type === 'compile' ? this.messageOfCompile(event.compileId) : this.turnOfEvent(event);
+  }
+
+  /** The message that what `consumer` does now belongs to (module header). */
+  private aboutMessage(consumer: string = CLI_CONSUMER): string | undefined {
+    const c = this.consumers.get(consumer);
+    if (c?.turn) return c.turn.id;
+    if (c?.working) return this.messageOfCompile(c.working.id);
+    if (c?.last) return c.last.id;
+    const loops = (s: ConsumerState | undefined): boolean => s?.waited === true || s?.greeted === true;
+    if (!loops(c)) {
+      // a new session goes on with what a closed one left
+      const left = [...this.sent.values()].findLast((m) => m.closed && !m.closed.known.has(consumer));
+      if (left) return left.id;
+    } else if ([...this.consumers].some(([id, other]) => id !== consumer && loops(other))) return undefined;
+    return this.hasMessage ? this.lastMessage?.id : undefined;
+  }
+
+  private setMessageId(target: { messageId?: string }, consumer: string | undefined): void {
+    const id = this.aboutMessage(consumer);
+    if (id !== undefined) target.messageId = id;
   }
 
   // -------------------------------------------------------------------------
@@ -824,6 +1060,8 @@ export class AgentBridge extends EventEmitter {
     this.endedTerminals.add(id);
     while (this.endedTerminals.size > MAX_ENDED_TERMINALS) this.endedTerminals.delete(this.endedTerminals.values().next().value as string);
     for (const c of this.consumers.values()) if (c.leftOut?.terminal === id) c.leftOut.ended = true;
+    if (this.lastTerminal?.id === id) this.lastTerminal.ended = true;
+    for (const m of this.sent.values()) if (m.terminal === id && m.holders.has(CLI_CONSUMER)) m.ended = true;
   }
 
   /** Is this consumer left out, and its agent not known to be gone (module header)? */
@@ -832,14 +1070,7 @@ export class AgentBridge extends EventEmitter {
     if (!l) return false;
     if (id !== CLI_CONSUMER) return true;
     if (l.ended) return false;
-    if (l.successor === undefined || Date.now() - l.seenMs <= this.presenceWindowMs) return true;
-    const blocked = (w: PendingWaiter<never>): boolean => w.consumer === id;
-    return (
-      this.waiters.some(blocked) ||
-      [...this.dialogs.values()].some((d) => d.waiters.some(blocked)) ||
-      (c.working !== null && !c.working.ended) ||
-      this.board.list().some(isOpenTask)
-    );
+    return l.successor === undefined || !this.cliSilent(l.seenMs);
   }
 
   /** The consumer read something left out. */
@@ -860,7 +1091,9 @@ export class AgentBridge extends EventEmitter {
 
   /** A blocked call of `consumer` is over: a sign of life until now, but no new request, so an ended terminal stays ended. */
   private waitOver(consumer: string, terminal: string | undefined): void {
-    const l = this.consumers.get(consumer)?.leftOut;
+    const c = this.consumers.get(consumer);
+    if (c) c.seenMs = Date.now();
+    const l = c?.leftOut;
     if (l && !l.ended && (terminal === undefined || l.terminal === undefined || terminal === l.terminal)) l.seenMs = Date.now();
   }
 
@@ -873,6 +1106,11 @@ export class AgentBridge extends EventEmitter {
   leaveOutCompile(id: string): void {
     this.leftOutCompiles.add(id);
     while (this.leftOutCompiles.size > MAX_DELIVERED_COMPILES) this.leftOutCompiles.delete(this.leftOutCompiles.values().next().value as string);
+  }
+
+  /** Tells the agent that reads this answer in a call what an `answer` event would say beside it. */
+  answerHint(dialog: DialogEntry): string | undefined {
+    return answerHint(dialog, this.dialogLeftOut(dialog.id));
   }
 
   /** Is this dialog, or its answer, left out? */
@@ -1015,6 +1253,8 @@ export class AgentBridge extends EventEmitter {
   startTask(input: { title?: unknown; kind?: unknown; compileId?: unknown }, opts: { consumer?: string } = {}): AgentTask {
     const consumer = opts.consumer ?? CLI_CONSUMER;
     const task = this.board.start(input, this.consumers.get(consumer)?.turn?.id);
+    const about = task.compileId === undefined ? this.aboutMessage(consumer) : this.messageOfCompile(task.compileId);
+    if (about !== undefined) this.board.require(task.id).task.messageId = about;
     if (this.anyLeftOut() || (task.compileId !== undefined && this.leftOutCompiles.has(task.compileId))) this.board.leaveOut({ id: task.id, terminal: this.consumers.get(consumer)?.leftOut?.terminal });
     this.changed();
     return this.task(task.id);
@@ -1155,10 +1395,10 @@ export class AgentBridge extends EventEmitter {
     if (input.markdown !== undefined && typeof input.markdown !== 'string') throw bad('"markdown" must be a string', 'Send the dialog body as markdown text.');
     const actions = this.dialogActions(input.actions);
     const spec = this.dialogInput(input.input);
+    const { pageOnly, ...texts } = takePageOnly(title, input.markdown ?? '');
     const entry: DialogEntry = {
       id: newId('dlg'),
-      title,
-      markdown: input.markdown ?? '',
+      ...texts,
       actions,
       input: spec,
       kind: this.dialogKind(input.kind, actions, spec),
@@ -1171,10 +1411,12 @@ export class AgentBridge extends EventEmitter {
     // *(agent compiles)* a dialog opened during a turn belongs to it: its answer event reopens the turn
     const turn = this.consumers.get(consumer)?.turn;
     if (turn) record.turnId = turn.id;
+    if (pageOnly) entry.pageOnly = true;
     if (source === 'agent') {
+      this.setMessageId(entry, consumer);
       // *(tracked prompts)* a worker of a left-out task may ask, too
       if (this.anyLeftOut() || this.openLeftOutTask()) record.leftOut = true;
-      this.keep(entry, record.leftOut === true, { id: entry.id, from: 'question', at: entry.createdAt, text: entry.markdown, title, kind: entry.kind, choices: [...actions] });
+      this.keep(entry, record.leftOut === true, { id: entry.id, from: 'question', at: entry.createdAt, text: entry.markdown, title: entry.title, kind: entry.kind, choices: [...actions] });
     }
     this.dialogs.set(entry.id, record);
     this.changed();
@@ -1224,13 +1466,17 @@ export class AgentBridge extends EventEmitter {
   /**
    * The user answers a dialog. `action` must be one of its actions (400); the dialog must be open (409).
    * Blocked waiters receive the dialog; without a live waiter an `answer` event is queued. *(tracked prompts)* `keep:
-   * false`: the user leaves the answer out of the stored conversation.
+   * false`: the user leaves the answer out of the stored conversation. *(assistants)* `via`: it came through the user's
+   * assistant; `fromAgent`: it did not come from the user's side. A page-only dialog takes neither (403 `page-only`).
    */
-  answerDialog(id: string, action: string, text?: string, opts: { keep?: false } = {}): DialogEntry {
+  answerDialog(id: string, action: string, text?: string, opts: { keep?: false; via?: Via; fromAgent?: boolean } = {}): DialogEntry {
     const record = this.requireDialog(id);
     const entry = record.entry;
     if (entry.state !== 'open') {
       throw new StoreError(409, `dialog ${id} is not open (it was ${entry.state})`, 'Only open dialogs can be answered.');
+    }
+    if (entry.pageOnly && (opts.via || opts.fromAgent)) {
+      throw new StoreError(403, 'only the project window can answer this question', 'The user answers it in the halugraph window.', 'page-only');
     }
     if (typeof action !== 'string' || !entry.actions.includes(action)) {
       throw bad(`"${String(action)}" is not an action of dialog ${id}`, `Choose one of: ${entry.actions.map((a) => JSON.stringify(a)).join(', ')}.`);
@@ -1239,14 +1485,15 @@ export class AgentBridge extends EventEmitter {
     entry.state = 'answered';
     entry.answer = { action, answeredAt: nowIso() };
     if (typeof text === 'string') entry.answer.text = text;
+    if (opts.via) entry.answer.via = { ...opts.via };
     if (opts.keep === false) record.leftOut = true;
     // *(tracked prompts)* without the title of a question that is not stored: it was asked before the user agreed
     if (entry.source === 'agent' && !record.leftOut && !record.forgotten && (entry.kind !== 'say' || text?.trim())) {
-      this.record?.({ id, from: 'answer', at: entry.answer.answeredAt, text: text ?? '', ...(entry.stored ? { title: entry.title } : {}), action });
+      this.record?.({ id, from: 'answer', at: entry.answer.answeredAt, text: text ?? '', ...(entry.stored ? { title: entry.title } : {}), action, ...(opts.via ? { via: opts.via } : {}) });
     }
     const live = this.releaseDialogWaiters(record);
     record.deliveries = live;
-    if (live === 0) this.queueAnswer(entry, action, entry.answer.text, record.leftOut);
+    if (live === 0) this.queueAnswer(entry, entry.answer, record.leftOut);
     this.pruneClosedDialogs();
     this.changed();
     return copy(entry);
@@ -1266,7 +1513,7 @@ export class AgentBridge extends EventEmitter {
     record.deliveries--;
     if (record.deliveries > 0) return false;
     if (this.queue.some((e) => e.type === 'answer' && e.dialogId === id)) return false;
-    this.queueAnswer(record.entry, answer.action, answer.text, record.leftOut);
+    this.queueAnswer(record.entry, answer, record.leftOut);
     return true;
   }
 
@@ -1385,10 +1632,14 @@ export class AgentBridge extends EventEmitter {
         while (this.turns.size > MAX_TURNS) this.forgetTurn(this.turns.keys().next().value as string);
       }
       c.turn = { id: event.id, fromEvent: event.id };
+      c.last = { id: event.id, ...(c.last ? { before: c.last.id } : {}) };
+      this.hasMessage = true;
     } else if (event.type === 'answer' || event.type === 'task') {
-      const turnId = event.type === 'answer' ? this.dialogs.get(event.dialogId)?.turnId : this.board.record(event.taskId)?.turnId;
+      const turnId = this.turnOfEvent(event);
       if (turnId !== undefined && this.turns.has(turnId)) c.turn = { id: turnId, fromEvent: event.id };
     }
+    const sent = this.sent.get((c.turn ? c.turn.id : this.messageOfEvent(event)) ?? '');
+    if (sent) this.hold(sent, consumer, terminal);
     // *(tracked prompts)* never cleared here: an answer handed to a call beside this wait may have set it
     if (this.eventLeftOut(event)) {
       this.markLeftOut(consumer, terminal, event.id);
@@ -1439,14 +1690,15 @@ export class AgentBridge extends EventEmitter {
   }
 
   /** Queue the `answer` event of an answered dialog (both dialects). */
-  private queueAnswer(entry: DialogEntry, action: string, text: string | undefined, leftOut = false): void {
+  private queueAnswer(entry: DialogEntry, { action, text, via }: NonNullable<DialogEntry['answer']>, leftOut = false): void {
     // *(graphs by default)* a question of a left-out turn counts as left out too, although its event does not say so
     const keep = leftOut || this.turnLeftOut(this.dialogs.get(entry.id)?.turnId) ? (false as const) : undefined;
-    const fields = { dialogId: entry.id, title: entry.title, action, text, kind: entry.kind, keep };
+    const fields = { dialogId: entry.id, title: entry.title, action, text, kind: entry.kind, keep, via };
     const event: Omit<AnswerEvent, 'id' | 'createdAt'> = { type: 'answer', dialogId: entry.id, title: entry.title, action, instructions: answerInstructions(fields) };
     if (text !== undefined) event.text = text;
     if (entry.kind) event.kind = entry.kind;
     if (leftOut) event.keep = false;
+    if (via) event.via = { ...via };
     this.enqueue(event, { mcpInstructions: answerInstructions(fields, { dialect: 'mcp' }) });
   }
 

@@ -229,7 +229,7 @@ function restoredItems(entries: readonly ConversationEntry[]): TimelineItem[] {
     const base = { id: e.id, level: 'info' as const, createdAt: e.at };
     switch (e.from) {
       case 'user':
-        out.push({ kind: 'log', id: `log:${e.id}`, at, entry: { ...base, text: e.text, source: 'user' }, restored: true });
+        out.push({ kind: 'log', id: `log:${e.id}`, at, entry: { ...base, text: e.text, source: 'user', ...(e.via ? { via: e.via } : {}) }, restored: true });
         break;
       case 'agent':
         out.push({
@@ -258,7 +258,7 @@ function restoredItems(entries: readonly ConversationEntry[]): TimelineItem[] {
         const item = dialogOf(e);
         item.at = at;
         item.dialog.state = 'answered';
-        item.dialog.answer = { action: e.action ?? '', answeredAt: e.at, ...(e.text ? { text: e.text } : {}) };
+        item.dialog.answer = { action: e.action ?? '', answeredAt: e.at, ...(e.text ? { text: e.text } : {}), ...(e.via ? { via: e.via } : {}) };
         break;
       }
     }

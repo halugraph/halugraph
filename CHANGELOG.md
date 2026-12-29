@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Assistants, the project server's part
+
+- **Groundwork for using your projects from your own voice assistant** (asked for: "we should also have an mcp endpoint where users can login
+  with their voice gate and use their workspaces and such"). Spec §13.19 (new), §5.4, §6.2, §6.3, §6.7. The endpoint itself is not there yet: nothing
+  can be connected until the gateway has it.
+- **"via Claude" in the chat.** A message or an answer that came through an assistant says so in the chat and in the stored conversation. The agent is
+  told that it may be misheard, and that it is no confirmation for deleting, sign-ins, pushing or publishing.
+- **Questions only the project window can answer.** The agent begins the question with `[in the window]`; an answer through an assistant, or from the agent itself, is
+  refused. It works with the clients and agent files existing projects have. The marker counts anywhere in the question, also in quotes.
+- **`GET /api/brief`**: the state of a project in at most 32 KB: the agent, how far each message is, its replies, open questions, the build. Notifications, dialogs and
+  tasks have the `messageId` they belong to.
+- **A message is quoted to the agent after every kind of line break**, also a lone CR, a form feed or U+2028, and also one from the window: no line of it can pass for halugraph's own text.
+
 ### Brands
 
 - **A deployment can have its own name and look** (asked for on 2026-12-29: "add per deployment white label support, with

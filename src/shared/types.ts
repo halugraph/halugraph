@@ -504,6 +504,12 @@ export type MessageOrigin = 'problems' | 'review';
 /** *(chat first)* Where the user wrote: 'chat' = they see the conversation (and the app), not the graph. */
 export type MessageView = 'chat';
 
+/** *(assistants, spec §13.19)* The user's own assistant (a voice assistant, for example) that passed something on for them. */
+export interface Via {
+  /** Its name as the site knows it, never as the caller says. */
+  name: string;
+}
+
 export interface MessageEvent extends AgentEventBase {
   type: 'message';
   text: string;
@@ -514,6 +520,8 @@ export interface MessageEvent extends AgentEventBase {
   view?: MessageView;
   /** *(tracked prompts, spec §6.7)* The user left it out of the stored conversation; so is what follows from it. */
   keep?: false;
+  /** *(assistants, spec §13.19)* The assistant it came through; absent: the user in the window. The server sets it. */
+  via?: Via;
 }
 
 export interface AnswerEvent extends AgentEventBase {
@@ -526,6 +534,8 @@ export interface AnswerEvent extends AgentEventBase {
   kind?: DialogKind;
   /** *(tracked prompts, spec §6.7)* The user left it out of the stored conversation; so is what follows from it. */
   keep?: false;
+  /** *(assistants, spec §13.19)* The assistant it came through; absent: the user in the window. The server sets it. */
+  via?: Via;
 }
 
 export interface CancelEvent extends AgentEventBase {
@@ -554,6 +564,8 @@ export interface AgentTask {
   updatedAt: string;
   /** done / failed / cancelled only. */
   finishedAt?: string;
+  /** *(assistants, spec §13.19)* The message of the user this belongs to, as far as the server can tell. The server sets it. */
+  messageId?: string;
   /**
    * *(tracked prompts, spec §6.7)* true: in the stored conversation; false: left out of it; absent: nothing was being
    * stored, or this is never stored. The server sets it.
@@ -619,6 +631,8 @@ export interface NotificationEntry {
   message: string;
   source: 'agent' | 'server';
   createdAt: string;
+  /** *(assistants, spec §13.19)* The message of the user this belongs to, as far as the server can tell. The server sets it. */
+  messageId?: string;
   /**
    * *(tracked prompts, spec §6.7)* true: in the stored conversation; false: left out of it; absent: nothing was being
    * stored, or this is never stored. The server sets it.
@@ -656,7 +670,12 @@ export interface DialogEntry {
   source: 'agent' | 'server';
   createdAt: string;
   state: DialogState;
-  answer?: { action: string; text?: string; answeredAt: string };
+  /** `via` *(assistants, spec §13.19)*: the assistant that passed the answer on. */
+  answer?: { action: string; text?: string; answeredAt: string; via?: Via };
+  /** *(assistants, spec §13.19)* The message of the user this belongs to, as far as the server can tell. The server sets it. */
+  messageId?: string;
+  /** *(assistants, spec §6.3)* Only the project window may answer: the text began with `[in the window]`, which is removed. */
+  pageOnly?: true;
   /**
    * *(tracked prompts, spec §6.7)* true: the question is in the stored conversation; false: left out of it; absent: nothing was being
    * stored, or this is never stored. The server sets it.
@@ -686,6 +705,8 @@ export interface LogEntry {
   taskId?: string;
   /** The graph change (`GraphChange.id`) this line reports. The server sets it. */
   changeId?: string;
+  /** *(assistants, spec §13.19)* A user line only: the assistant it came through. The server sets it. */
+  via?: Via;
   /**
    * *(tracked prompts, spec §6.7)* true: in the stored conversation; false: left out of it; absent: nothing was being
    * stored, or this is never stored. The server sets it.

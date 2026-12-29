@@ -108,7 +108,7 @@ export class McpSession {
       prompts: halugraphPrompts(opts.services),
       onRequest: (method, params) => {
         if (method !== 'tools/call') return;
-        opts.services.bridge.touch();
+        opts.services.bridge.touch({ consumer: this.consumer });
         // *(M7)* the cloud's idle rule: every tool but hello / wait_for_event / list_events (spec §13.4)
         if (isAgentActivityTool(params.name)) opts.services.agentActivity?.note();
       },
@@ -127,6 +127,7 @@ export class McpSession {
         // a pipe: nothing to tune
       }
     }
+    this.services.bridge.noteConsumer(this.consumer); // *(assistants)* also one that never called a tool is there
     this.initTimer = setTimeout(() => {
       if (!this.connection.client) this.destroy();
     }, opts.initTimeoutMs ?? INIT_TIMEOUT_MS);
