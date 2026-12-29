@@ -14,6 +14,7 @@ import { AdminPage } from './AdminPage';
 import { DashEnvProvider } from './env';
 import { FEATURED_CARD_TEXT, featuredDomain, pinRefusal, publicOriginOf, rowFeaturedState } from './FeaturedCard';
 import { formatDateTime } from './format';
+import { PHONE_LAYOUT_KEY } from '../shared/phoneLayout';
 import { DASH_LABELS } from './labels';
 import { ThemeModeProvider } from './themeMode';
 import { ToastProvider } from './toast';
@@ -535,7 +536,8 @@ describe('FeaturedCard (spec §13.16 Admin: the Featured works card)', () => {
     expect(c).toHaveTextContent(FEATURED_CARD_TEXT.nothing);
   });
 
-  it('below 600 px the buttons are icon buttons with names', async () => {
+  it('below 600 px, with the phone layout never, the buttons are icon buttons with names', async () => {
+    localStorage.setItem(PHONE_LAYOUT_KEY, 'never');
     const wide = window.matchMedia;
     window.matchMedia = ((query: string) => ({ ...wide(query), matches: /max-width/.test(query) })) as typeof window.matchMedia;
     try {
@@ -553,6 +555,7 @@ describe('FeaturedCard (spec §13.16 Admin: the Featured works card)', () => {
       expect(fake.api.adminPinSite).toHaveBeenCalledWith(1005, row(fake, 'erin').projectId, { at: 4 });
     } finally {
       window.matchMedia = wide;
+      localStorage.removeItem(PHONE_LAYOUT_KEY);
     }
   });
 

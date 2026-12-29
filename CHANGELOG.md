@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+### The terminal on a phone
+
+- **The terminal works with fingers** (asked for: "swipe up/down in the terminal needs to send up/down keys to the terminal, so mobile
+  users can navigate terminal menus"). Spec §11.1 *By touch*, docs/user *terminal-and-agents*. A swipe is an arrow key, two fingers
+  scroll, and a row below has the keys a phone lacks, with Paste. A tap opens a link, also one broken over several lines; a long press
+  selects and copies. So the first start and the sign-in of Claude Code, Codex and OpenCode work from a phone. With a mouse
+  nothing changes. New: `gesture.ts`, `touchInput.ts`, `touchKeys.ts`, `screenText.ts`, `KeyRow.tsx` in `src/ui/terminal/`.
+
+### The editor on a phone
+
+- **The editor has a phone layout** (asked for: "also halugraph.com signed in user ui needs a mobile first option"). Spec §7.1 *The phone
+  form*, docs/user *editor*. One screen at a time: the chat first, a bar at the bottom with Chat, Graph, Preview and More, and the
+  dashboard one tap away. Notifications and the agent's questions no longer cover the graph, the on-screen keyboard never covers
+  the message box, also held sideways, and Back goes one step up without moving the app in the Preview back. The guide leads through the
+  screens; its invitation is in the chat. A window that changes between the two forms keeps what you type.
+- **A slow connection shows that the project opens** (*Opening the project…*, with a link to the dashboard) instead of an empty page, and the
+  gateway sends the editor's and the dashboard's files with gzip. Spec §7.1, §13.6.
+- **Phone layout** is one setting for the dashboard and the editor: under More, and as **View → Phone layout…** on a computer. A window
+  narrower than 768 pixels gets the phone layout by itself; **Never** keeps the old one.
+- **The page of the phone layout neither scrolls nor zooms** (asked for: "by default the view on mobile should be non-zoomable", "also it
+  has vscroll, it shouldn't"), in the editor, the dashboard, sign-in and sign-up; longer dashboard pages still scroll. The graph and
+  pictures keep their zoom, and **Allow zoom** gives the page's back. New: `src/ui/layout/phone/`, `src/shared/backStack.ts`,
+  `visibleArea.ts`, `pageZoom.ts`.
+
+### The dashboard on a phone
+
+- **The dashboard, the admin page, sign-in and sign-up have a phone layout** (asked for: "signed in user ui needs a mobile first
+  option"). Spec §13.6 *The dashboard on a phone*, docs/user *cloud*. Projects come first, one tap opens one, and New project is
+  under the thumb. The other cards are screens behind a bar at the bottom, the project menu is a sheet, dialogs fill the
+  screen, and Back closes what is on top.
+- **Settings → Phone layout**: Automatic (the default), Always or Never, remembered per browser. With Never on a phone, a button at
+  the top leads back to the setting. On a desktop the new Settings card is the only change. New: `src/shared/phoneLayout.ts`, `src/dashboard/phone/`, `scripts/phone-audit.mjs`.
+
+### The graph by touch
+
+- **The graph editor works with fingers** (asked for: "signed in user ui needs a mobile first option"). Spec §7.3 *By touch*,
+  §7.2, docs/user *keyboard-and-mouse*. One finger pans, two zoom, a tap selects, a long press opens the menu. A bar below the canvas
+  has the actions of the selection, and **Connect** wires two nodes with two taps. The Inspector and the Library open as sheets
+  where they are not on screen. This is for tablets and touch screens; the phone layout builds on it. With a mouse
+  nothing changes. New: `components/Sheet.tsx`, `components/backCloses.ts`.
+
 ### Firewall retry
 
 - **One unlucky moment no longer stops every workspace.** Spec §13.1, §13.4, Appendix A.5, `src/cloud/wsd/README.md`, the

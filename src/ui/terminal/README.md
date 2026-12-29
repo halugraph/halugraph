@@ -18,6 +18,9 @@ Terminal tabs in the web UI: xterm.js (lazy-loaded) attached to a server PTY ses
 | `links.ts` | `findProjectLinks(line, {graphs, nodeTypes, root})` (graph / node type files of THIS project: relative, `./`, or absolute under the root, `/` or `\`, `:line:col` suffix; never snapshot paths or unknown names) and `columnMapper(cells)` (string offsets → 1-based cells, wide characters) |
 | `theme.ts` | `terminalTheme(muiTheme)` (background `hlg.sidebar`, text `text.primary`, VS Code's ANSI palettes), `searchDecorations`, `TERMINAL_MIN_CONTRAST` (4.5: xterm fixes unreadable program colours) |
 | `token.ts` | `readTerminalToken()` (`<meta name="halugraph-terminal-token">`), `terminalSocketUrl(id, token)` (*(M7)* under the page's base path, `api/base.ts`), `tokenFromHtml(html)`, `setTerminalToken(token)`. A restarted server has a new token while an open page keeps the old one: `api/client.ts` answers a 403 on a terminal route by reading `GET /` again (the server's page), putting its token into this page and retrying once |
+| `touchInput.ts`, `gesture.ts` | *(spec §11.1 By touch)* `installTouch(host, term, handlers)`: fingers on the terminal; `TerminalGesture` decides, without a DOM, what a touch means (keys, scrolling, tap, hold) |
+| `KeyRow.tsx`, `touchKeys.ts` | the key row and the paste dialog; the bytes of its keys (`keySequence`, `withCtrl`) |
+| `screenText.ts` | the web link (also broken over lines) or the word at a cell: `webLinkAt`, `wordAt` |
 | `loadXterm.ts`, `xtermBundle.ts` | the lazy chunk: `xtermBundle.ts` is the only module importing `@xterm/*` at run time; `loadXterm()` imports it dynamically (cached; a failed load is retried next time). `bundle.test.ts` guards it on the sources |
 | `fakeXterm.ts` | **tests only**: `FakeTerminal` (asynchronous parse like xterm, answers CPR / DA queries), fake addons, `makeFakeConnect()` |
 

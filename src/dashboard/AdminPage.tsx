@@ -57,16 +57,23 @@ import {
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import Refresh from '@mui/icons-material/Refresh';
 import PushPinFilled from '@mui/icons-material/PushPin';
+import Dns from '@mui/icons-material/DnsOutlined';
+import History from '@mui/icons-material/History';
+import People from '@mui/icons-material/PeopleOutlined';
+import Public from '@mui/icons-material/Public';
 import PushPinOutlined from '@mui/icons-material/PushPinOutlined';
 import type { AdminAiOverview, AdminAiRow, AdminCdKeyBatch, AdminCdKeysResponse, AdminFeatured, AdminFeaturedPin, AdminOverviewResponse, AdminPinRequest, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow, AuditEntry } from '../shared/cloudApi';
 import { FEATURED_TEXT } from '../shared/featured';
 import { formatUsd, geminiDisplayName, HALUGRAPH_AI } from '../shared/halugraphAi';
 import { CloudApiError } from './api';
-import { ConfirmDialog, Header, Section, UsageBar } from './components';
+import { ConfirmDialog, Header, Page, Section, UsageBar } from './components';
 import { useDashEnv } from './env';
 import { FEATURED_CARD_TEXT, FeaturedCard, REFUSED_SX, UndoSnackbar, featuredDomain, pinKey, pinRefusal, repeatedClick, type FocusRequest, type PinTarget, type UndoOffer } from './FeaturedCard';
 import { formatBytes, formatCount, formatDateTime, formatRelative, safeSiteUrl, siteAddressText, workspaceStatusLabel } from './format';
 import { DASH_LABELS } from './labels';
+import { usePhone } from './phone/context';
+import { PhoneNav, Slot, navSpace, phoneCards, type NavScreen } from './phone/PhoneNav';
+import { phoneMain } from './phone/theme';
 import { errorText, useToast } from './toast';
 
 const cell = { fontSize: 12.5, py: 0.75, borderColor: 'divider' } as const;
@@ -213,7 +220,7 @@ function UsersCard({ users, now, ai, onStop, onEndSessions }: { users: AdminUser
                       </Typography>
                     ) : null}
                   </TableCell>
-                  <TableCell sx={cell}>
+                  <TableCell data-label="Workspace" sx={cell}>
                     <Typography sx={{ fontSize: 12.5 }}>{workspaceStatusLabel(u.workspace)}</Typography>
                     {u.workspace.version ? (
                       <Typography color="text.secondary" sx={{ fontSize: 11.5 }}>
@@ -222,16 +229,16 @@ function UsersCard({ users, now, ai, onStop, onEndSessions }: { users: AdminUser
                       </Typography>
                     ) : null}
                   </TableCell>
-                  <TableCell sx={cell}>{u.usage ? <UsageBar usage={u.usage} label={`Storage of ${u.login}`} dense /> : <Typography color="text.secondary" sx={{ fontSize: 12 }}>—</Typography>}</TableCell>
+                  <TableCell data-label="Storage" sx={cell}>{u.usage ? <UsageBar usage={u.usage} label={`Storage of ${u.login}`} dense /> : <Typography color="text.secondary" sx={{ fontSize: 12 }}>—</Typography>}</TableCell>
                   {ai ? (
-                    <TableCell sx={cell} data-testid="admin-user-ai">
+                    <TableCell data-label={ADMIN_AI_TEXT.column} sx={cell} data-testid="admin-user-ai">
                       <AiTodayCell ai={u.ai} />
                     </TableCell>
                   ) : null}
-                  <TableCell sx={cell} align="right">
+                  <TableCell data-label="Projects" sx={cell} align="right">
                     {u.projects}
                   </TableCell>
-                  <TableCell sx={cell}>{u.lastLoginAt ? <Tooltip title={formatDateTime(u.lastLoginAt)}><span>{formatRelative(u.lastLoginAt, now)}</span></Tooltip> : '—'}</TableCell>
+                  <TableCell data-label="Last sign-in" sx={cell}>{u.lastLoginAt ? <Tooltip title={formatDateTime(u.lastLoginAt)}><span>{formatRelative(u.lastLoginAt, now)}</span></Tooltip> : '—'}</TableCell>
                   <TableCell sx={{ ...cell, whiteSpace: 'nowrap' }} align="right">
                     <Button size="small" aria-label={`Stop workspace of ${u.login}`} disabled={stopped || u.workspace.status === 'stopping'} onClick={() => onStop(u)}>
                       Stop
@@ -390,7 +397,7 @@ function CdKeyBatch({ batch: b, now }: { batch: AdminCdKeyBatch; now: number }) 
       </Button>
       <Collapse in={open} timeout={120} unmountOnExit>
         <TableContainer id={id} tabIndex={0} sx={{ maxHeight: 360, overflow: 'auto', mb: 1 }}>
-          <Table size="small" stickyHeader aria-label={ADMIN_CDKEYS_TEXT.keysOf(b.id)}>
+          <Table size="small" stickyHeader data-compact="" aria-label={ADMIN_CDKEYS_TEXT.keysOf(b.id)}>
             <TableHead>
               <TableRow>
                 <TableCell sx={head}>#</TableCell>
@@ -500,6 +507,7 @@ function siteStateText(r: AdminSiteRow): string {
  * click of a double click does nothing (R4-2).
  */
 function PinToggle({ row: r, featured, onPin, onUnpin }: { row: AdminSiteRow; featured: AdminFeatured; onPin: (r: AdminSiteRow) => void; onUnpin: (r: AdminSiteRow) => void }) {
+  const { phone } = usePhone();
   const why = useId();
   const pinned = r.featured !== undefined;
   const refusal = pinned ? null : pinRefusal(r, featured);
@@ -507,7 +515,8 @@ function PinToggle({ row: r, featured, onPin, onUnpin }: { row: AdminSiteRow; fe
   const label = `${pinned ? DASH_LABELS.unpin : DASH_LABELS.pin} ${r.login}/${r.slug}`;
   return (
     <>
-      <Tooltip title={refusal ?? label}>
+      {/* a tap shows it on a phone: only what the press does not do itself */}
+      <Tooltip title={refusal ?? (phone ? '' : label)}>
         <IconButton
           size="small"
           color={pinned ? 'primary' : 'default'}
@@ -609,7 +618,7 @@ function SitesCard({
                         </Typography>
                       ) : null}
                       {url ? (
-                        <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" sx={{ fontFamily: 'monospace', fontSize: 12.5, overflowWrap: 'anywhere' }}>
+                        <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" data-thumb="" sx={{ fontFamily: 'monospace', fontSize: 12.5, overflowWrap: 'anywhere' }}>
                           {siteAddressText(url)}
                         </Link>
                       ) : (
@@ -619,7 +628,7 @@ function SitesCard({
                         build {r.compile}
                       </Typography>
                     </TableCell>
-                    <TableCell sx={{ ...cell, maxWidth: 220 }}>
+                    <TableCell data-label="Owner" sx={{ ...cell, maxWidth: 220 }}>
                       <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{r.login}</Typography>
                       {r.artist && r.artist.toLowerCase() !== r.login.toLowerCase() ? (
                         <Typography sx={{ fontSize: 12, overflowWrap: 'anywhere' }}>
@@ -632,19 +641,19 @@ function SitesCard({
                         </Typography>
                       ) : null}
                     </TableCell>
-                    <TableCell sx={{ ...cell, whiteSpace: 'nowrap' }} align="right">
+                    <TableCell data-label="Size" sx={{ ...cell, whiteSpace: 'nowrap' }} align="right">
                       {formatBytes(r.bytes)}
                     </TableCell>
-                    <TableCell sx={cell} align="right">
+                    <TableCell data-label="Files" sx={cell} align="right">
                       {r.files}
                     </TableCell>
-                    <TableCell sx={{ ...cell, whiteSpace: 'nowrap' }}>
+                    <TableCell data-label="Published" sx={{ ...cell, whiteSpace: 'nowrap' }}>
                       <Tooltip title={formatDateTime(r.publishedAt)}>
                         <span>{formatRelative(r.publishedAt, now)}</span>
                       </Tooltip>
                     </TableCell>
-                    <TableCell sx={cell}>{r.isDefault ? <Chip label="default" color="primary" variant="outlined" sx={{ height: 18, fontSize: 11 }} /> : null}</TableCell>
-                    <TableCell sx={{ ...cell, whiteSpace: 'nowrap' }}>
+                    <TableCell data-label={r.isDefault ? 'Default' : undefined} sx={cell}>{r.isDefault ? <Chip label="default" color="primary" variant="outlined" sx={{ height: 18, fontSize: 11 }} /> : null}</TableCell>
+                    <TableCell data-label="State" sx={{ ...cell, whiteSpace: 'nowrap' }}>
                       <Chip label={siteStateText(r)} color={STATE_COLOR[r.state] ?? 'default'} variant="outlined" sx={{ height: 18, fontSize: 11 }} />
                     </TableCell>
                     <TableCell sx={{ ...cell, whiteSpace: 'nowrap' }} align="right">
@@ -723,15 +732,15 @@ function AuditCard({ entries, hasMore, loading, onMore, onRefresh, now }: { entr
           <TableBody>
             {entries.map((e, i) => (
               <TableRow key={`${e.ts}-${e.prev}-${i}`} data-testid="audit-row">
-                <TableCell sx={{ ...cell, whiteSpace: 'nowrap' }}>
+                <TableCell data-label="Time" sx={{ ...cell, whiteSpace: 'nowrap' }}>
                   <Tooltip title={formatRelative(e.ts, now)}>
                     <span>{formatDateTime(e.ts)}</span>
                   </Tooltip>
                 </TableCell>
-                <TableCell sx={{ ...cell, fontFamily: 'monospace' }}>{e.event}</TableCell>
-                <TableCell sx={cell}>{e.actor ? e.actor.login : '—'}</TableCell>
-                <TableCell sx={cell}>{e.target ?? ''}</TableCell>
-                <TableCell sx={cell}>
+                <TableCell data-label="Event" sx={{ ...cell, fontFamily: 'monospace' }}>{e.event}</TableCell>
+                <TableCell data-label="Actor" sx={cell}>{e.actor ? e.actor.login : '—'}</TableCell>
+                <TableCell data-label={e.target ? 'Target' : undefined} sx={cell}>{e.target ?? ''}</TableCell>
+                <TableCell data-label="Result" sx={cell}>
                   <Chip label={e.result} color={RESULT_COLOR[e.result] ?? 'default'} variant="outlined" sx={{ height: 18, fontSize: 11 }} />
                   {e.reason ? (
                     <Typography component="span" color="text.secondary" sx={{ fontSize: 11.5, ml: 0.75 }}>
@@ -739,7 +748,7 @@ function AuditCard({ entries, hasMore, loading, onMore, onRefresh, now }: { entr
                     </Typography>
                   ) : null}
                 </TableCell>
-                <TableCell sx={{ ...cell, fontFamily: 'monospace', fontSize: 11.5 }}>{e.ip ?? ''}</TableCell>
+                <TableCell data-label={e.ip ? 'Address' : undefined} sx={{ ...cell, fontFamily: 'monospace', fontSize: 11.5 }}>{e.ip ?? ''}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -790,8 +799,19 @@ function PinnedSentences({ data, site, all }: { data: AdminSitesResponse | null;
   );
 }
 
+/** *(mobile first)* The phone form's screens. */
+const ADMIN_SCREENS = { host: 'Host', users: 'Users', sites: 'Sites', log: 'Audit log' } as const;
+type AdminScreen = keyof typeof ADMIN_SCREENS;
+/** The cards by the screen they are on in the phone form. */
+const SCREEN_OF = { host: 'host', acl: 'host', ai: 'host', note: 'host', users: 'users', cdKeys: 'users', featured: 'sites', sites: 'sites', audit: 'log' } as const satisfies Record<string, AdminScreen>;
+type AdminCard = keyof typeof SCREEN_OF;
+const DESKTOP_ORDER: readonly AdminCard[] = ['host', 'acl', 'ai', 'users', 'cdKeys', 'sites', 'featured', 'audit', 'note'];
+const PHONE_ORDER: readonly AdminCard[] = ['host', 'acl', 'ai', 'note', 'users', 'cdKeys', 'featured', 'sites', 'audit'];
+
 export function AdminPage() {
   const env = useDashEnv();
+  const { phone } = usePhone();
+  const [screen, setScreen] = useState<AdminScreen>('host');
   const { api } = env;
   const { toast, toastError } = useToast();
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
@@ -994,16 +1014,78 @@ export function AdminPage() {
   };
 
   const now = env.now();
+  const cards = overview && {
+    host: <HostCard host={overview.host} />,
+    acl: <AclCard acl={overview.acl} now={now} />,
+    ai: overview.ai ? <AiCard ai={overview.ai} now={now} /> : null,
+    users: <UsersCard users={overview.users} now={now} ai={overview.ai !== undefined} onStop={(u) => setPending({ kind: 'stop', user: u })} onEndSessions={(u) => setPending({ kind: 'end', user: u })} />,
+    cdKeys: cdKeysOff ? null : cdKeys ? (
+      <CdKeysCard data={cdKeys} now={now} />
+    ) : cdKeysError ? (
+      <Alert
+        severity="error"
+        action={
+          <Button color="inherit" size="small" onClick={() => void loadCdKeys()}>
+            Try again
+          </Button>
+        }
+      >
+        Could not load the CD-Keys: {cdKeysError}
+      </Alert>
+    ) : null,
+    sites: sites && !sitesOff ? (
+      <SitesCard
+        data={sites}
+        now={now}
+        onUnpublish={(r) => {
+          setReason('');
+          setPending({ kind: 'unpublish', site: r });
+        }}
+        onBlock={(r) => {
+          setReason('');
+          setPending({ kind: 'block', site: r });
+        }}
+        onUnblock={(b) => void siteAction(() => api.adminPublishing(b.userId, false), `Unblocked ${b.login}`, `Could not unblock ${b.login}`)}
+        onPin={(r) => void pinWork(r, { build: r.compile }, FEATURED_CARD_TEXT.pinned(r.login, r.slug))}
+        onUnpin={(r) => void unpinRow(r)}
+      />
+    ) : sitesError && !sitesOff ? (
+      <Alert
+        severity="error"
+        action={
+          <Button color="inherit" size="small" onClick={() => void loadSites()}>
+            Try again
+          </Button>
+        }
+      >
+        Could not load the published sites: {sitesError}
+      </Alert>
+    ) : null,
+    featured: sites?.featured && !sitesOff ? <FeaturedCard featured={sites.featured} sites={sites.sites} now={now} publicHost={env.location.host} onPin={pinWork} onUnpin={unpinPin} focusRequest={pinFocus} /> : null,
+    audit: <AuditCard entries={audit} hasMore={next !== undefined} loading={auditLoading} onMore={() => void loadAudit(next)} onRefresh={() => void loadAudit()} now={now} />,
+    note: (
+      <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+        Retire, grow, shrink and rebind are done on the host with <code>halugraph-cloud</code> (see the operator runbook).
+      </Typography>
+    ),
+  };
+  const screens: NavScreen<AdminScreen>[] = [
+    { key: 'host', label: ADMIN_SCREENS.host, icon: <Dns />, note: overview && (!overview.acl.ok || overview.acl.accountsProblem) ? 'needs a look' : undefined },
+    { key: 'users', label: ADMIN_SCREENS.users, icon: <People /> },
+    ...(sitesOff ? [] : [{ key: 'sites' as const, label: ADMIN_SCREENS.sites, icon: <Public />, note: sites?.featured && sites.featured.waiting > 0 ? 'works wait for approval' : undefined }]),
+    { key: 'log', label: ADMIN_SCREENS.log, icon: <History /> },
+  ];
+
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
-      <Header subtitle="Admin" login={selfLogin ?? undefined} onSignOut={signedOut ? undefined : () => void signOut()}>
+    <Page>
+      <Header subtitle={phone && screen !== 'host' ? ADMIN_SCREENS[screen] : 'Admin'} login={phone ? undefined : (selfLogin ?? undefined)} onSignOut={signedOut || phone ? undefined : () => void signOut()}>
         {selfLogin ? (
           <Button size="small" color="inherit" href={`/${selfLogin}/`}>
             Your dashboard
           </Button>
         ) : null}
       </Header>
-      <Box component="main" sx={{ maxWidth: 1400, mx: 'auto', px: { xs: 2, md: 3 }, py: 3 }}>
+      <Box component="main" sx={phone ? { ...phoneMain, pb: navSpace(false) } : { maxWidth: 1400, mx: 'auto', px: { xs: 2, md: 3 }, py: 3 }}>
         {signedOut ? (
           <Alert severity="info">You are signed out — taking you to the sign-in…</Alert>
         ) : error && !overview ? (
@@ -1021,67 +1103,19 @@ export function AdminPage() {
               Could not load the admin overview: {error.message}
             </Alert>
           )
-        ) : !overview ? (
+        ) : !cards ? (
           <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', py: 6, justifyContent: 'center' }}>
             <CircularProgress size={18} />
             <Typography color="text.secondary">Loading…</Typography>
           </Stack>
         ) : (
-          <Stack spacing={2}>
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 3fr) minmax(0, 2fr)' }, gap: 2 }}>
-              <HostCard host={overview.host} />
-              <AclCard acl={overview.acl} now={now} />
+          <>
+            {/* one tree for both forms, as on the dashboard */}
+            <Box sx={phone ? phoneCards : { display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 3fr) minmax(0, 2fr)' }, gap: 2 }}>
+              {(phone ? PHONE_ORDER : DESKTOP_ORDER).map((k) => (cards[k] ? <Slot key={k} on={!phone || SCREEN_OF[k] === screen} wide={!phone && k !== 'host' && k !== 'acl'}>{cards[k]}</Slot> : null))}
             </Box>
-            {overview.ai ? <AiCard ai={overview.ai} now={now} /> : null}
-            <UsersCard users={overview.users} now={now} ai={overview.ai !== undefined} onStop={(u) => setPending({ kind: 'stop', user: u })} onEndSessions={(u) => setPending({ kind: 'end', user: u })} />
-            {cdKeysOff ? null : cdKeys ? (
-              <CdKeysCard data={cdKeys} now={now} />
-            ) : cdKeysError ? (
-              <Alert
-                severity="error"
-                action={
-                  <Button color="inherit" size="small" onClick={() => void loadCdKeys()}>
-                    Try again
-                  </Button>
-                }
-              >
-                Could not load the CD-Keys: {cdKeysError}
-              </Alert>
-            ) : null}
-            {sites && !sitesOff ? (
-              <SitesCard
-                data={sites}
-                now={now}
-                onUnpublish={(r) => {
-                  setReason('');
-                  setPending({ kind: 'unpublish', site: r });
-                }}
-                onBlock={(r) => {
-                  setReason('');
-                  setPending({ kind: 'block', site: r });
-                }}
-                onUnblock={(b) => void siteAction(() => api.adminPublishing(b.userId, false), `Unblocked ${b.login}`, `Could not unblock ${b.login}`)}
-                onPin={(r) => void pinWork(r, { build: r.compile }, FEATURED_CARD_TEXT.pinned(r.login, r.slug))}
-                onUnpin={(r) => void unpinRow(r)}
-              />
-            ) : sitesError && !sitesOff ? (
-              <Alert
-                severity="error"
-                action={
-                  <Button color="inherit" size="small" onClick={() => void loadSites()}>
-                    Try again
-                  </Button>
-                }
-              >
-                Could not load the published sites: {sitesError}
-              </Alert>
-            ) : null}
-            {sites?.featured && !sitesOff ? <FeaturedCard featured={sites.featured} sites={sites.sites} now={now} publicHost={env.location.host} onPin={pinWork} onUnpin={unpinPin} focusRequest={pinFocus} /> : null}
-            <AuditCard entries={audit} hasMore={next !== undefined} loading={auditLoading} onMore={() => void loadAudit(next)} onRefresh={() => void loadAudit()} now={now} />
-            <Typography color="text.secondary" sx={{ fontSize: 12 }}>
-              Retire, grow, shrink and rebind are done on the host with <code>halugraph-cloud</code> (see the operator runbook).
-            </Typography>
-          </Stack>
+            {phone ? <PhoneNav screens={screens} current={screen} onChange={setScreen} /> : null}
+          </>
         )}
       </Box>
       <ConfirmDialog
@@ -1170,6 +1204,6 @@ export function AdminPage() {
         />
       </ConfirmDialog>
       <UndoSnackbar offer={undo} onClose={() => setUndo(null)} />
-    </Box>
+    </Page>
   );
 }

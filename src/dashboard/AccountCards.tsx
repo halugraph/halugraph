@@ -22,6 +22,7 @@ import { ConfirmDialog, DialogError, Section, UsageBar } from './components';
 import { DOWNLOAD_LINK_TEXT, readDownloadsBlock } from './Downloads';
 import { formatBytes, formatDateTime, formatRelative, safeSiteUrl, workspaceStatusLabel } from './format';
 import { DASH_LABELS } from './labels';
+import { usePhone } from './phone/context';
 import { errorText } from './toast';
 
 const STATUS_COLOR: Record<CloudWorkspace['status'], 'success' | 'info' | 'default' | 'error'> = {
@@ -32,7 +33,8 @@ const STATUS_COLOR: Record<CloudWorkspace['status'], 'success' | 'info' | 'defau
   failed: 'error',
 };
 
-export function WorkspaceCard({ workspace, now, busy, onStop, onRestart }: { workspace: CloudWorkspace; now: number; busy: boolean; onStop: () => Promise<void>; onRestart: () => void }) {
+export function WorkspaceCard({ workspace, now, busy, running, onStop, onRestart }: { workspace: CloudWorkspace; now: number; busy: boolean; running?: { label: string; progress?: string }; onStop: () => Promise<void>; onRestart: () => void }) {
+  const { phone } = usePhone();
   const [confirm, setConfirm] = useState(false);
   // (installers) read once: the gateway's downloads of this release, if any
   const [downloads] = useState(() => readDownloadsBlock());
@@ -54,12 +56,18 @@ export function WorkspaceCard({ workspace, now, busy, onStop, onRestart }: { wor
           </Typography>
         ) : null}
       </Stack>
+      {running ? (
+        <Box role="status" data-testid="workspace-running-op" sx={{ mt: 1 }}>
+          <Typography sx={{ fontSize: 13 }}>{running.progress ? `${running.label} — ${running.progress}` : running.label}</Typography>
+          <LinearProgress aria-label={running.label} sx={{ mt: 0.5 }} />
+        </Box>
+      ) : null}
       <Typography color="text.secondary" sx={{ fontSize: 12, mt: 1 }}>
         Your own computer in the cloud: projects, terminals and agents run here. It starts when you open a project and stops after a while without activity.
       </Typography>
       {downloads ? (
-        <Typography sx={{ fontSize: 12, mt: 0.75 }}>
-          <Link href={downloads.all} underline="hover">
+        <Typography sx={{ fontSize: 12, mt: 0.75, ...(phone ? { fontSize: 14, my: 2.5 } : {}) }}>
+          <Link href={downloads.all} underline="hover" data-thumb="">
             {DOWNLOAD_LINK_TEXT}
           </Link>
         </Typography>
@@ -384,7 +392,7 @@ export function PublishedSitesCard({ publish, onUnpublish }: { publish: CloudPub
         {publish.problem ? <Alert severity="warning">{publish.problem.text}</Alert> : null}
         {host ? (
           <Typography sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>
-            <Link href={host} target="_blank" rel="noopener noreferrer" underline="hover" sx={{ fontFamily: 'monospace', fontSize: 12.5 }}>
+            <Link href={host} target="_blank" rel="noopener noreferrer" underline="hover" data-thumb="" sx={{ fontFamily: 'monospace', fontSize: 12.5 }}>
               {host}
             </Link>
           </Typography>

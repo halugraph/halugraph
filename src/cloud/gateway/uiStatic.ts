@@ -18,7 +18,8 @@
  *     dashboard template (its share tags right after `<meta charset>`, its own `<title>`), done once by server.ts;
  *   - `createStaticFiles(root, cacheControl?)`: `/_/ui/<version>/…` and `/_/dash/…` files — regular files only (no
  *     symlinks, no dot files, never an `.html` file: pages are served only with their CSP), `Cache-Control: public,
- *     max-age=31536000, immutable` (a `-dev` release's: `no-cache`).
+ *     max-age=31536000, immutable` (a `-dev` release's: `no-cache`). Text goes out as gzip to a client that takes it
+ *     (`vary: accept-encoding`), packed once per file and kept: the UI is 4 MB, which a phone waits for.
  * Never `fs.cp` (repo rule: it loses non-ASCII paths on Windows); the copy is a plain walk.
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -26,6 +27,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { STORAGE_SCOPE_META, TERMINAL_TOKEN_META } from '../../shared/api';
 import { escapeHtml } from '../../server/html';
 import type { Clock } from '../contracts';
@@ -337,6 +340,22 @@ const TYPES: Record<string, string> = {
   '.md': 'text/markdown; charset=utf-8',
 };
 
+/** Text, which gets much smaller. */
+const PACKED = new Set(['.js', '.mjs', '.css', '.json', '.map', '.svg', '.txt', '.md']);
+/** Below this size (bytes) packing saves nothing. */
+const PACK_FROM = 1024;
+const pack = promisify(gzip);
+
+/** Whether `Accept-Encoding` takes gzip (`gzip;q=0` does not). */
+export function takesGzip(accept: string | string[] | undefined): boolean {
+  const part = String(accept ?? '')
+    .toLowerCase()
+    .split(',')
+    .map((p) => p.trim().split(/\s*;\s*/))
+    .find(([name]) => name === 'gzip');
+  return part !== undefined && !part.slice(1).some((p) => /^q=0(\.0*)?$/.test(p));
+}
+
 export interface StaticFiles {
   /** Serve `<root><rest>` (`rest` raw, starting with "/"); false when there is no such file (the caller answers 404). */
   serve(req: IncomingMessage, res: ServerResponse, rest: string): Promise<boolean>;
@@ -362,6 +381,19 @@ function safeSegments(rest: string): string[] | null {
 
 /** Static files below `root` (see the module header). */
 export function createStaticFiles(root: string, cacheControl: string = IMMUTABLE_CACHE): StaticFiles {
+  /** The packed files by path; `of` names the content (a `-dev` build can change under its name). */
+  const packed = new Map<string, { of: string; body: Promise<Buffer> }>();
+  const packedFile = (file: string, st: fs.Stats): Promise<Buffer> => {
+    const of = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    const old = packed.get(file);
+    if (old?.of === of) return old.body;
+    const body = fsp.readFile(file).then((raw) => pack(raw));
+    packed.set(file, { of, body });
+    body.catch(() => {
+      if (packed.get(file)?.body === body) packed.delete(file);
+    });
+    return body;
+  };
   return {
     async serve(req, res, rest) {
       const segs = safeSegments(rest);
@@ -387,15 +419,20 @@ export function createStaticFiles(root: string, cacheControl: string = IMMUTABLE
         res.end(JSON.stringify({ error: `${req.method} is not supported here` }));
         return true;
       }
+      const packs = PACKED.has(ext) && st.size >= PACK_FROM;
+      // a file that cannot be read now goes the plain way, which ends the answer
+      const body = packs && takesGzip(req.headers['accept-encoding']) ? await packedFile(file, st).catch(() => null) : null;
       res.writeHead(200, {
         'content-type': TYPES[ext] ?? 'application/octet-stream',
-        'content-length': String(st.size),
+        'content-length': String(body ? body.length : st.size),
+        ...(packs ? { vary: 'accept-encoding' } : {}),
+        ...(body ? { 'content-encoding': 'gzip' } : {}),
         'cache-control': cacheControl,
         'x-content-type-options': 'nosniff',
         'cross-origin-resource-policy': 'same-origin',
       });
-      if (req.method === 'HEAD') {
-        res.end();
+      if (body || req.method === 'HEAD') {
+        res.end(req.method === 'HEAD' ? undefined : body);
         return true;
       }
       await new Promise<void>((resolve) => {

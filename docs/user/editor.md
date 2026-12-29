@@ -70,13 +70,34 @@ again** the next time, if the [conversation is stored](agent.md#what-is-stored) 
 * **Save** and **Compile** are there as soon as they are useful. The keys of the full editor work here too.
 * **Full editor** brings all panels and menus back, arranged as you left them.
 
-In a narrow window one of the two is shown at a time. If your first build is ready while you look at the graph there, the
+A window narrower than 768 pixels gets the [phone layout](#on-a-phone) unless you turned that off. With it off, a narrow window shows one of the two at a time. If your first build is ready while you look at the graph there, the
 **Preview** button gets a dot. Your terminals keep running while the simple view hides them:
 `` Ctrl+` `` shows the last one, and the full editor has them all. Switching between the simple view and the full editor
-starts the app in the Preview again; so does a window that gets narrower than 640 pixels, or wider again.
+starts the app in the Preview again; so does a change to or from the phone layout, and with that off a window that gets narrower than 640 pixels.
 
 This view has no status bar and no bell. The agent's questions are part of the conversation: answer them there. Its
 notifications are there too, and halugraph's own small messages are left out unless something is wrong. Past notifications are in the full editor. The [hands-on tour](#the-tutorial) needs the full editor: it opens it, and brings you back at the end.
+
+## On a phone
+
+On a phone, and in a narrow window, the editor shows one screen at a time. The bar at the bottom has **Chat**, **Graph**, **Preview** and
+**More**. In a new project it is only the chat at first: the others come as soon as they have something to show. On
+halugraph.com the arrow at the top left of the chat leads back to your dashboard. On a slow connection the first opening takes a while; the page
+says *Opening the project…* until then.
+
+* **Chat** — by touch, Enter starts a new line and the arrow sends. A dot on **Chat** means that something new is there.
+* **Graph** — pan, zoom and tap, with a bar for what you selected: see [By touch](keyboard-and-mouse.md#by-touch). The name at the top opens
+  your other graphs, the number beside it the problems of this one.
+* **Preview** — your app fills the screen. A dot on the button means a new build.
+* **More** — the Explorer, the Library and all other panels, what the menus have on a computer, the settings and your notifications.
+
+Your phone's Back closes a menu, a dialog or a sheet, and then goes back to the chat. Links you followed inside your app in the Preview are steps too, so Back may
+undo those first. Notifications are a line at the top. When the agent asks something
+while you are elsewhere, press **Answer** there. The [hands-on tour](#the-tutorial) needs a computer.
+
+**More → Phone layout** has the same choices as [on the dashboard](cloud.md#on-a-phone): **Automatic**, **Always** and **Never**. On a computer it is
+**View → Phone layout…**; with **Never** on a phone, a phone button in the top bar brings the choice back. The page does not zoom, so a
+pinch never moves the buttons away; the graph and pictures still zoom. **Allow zoom** below it lets the page zoom too.
 
 ## Menu bar
 

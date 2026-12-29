@@ -116,7 +116,7 @@ export function Picker(props: PickerProps) {
       aria-label={label}
       transitionDuration={{ enter: 90, exit: 60 }}
       slotProps={{
-        paper: { sx: { position: 'fixed', top: 56, m: 0, width: 640, maxWidth: 'calc(100vw - 32px)', overflow: 'hidden' } },
+        paper: { className: 'hlg-picker', sx: { position: 'fixed', top: 56, m: 0, width: 640, maxWidth: 'calc(100vw - 32px)', overflow: 'hidden' } },
         backdrop: { sx: { backgroundColor: 'rgba(0,0,0,0.2)' } },
       }}
     >

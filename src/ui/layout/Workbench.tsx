@@ -8,7 +8,8 @@
  * watermark of an empty group) without a tab strip.
  * *(chat first)* It follows `state/view.ts`: another arrangement rebuilds the dock (`arrange.ts`), a part of the simple
  * view is added or removed. Only the full editor's layout is written; the phone form has neither the bottom panel's
- * auto-collapse nor the build reveal.
+ * auto-collapse nor a build that shows itself (`installBuildReveal` marks its Preview button), and `phone/shell.ts` hears
+ * which panel is on screen there.
  */
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box } from '@mui/material';
@@ -25,6 +26,7 @@ import { MainAreaWatermark } from './MainAreaPlaceholder';
 import { restoreLayout, writeLayout } from './persistence';
 import { applyArrangement, isArranging, stripHidden, syncSimpleParts } from './arrange';
 import { editorId, parseEditorId, parseTerminalPanelId } from './panelIds';
+import { notePhonePanel } from './phone/shell';
 import { STACKED_BELOW, ensurePanelRenderer } from './placement';
 import { COLLAPSED_CLASS, installBottomPanel, type BottomPanelController } from './bottomPanel';
 import { installBuildReveal } from './revealBuild';
@@ -100,9 +102,8 @@ export const Workbench = memo(function Workbench() {
     let bottom: BottomPanelController | null = null;
     let offBuildReveal = () => {};
     const installAreas = () => {
-      if (applied === 'phone') return;
-      bottom = installBottomPanel(api, root);
       offBuildReveal = installBuildReveal(api);
+      if (applied !== 'phone') bottom = installBottomPanel(api, root);
     };
     const removeAreas = () => {
       bottom?.dispose();
@@ -130,6 +131,8 @@ export const Workbench = memo(function Workbench() {
       if (timer) write();
     };
 
+    /** The one group of the phone form shows one panel. */
+    const noteScreen = () => notePhonePanel((applied === 'phone' && api.groups[0]?.activePanel?.id) || 'agent');
     const markRoot = () => {
       root.setAttribute('data-arrangement', applied);
       root.toggleAttribute('data-chat-alone', applied === 'simple' && api.groups.length === 1);
@@ -144,6 +147,7 @@ export const Workbench = memo(function Workbench() {
       installAreas();
       if (applied === 'full') settleActiveGraph(api);
       markRoot();
+      noteScreen();
     };
     const syncParts = (shown: readonly Part[], before: readonly Part[]) => {
       // a resize can be the reason: dockview hears of it later than the window
@@ -168,7 +172,9 @@ export const Workbench = memo(function Workbench() {
     const subs = [
       api.onDidLayoutChange(save),
       api.onDidActivePanelChange((e) => {
-        if (!isArranging()) noteActivePanel(e.panel);
+        if (isArranging()) return;
+        noteActivePanel(e.panel);
+        noteScreen();
       }),
       api.onDidRemovePanel((p) => {
         if (isArranging()) return; // a graph hidden with its part stays the active one: showing it again opens it
@@ -186,6 +192,7 @@ export const Workbench = memo(function Workbench() {
     const offDocSync = installDocSync();
     const offTerminals = installTerminals(api);
     markRoot();
+    noteScreen();
     window.addEventListener('pagehide', flush);
     cleanup.current.push(() => {
       window.removeEventListener('pagehide', flush);

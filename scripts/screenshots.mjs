@@ -1001,7 +1001,7 @@ const SCENES = [
       await s.shot('simple');
       await s.page.setViewportSize({ width: 390, height: 844 });
       await s.settle(500);
-      await s.shot('simple-narrow');
+      await s.shot('phone'); // narrower than 768 px: the phone form (spec §7.1)
     },
   },
   {

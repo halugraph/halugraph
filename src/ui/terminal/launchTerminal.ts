@@ -28,12 +28,19 @@ export function onLaunchTerminalGone(fn: () => void): () => void {
   };
 }
 
+/** When somebody last typed in that terminal (ms), whichever way. */
+let typedAt = -Infinity;
+/** The key row and the swipes press keys that no keyboard event tells of. */
+export function noteTyped(terminal: string): void {
+  if (useLaunchTerminal.getState().id === terminal) typedAt = Date.now();
+}
+
 let uninstall: (() => void) | null = null;
 
 /** Follow the launches of this page (idempotent; the conversation calls it on mount). */
 export function ensureLaunchTerminal(): void {
   if (uninstall) return;
-  let typedAt = -Infinity;
+  typedAt = -Infinity;
   let timer: ReturnType<typeof setTimeout> | null = null;
   // a copy: the launcher forgets its launch when the user hides the progress
   let launch: LaunchPending | null = null;
@@ -90,8 +97,8 @@ export function ensureLaunchTerminal(): void {
     if (launchPhase(launch, server?.terminals, server?.agent, Date.now()).phase === 'connected') close();
   };
   const onInput = (e: Event) => {
-    const { id } = useLaunchTerminal.getState();
-    if (id !== null && e.target instanceof Element && e.target.closest('[data-terminal-id]')?.getAttribute('data-terminal-id') === id) typedAt = Date.now();
+    const terminal = e.target instanceof Element ? e.target.closest('[data-terminal-id]')?.getAttribute('data-terminal-id') : null;
+    if (terminal) noteTyped(terminal);
   };
   const offs = [useLauncher.subscribe(follow), useStore.subscribe(follow), useView.subscribe(follow)];
   document.addEventListener('keydown', onInput, true);

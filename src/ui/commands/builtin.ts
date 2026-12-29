@@ -7,6 +7,7 @@ import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
 import type { AgentMessageRequest } from '../../shared/api';
 import type { MessageOrigin, MessageView } from '../../shared/types';
 import { DESKTOP_TEXT } from '../../shared/desktop';
+import { PHONE_LAYOUT_TEXT } from '../../shared/phoneLayout';
 import { HALUGRAPH_VERSION } from '../../shared/version';
 import { fallbackPreviewBase } from '../api/base';
 import { attachmentTarget, cleanupUnusedAttachments, runForSelected } from '../attachments/actions';
@@ -478,6 +479,13 @@ export function builtinCommands(): Command[] {
       },
       when: () => useView.getState().view !== null,
       run: () => useView.getState().setView(useView.getState().view === 'simple' ? 'full' : 'simple'),
+    },
+    {
+      id: 'view.phoneLayout',
+      title: `${PHONE_LAYOUT_TEXT.title}…`,
+      category: 'View',
+      description: 'When the phone layout is used, and whether its page zooms (remembered in this browser, for the dashboard too)',
+      run: () => useUi.getState().openOverlay('phoneLayout'),
     },
     {
       id: 'view.followAgent',

@@ -48,7 +48,8 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
     '--xy-selection-border-default': `1px solid ${alpha(primary, 0.7)}`,
     '--xy-attribution-background-color-default': 'transparent',
 
-    '& .react-flow': { backgroundColor: hlg.editor },
+    // fingers on the canvas are the canvas's: no page scroll or zoom (must be there before the first touch)
+    '& .react-flow': { backgroundColor: hlg.editor, touchAction: 'none' },
     // first open: hidden for the frame or two until firstViewport placed it
     '&[data-framing="true"] .react-flow__viewport': { opacity: 0 },
     '& .react-flow__pane': { cursor: 'default' },
@@ -551,6 +552,18 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
     '&.hlg-bulk-input .react-flow__handle.target, &.hlg-bulk-output .react-flow__handle.source': { boxShadow: `0 0 0 3px ${alpha(theme.palette.secondary.main, 0.35)}` },
     '& .react-flow__handle.hlg-bulk-hover': { background: theme.palette.success.main, borderColor: theme.palette.success.main, boxShadow: `0 0 0 5px ${alpha(theme.palette.success.main, 0.35)}` },
     '&.hlg-bulk-active, &.hlg-bulk-active *, &.hlg-panning, &.hlg-panning *': { cursor: 'grabbing !important' },
+
+    // ---- by touch (touch.ts) --------------------------------------------------------------
+    // ports take a finger only on the selected node: on any other one it selects or pans. Their area grows
+    // along the row (a row is 22 px high), over the port's name
+    '&[data-touch] .react-flow__node:not(.selected) .react-flow__handle': { pointerEvents: 'none !important' },
+    '&[data-touch] .react-flow__handle.hlg-handle.react-flow__handle-left::after': { left: -14, right: -40 },
+    '&[data-touch] .react-flow__handle.hlg-handle.react-flow__handle-right::after': { right: -14, left: -40 },
+    '&[data-touch] .react-flow__edge-interaction': { strokeWidth: 40 },
+    '&[data-touch] .react-flow': { userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none' },
+    '&[data-touch] .react-flow__controls-button': { width: 44, height: 44, '& svg': { maxWidth: 16, maxHeight: 16 } },
+    // a note is not resized on a phone: its small handles would take the drags that move it
+    '&[data-phone] .react-flow__resize-control': { display: 'none' },
 
     // ---- library drop target -----------------------------------------------------------
     '& .hlg-drop-hint': {

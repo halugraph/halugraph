@@ -54,6 +54,21 @@ When halugraph runs on Windows, `Ctrl+V` pastes too, and `Ctrl+C` copies while t
 completes names in the shell, so `` Ctrl+` `` is the way out. The full list, and the keys a browser never
 lets a page have (`Ctrl+W` …), is in [Keyboard and mouse › Terminal](keyboard-and-mouse.md#terminal).
 
+### On a phone or tablet
+
+By touch, a row of keys stands below the terminal: **Esc**, **Tab**, **Ctrl**, **Paste**, **Scroll**, the arrows and **Enter**.
+
+| to do this | do that |
+|---|---|
+| Move in a menu | Swipe up or down: a short swipe is one step. The arrow keys do the same |
+| Choose | **Enter** |
+| Type | Tap the terminal; the keyboard opens |
+| Scroll back | Two fingers, or press **Scroll** and use one. The next key ends it |
+| Open a link | Tap it |
+| Copy | Hold your finger on a word or a link, then **Copy** or **Copy link** |
+| Paste | **Paste**. If your browser does not allow it, a field opens: hold your finger on it and choose Paste |
+| Stop a program | **Ctrl**, then **C** on the keyboard |
+
 ### Copy, paste, find and links
 
 Right-click in a terminal for **Copy**, **Paste**, **Select all**, **Clear**, **Find…**, **Screen reader

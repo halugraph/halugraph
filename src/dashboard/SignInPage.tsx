@@ -20,7 +20,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Alert, Box, Button, CircularProgress, Link, Paper, Stack, TextField, Typography } from '@mui/material';
 import { SIGNUP_LINK } from '../shared/cloudApi';
 import { CloudApiError } from './api';
-import { Header, Logo, thumbLink } from './components';
+import { Header, Logo, Page, thumbLink } from './components';
 import { useDashEnv } from './env';
 import { DASH_LABELS } from './labels';
 import { returnFromSearch, safeRedirect, SIGN_UP_PAGE_PATH, withReturn } from './route';
@@ -80,7 +80,7 @@ export function SignInPage() {
   };
 
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
+    <Page>
       <Header />
       <Box component="main" sx={{ maxWidth: 400, mx: 'auto', px: 2, pt: { xs: 5, sm: 10 }, pb: 6 }}>
         <Paper variant="outlined" sx={{ bgcolor: (t) => t.palette.hlg.sidebar, borderColor: 'divider', px: { xs: 2.5, sm: 3.5 }, py: { xs: 3, sm: 3.5 } }}>
@@ -152,6 +152,6 @@ export function SignInPage() {
           </Typography>
         </Paper>
       </Box>
-    </Box>
+    </Page>
   );
 }

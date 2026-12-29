@@ -3,7 +3,7 @@
  * cutouts around the step's targets that never intercepts the pointer — plus a popover card next to
  * the target (title, markdown body, "3 / 13", progress dots, Back / Next, "Do it to continue" +
  * "Skip this step", ✕), and the first-visit invitation card (bottom centre). *(chat first)* The guide in the conversation
- * is drawn there (`panels/agent/GuideCard.tsx`).
+ * is drawn there (`panels/agent/GuideCard.tsx`), and in the phone form the invitation too, where nothing may float over a screen.
  *
  * Mounted once by App. All state lives in controller.ts (`useTutorial`); this file only renders it.
  */
@@ -20,6 +20,7 @@ import { Logo } from '../components/Logo';
 import { Markdown } from '../components/Markdown';
 import { useUi } from '../state/ui';
 import { useStore } from '../state/store';
+import { useView } from '../state/view';
 import { useTerminalShellPref } from '../state/terminalShell';
 import { useLauncher } from '../launcher/state';
 import { useCloudMe } from '../cloud/usage';
@@ -667,30 +668,24 @@ function RunningTutorial() {
 // First-visit invitation
 // ---------------------------------------------------------------------------
 
-function Invitation() {
+export function Invitation({ inChat = false }: { /** An item of the conversation, not a card over the page. */ inChat?: boolean }) {
   const motion = !useMediaQuery('(prefers-reduced-motion: reduce)', { noSsr: true });
   const titleId = useId();
   return (
-    <Portal>
+    <Portal disablePortal={inChat}>
       <Paper
         role="region"
         aria-labelledby={titleId}
         data-testid="tutorial-invitation"
         sx={(t) => ({
-          position: 'fixed',
-          // centred: the conversation's message box is at the bottom left
-          left: 0,
-          right: 0,
           mx: 'auto',
-          bottom: 36,
-          zIndex: cardZ(t),
-          width: 330,
-          maxWidth: 'calc(100vw - 32px)',
+          // centred: the conversation's message box is at the bottom left
+          ...(inChat ? { width: '100%', maxWidth: 620 } : { position: 'fixed', left: 0, right: 0, bottom: 36, zIndex: cardZ(t), width: 330, maxWidth: 'calc(100vw - 32px)' }),
           overflow: 'hidden',
           bgcolor: 'hlg.widget',
           border: `1px solid ${t.palette.hlg.widgetBorder}`,
           borderRadius: 2,
-          boxShadow: t.palette.mode === 'dark' ? '0 12px 36px rgba(0,0,0,0.55)' : '0 12px 36px rgba(15,23,42,0.18)',
+          boxShadow: inChat ? 'none' : t.palette.mode === 'dark' ? '0 12px 36px rgba(0,0,0,0.55)' : '0 12px 36px rgba(15,23,42,0.18)',
           animation: motion ? `${pop} 320ms cubic-bezier(.2,.8,.2,1)` : 'none',
           '&::before': { content: '""', display: 'block', height: 3, background: brandBar },
         })}
@@ -726,6 +721,9 @@ export function TutorialOverlay() {
   const running = useTutorial((s) => s.status === 'running' && s.chapter === 'tour');
   const invite = useTutorial((s) => s.invite);
   useEffect(() => bootTutorial(), []);
+  const phone = useView((s) => s.form === 'phone');
+  // the tour needs the whole editor: in the phone form a stored one waits, without a card; the invitation is in the chat
+  if (phone) return null;
   if (running) return <RunningTutorial />;
   return invite ? <Invitation /> : null;
 }

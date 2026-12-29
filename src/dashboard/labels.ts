@@ -62,6 +62,9 @@ export const DASH_LABELS = {
   endSession: 'End',
   signOutEverywhere: 'Sign out everywhere',
   aboutData: 'About your data',
+  // (mobile first) the Settings card, and the phone form's screens (with Projects, Workspace and Settings)
+  settings: 'Settings',
+  publishing: 'Publishing',
   // (spec §13.3 Sign-up with a CD-Key) the Password card (its title is `password`)
   currentPassword: 'Current password',
   newPassword: 'New password',

@@ -475,3 +475,62 @@ describe('the store', () => {
     off();
   });
 });
+
+describe('the phone form', () => {
+  const real = window.matchMedia;
+  /** The window's width as media queries see it. */
+  let width = 1440;
+  const resize = (to: number) => {
+    width = to;
+    window.dispatchEvent(new Event('resize'));
+  };
+  const fromOtherTab = (key: string, value: string) => {
+    localStorage.setItem(key, value);
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+  };
+  let off = () => {};
+  beforeEach(() => {
+    width = 1440;
+    window.matchMedia = ((query: string) => ({ matches: Number(/max-width:\s*([\d.]+)px/.exec(query)?.[1] ?? 0) >= width })) as unknown as typeof window.matchMedia;
+    resetViewForTests();
+    off = installView();
+  });
+  afterEach(() => {
+    off();
+    window.matchMedia = real;
+    localStorage.clear();
+    resetViewForTests();
+  });
+
+  it('automatic: a narrow window has it, also after a resize', () => {
+    expect(useView.getState().form).toBe('desk');
+    resize(390);
+    expect(useView.getState().form).toBe('phone');
+    resize(1440);
+    expect(useView.getState().form).toBe('desk');
+  });
+
+  it('the choice works at once, is one per browser, and wins over the width', () => {
+    useView.getState().choosePhoneLayout('always');
+    expect(useView.getState()).toMatchObject({ form: 'phone', phoneLayout: 'always' });
+    expect(localStorage.getItem('halugraph.phone.v1')).toBe('always');
+    resize(390);
+    useView.getState().choosePhoneLayout('never');
+    expect(useView.getState().form).toBe('desk');
+    resetViewForTests(); // a new page
+    expect(useView.getState()).toMatchObject({ form: 'desk', phoneLayout: 'never' });
+    useView.getState().choosePhoneLayout('auto');
+    expect(useView.getState().form).toBe('phone');
+    expect(localStorage.getItem('halugraph.phone.v1')).toBeNull();
+  });
+
+  it('follows both switches from another tab, the dashboard say', () => {
+    fromOtherTab('halugraph.phone.v1', 'always');
+    expect(useView.getState().form).toBe('phone');
+    expect(useView.getState().allowZoom).toBe(false);
+    fromOtherTab('halugraph.zoom.v1', '1');
+    expect(useView.getState().allowZoom).toBe(true);
+    useView.getState().setAllowZoom(false);
+    expect(localStorage.getItem('halugraph.zoom.v1')).toBeNull();
+  });
+});

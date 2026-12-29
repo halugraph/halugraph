@@ -123,7 +123,16 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
         // a narrow editor area first shortens the Compile button, then drops the view toggles: Compile is never cut off
         containerType: 'inline-size',
         '@container (max-width: 559.98px)': { '& .graph-toolbar-extra': { display: 'none' } },
-        '@container (max-width: 439.98px)': { '& > .MuiDivider-root, & > .MuiSvgIcon-root': { display: 'none' } },
+        '@container (max-width: 439.98px)': { '& .MuiDivider-root, & > .MuiSvgIcon-root': { display: 'none' } },
+        // a finger's size on a tablet; the bar below the canvas has the first four too
+        '@media (pointer: coarse)': {
+          height: 48,
+          '& .MuiIconButton-root': { width: 44, height: 44 },
+          '& .MuiButton-root': { height: 44, minWidth: 44 },
+          '@container (max-width: 859.98px)': { '& .graph-toolbar-extra': { display: 'none' } },
+          '@container (max-width: 639.98px)': { '& .graph-toolbar-first': { display: 'none' } },
+          '@container (max-width: 339.98px)': { '& .graph-toolbar-last': { display: 'none' } },
+        },
       })}
     >
       {map ? (
@@ -157,22 +166,26 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
         />
       </Tooltip>
       <Divider orientation="vertical" flexItem sx={{ my: 0.75, mx: 0.5 }} />
-      <Tool title="Undo" keys="Ctrl+Z" onClick={() => useStore.getState().undo(graph)} disabled={!canUndo} refocus={onFocusCanvas}>
-        <UndoOutlined />
-      </Tool>
-      <Tool title="Redo" keys="Ctrl+Shift+Z" onClick={() => useStore.getState().redo(graph)} disabled={!canRedo} refocus={onFocusCanvas}>
-        <RedoOutlined />
-      </Tool>
-      <Divider orientation="vertical" flexItem sx={{ my: 0.75, mx: 0.5 }} />
-      <Tool title="Add node" keys="Space" onClick={onAddNode} disabled={sourceOpen}>
-        <AddCircleOutline />
-      </Tool>
-      <Tool title="Fit view" keys="F" onClick={onFit} disabled={sourceOpen} refocus={onFocusCanvas}>
-        <FitScreenOutlined />
-      </Tool>
-      <Tool title="Tidy up (selection or whole graph)" label="Tidy up" onClick={onTidy} disabled={sourceOpen} refocus={onFocusCanvas}>
-        <ViewQuiltOutlined />
-      </Tool>
+      <Box component="span" className="graph-toolbar-first" sx={{ display: 'contents' }}>
+        <Tool title="Undo" keys="Ctrl+Z" onClick={() => useStore.getState().undo(graph)} disabled={!canUndo} refocus={onFocusCanvas}>
+          <UndoOutlined />
+        </Tool>
+        <Tool title="Redo" keys="Ctrl+Shift+Z" onClick={() => useStore.getState().redo(graph)} disabled={!canRedo} refocus={onFocusCanvas}>
+          <RedoOutlined />
+        </Tool>
+        <Divider orientation="vertical" flexItem sx={{ my: 0.75, mx: 0.5 }} />
+        <Tool title="Add node" keys="Space" onClick={onAddNode} disabled={sourceOpen}>
+          <AddCircleOutline />
+        </Tool>
+        <Tool title="Fit view" keys="F" onClick={onFit} disabled={sourceOpen} refocus={onFocusCanvas}>
+          <FitScreenOutlined />
+        </Tool>
+      </Box>
+      <Box component="span" className="graph-toolbar-last" sx={{ display: 'contents' }}>
+        <Tool title="Tidy up (selection or whole graph)" label="Tidy up" onClick={onTidy} disabled={sourceOpen} refocus={onFocusCanvas}>
+          <ViewQuiltOutlined />
+        </Tool>
+      </Box>
       <Divider orientation="vertical" flexItem sx={{ my: 0.75, mx: 0.5 }} />
       <Box component="span" className="graph-toolbar-extra" sx={{ display: 'inline-flex', gap: 0.25 }}>
         <Tool title="Snap to grid" onClick={() => useGraphPrefs.getState().setSnap(!snap)} active={snap} refocus={sourceOpen ? undefined : onFocusCanvas}>
@@ -190,9 +203,11 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
           <PhotoLibraryOutlined />
         </Tool>
       </Box>
-      <Tool title="Source (YAML)" onClick={onToggleSource} active={sourceOpen}>
-        <CodeOutlined />
-      </Tool>
+      <Box component="span" className="graph-toolbar-last" sx={{ display: 'contents' }}>
+        <Tool title="Source (YAML)" onClick={onToggleSource} active={sourceOpen}>
+          <CodeOutlined />
+        </Tool>
+      </Box>
       <Box sx={{ flex: 1, minWidth: 8 }} />
       {(errors > 0 || warnings > 0) && (
         <Tooltip title="Show problems">

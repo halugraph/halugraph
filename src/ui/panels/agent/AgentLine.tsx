@@ -56,7 +56,7 @@ export function AgentLine({ choosing, onChoose }: { /** The launcher is open: no
   const close = () => setAnchor(null);
 
   return (
-    <Box data-testid="agent-line" data-state={view.state} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0, minHeight: 26, flexShrink: 0, px: 1.5, pb: 1, fontSize: 12.5, lineHeight: 1.4, color: 'text.secondary' }}>
+    <Box data-testid="agent-line" data-state={view.state} data-hide-typing="" sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0, minHeight: 26, flexShrink: 0, px: 1.5, pb: 1, fontSize: 12.5, lineHeight: 1.4, color: 'text.secondary' }}>
       <Box aria-hidden="true" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: DOT[view.state], flexShrink: 0 }} />
       <Box component="span" role="status" sx={{ flex: '0 1 auto', minWidth: 0, ...(view.detail ? { flexShrink: 0 } : {}) }}>
         {view.text}

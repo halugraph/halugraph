@@ -1125,7 +1125,7 @@ describe('(halugraph AI, spec §13.17) DashboardPage — the halugraph AI card',
     const card = screen.getByTestId('halugraph-ai');
     expect(card).toHaveTextContent('Today: $0.42 of $5.00 — resets at 00:00 UTC (in 12 h).');
     expect(card).toHaveTextContent('paid for by halugraph.com');
-    expect(screen.getByTestId('storage').nextElementSibling).toBe(card);
+    expect(screen.getByTestId('storage').parentElement!.nextElementSibling).toBe(card.parentElement);
   });
 
   it('no me.ai (no ai: in cloud.yaml, or no budget for this user): no card', async () => {

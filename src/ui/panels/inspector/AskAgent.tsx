@@ -2,7 +2,8 @@
  * "Ask the agent about this node": a small inline prompt sent as an agent message with the node as
  * context. Empty prompt → a review request, *(agent compiles)* sent with `origin: 'review'` (halugraph wrote it,
  * so the agent never requests a compile for it — spec §5.6, §7.2); a typed question has no origin. Enter sends,
- * Shift+Enter adds a line.
+ * Shift+Enter adds a line. What is typed is kept per node until it is sent or the page goes: the Inspector is built again when
+ * a resized window changes the form.
  */
 import { useState, type KeyboardEvent } from 'react';
 import { Box, Button, CircularProgress, Link, TextField, Typography } from '@mui/material';
@@ -24,9 +25,22 @@ function errorText(e: unknown): string {
   return typeof hint === 'string' && hint ? `${msg}\n${hint}` : msg;
 }
 
+const drafts = new Map<string, string>();
+
+/** Test helper. */
+export function resetAskDraftsForTests(): void {
+  drafts.clear();
+}
+
 /** Inline agent prompt for one node. */
 export function AskAgent({ graph, nodeId }: { graph: string; nodeId: string }) {
-  const [text, setText] = useState('');
+  const key = JSON.stringify([graph, nodeId]);
+  const [text, setShown] = useState(() => drafts.get(key) ?? '');
+  const setText = (next: string) => {
+    if (next) drafts.set(key, next);
+    else drafts.delete(key);
+    setShown(next);
+  };
   const [sending, setSending] = useState(false);
   const connected = useStore((s) => s.server?.agent.connected ?? false);
 

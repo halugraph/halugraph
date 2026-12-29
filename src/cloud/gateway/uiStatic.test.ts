@@ -3,8 +3,9 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { inlineScriptHashes } from './csp';
-import { createStaticFiles, injectAfterCharset, installUiBuilds, injectMetas, isDevRelease, isValidVersion, replaceTitle, rewriteRelativeUrls, type UiBuilds } from './uiStatic';
+import { createStaticFiles, injectAfterCharset, installUiBuilds, injectMetas, isDevRelease, isValidVersion, replaceTitle, rewriteRelativeUrls, takesGzip, type UiBuilds } from './uiStatic';
 
 /** Serve one `/_/ui<rest>` request through `builds.serve` on a throwaway server → status and Cache-Control. */
 async function serveOnce(builds: UiBuilds, rest: string): Promise<{ status: number; cacheControl: string | null }> {
@@ -259,6 +260,47 @@ describe('static files (/_/ui/<version>/…, /_/dash/…)', () => {
     const head = await fetch(`${base}/assets/a.js`, { method: 'HEAD' });
     expect(head.status).toBe(200);
     expect(head.headers.get('content-length')).toBe('3');
+  });
+
+  /** The answer as it is on the wire: `fetch` would unpack it. */
+  const raw = (p: string, headers: http.OutgoingHttpHeaders = {}, method = 'GET') =>
+    new Promise<{ headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+      http
+        .request(`${base}${p}`, { headers, method }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c)).on('end', () => resolve({ headers: res.headers, body: Buffer.concat(chunks) }));
+        })
+        .on('error', reject)
+        .end();
+    });
+
+  it('text goes out as gzip to who takes it, plain to anybody else', async () => {
+    const text = 'const ü = 1;\n'.repeat(500);
+    await fs.writeFile(path.join(tmp, 'assets', 'big.js'), text);
+    const gzip = { 'accept-encoding': 'br, gzip' };
+    const packed = await raw('/assets/big.js', gzip);
+    expect(packed.headers).toMatchObject({ 'content-encoding': 'gzip', vary: 'accept-encoding', 'content-type': 'text/javascript; charset=utf-8', 'content-length': String(packed.body.length) });
+    expect(packed.body.length).toBeLessThan(500);
+    expect(gunzipSync(packed.body).toString()).toBe(text);
+    const head = await raw('/assets/big.js', gzip, 'HEAD');
+    expect(head.headers['content-length']).toBe(packed.headers['content-length']);
+    expect(head.body).toHaveLength(0);
+    const plain = await raw('/assets/big.js');
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(plain.headers.vary).toBe('accept-encoding');
+    expect(plain.body.toString()).toBe(text);
+    // too small, or packed by its format
+    expect((await raw('/assets/a.js', gzip)).headers['content-encoding']).toBeUndefined();
+    await fs.writeFile(path.join(tmp, 'assets', 'p.png'), Buffer.alloc(5000));
+    expect((await raw('/assets/p.png', gzip)).headers['content-encoding']).toBeUndefined();
+    // another build under the same name (a -dev release)
+    await fs.writeFile(path.join(tmp, 'assets', 'big.js'), `${text}// new`);
+    expect(gunzipSync((await raw('/assets/big.js', gzip)).body).toString()).toBe(`${text}// new`);
+  });
+
+  it('takesGzip', () => {
+    for (const yes of ['gzip', 'deflate, GZIP', 'gzip;q=0.5, br']) expect(takesGzip(yes), yes).toBe(true);
+    for (const no of [undefined, '', 'br', 'identity', 'gzip;q=0', 'gzip; q=0.0', 'xgzip']) expect(takesGzip(no), String(no)).toBe(false);
   });
 
   it.each([

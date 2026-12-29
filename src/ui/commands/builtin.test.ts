@@ -85,9 +85,9 @@ describe('builtin commands', () => {
     expect(useTerminalUi.getState().screenReader).toBe(false);
   });
 
-  it('View → Simple view: a checkable item before Reset layout, on while the project shows the simple view (no key)', async () => {
+  it('View → Simple view: a checkable item before Phone layout… and Reset layout, on while the project shows the simple view (no key)', async () => {
     const view = MENUS.find((m) => m.id === 'view')!.items;
-    expect(view.indexOf('view.simple')).toBe(view.indexOf('view.resetLayout') - 1);
+    expect(view.slice(view.indexOf('view.simple')).slice(0, 3)).toEqual(['view.simple', 'view.phoneLayout', 'view.resetLayout']);
     const cmd = getCommand('view.simple')!;
     expect(cmd).toMatchObject({ title: 'Simple view', category: 'View' });
     expect(cmd.keys).toBeUndefined();

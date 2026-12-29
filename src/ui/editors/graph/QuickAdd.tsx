@@ -20,6 +20,8 @@ import { useStore } from '../../state/store';
 import { monoFont } from '../../theme';
 import { readableTextColor } from './colors';
 import { buildQuickAddItems, filterQuickAdd, quickAddCategories, type QuickAddItem } from './quickAddModel';
+import { useGraphEditor } from './editorContext';
+import { useTouch } from './touch';
 
 export interface QuickAddRequest {
   /** Client (viewport) coordinates of the popup. */
@@ -56,6 +58,7 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
   const open = request !== null;
   const nodeTypes = useStore((s) => s.nodeTypes);
   // the names only (a primitive): a doc edit — every drag frame — must not re-render the closed popup
+  const touch = useTouch(useGraphEditor().ui);
   const inMap = useStore((s) => graphIsMap(s, graph));
   const graphKey = useStore((s) =>
     Object.keys(s.graphs)
@@ -178,7 +181,7 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
             type="button"
             aria-label="Back to node types"
             onClick={() => setStep('type')}
-            sx={{ display: 'flex', border: 0, bgcolor: 'transparent', color: 'text.secondary', cursor: 'pointer', p: 0.25, borderRadius: 0.5, '&:hover': { color: 'text.primary' } }}
+            sx={{ display: 'flex', border: 0, bgcolor: 'transparent', color: 'text.secondary', cursor: 'pointer', p: touch ? 1.75 : 0.25, borderRadius: 0.5, '&:hover': { color: 'text.primary' } }}
           >
             <ArrowBack sx={{ fontSize: 16 }} />
           </Box>
@@ -200,11 +203,11 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
             'aria-autocomplete': 'list',
             ...(current >= 0 ? { 'aria-activedescendant': optionId(current) } : {}),
           }}
-          sx={(t) => ({ px: 1, py: 0.25, fontSize: 13, borderRadius: 0.5, bgcolor: t.palette.hlg.input, border: `1px solid ${t.palette.primary.main}` })}
+          sx={(t) => ({ px: 1, py: 0.25, fontSize: touch ? 16 : 13, minHeight: touch ? 44 : undefined, borderRadius: 0.5, bgcolor: t.palette.hlg.input, border: `1px solid ${t.palette.primary.main}` })}
         />
       </Box>
       {step === 'type' && (
-        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, px: 0.75, pb: 0.75, flex: 'none', '& .MuiChip-root': { height: 22, fontSize: 12 } }} role="toolbar" aria-label="Categories">
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, px: 0.75, pb: 0.75, flex: 'none', '& .MuiChip-root': touch ? { height: 44, borderRadius: 22, fontSize: 14 } : { height: 22, fontSize: 12 }, ...(touch ? { flexWrap: 'nowrap', overflowX: 'auto' } : {}) }} role="toolbar" aria-label="Categories">
           <Chip label="All" size="small" clickable color={category === null ? 'primary' : 'default'} variant={category === null ? 'filled' : 'outlined'} onClick={() => setCategory(null)} />
           {categories.map((c) => (
             <Chip
@@ -247,7 +250,7 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
                   gap: 1,
                   mx: 0.5,
                   px: 0.75,
-                  height: 28,
+                  height: touch ? 44 : 28,
                   borderRadius: 0.5,
                   cursor: 'pointer',
                   fontSize: 13,
@@ -283,7 +286,7 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
                 gap: 1,
                 mx: 0.5,
                 px: 0.75,
-                height: 28,
+                height: touch ? 44 : 28,
                 borderRadius: 0.5,
                 cursor: 'pointer',
                 fontFamily: monoFont,

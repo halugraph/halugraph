@@ -64,7 +64,7 @@ export interface LocalDialog {
   input: DialogInputSpec | null;
 }
 
-export type Overlay = 'palette' | 'quickOpen' | 'shortcuts';
+export type Overlay = 'palette' | 'quickOpen' | 'shortcuts' | 'phoneLayout';
 
 /** A rectangle in viewport pixels. */
 export interface ScreenRect {
@@ -216,6 +216,8 @@ export interface NotifyOptions {
   source?: ToastEntry['source'];
   /** Stable id (e.g. a server notification id) — a second notify with the same id is ignored. */
   id?: string;
+  /** *(mobile first)* With an `id` that is known already: show its toast again, without a second entry in the bell. */
+  again?: boolean;
   /** *(M7)* A progress toast (see ToastEntry.progress). */
   progress?: boolean;
   /** *(agent compiles)* A toast that never auto-hides (see ToastEntry.persist). */
@@ -253,7 +255,11 @@ export function trimToasts(list: readonly ToastEntry[]): ToastEntry[] {
 export function notify(message: string, level: NotificationLevel = 'info', opts: NotifyOptions = {}): string {
   const id = opts.id ?? nextId('toast');
   const s = useUi.getState();
-  if (opts.id && s.notifications.some((n) => n.id === opts.id)) return id;
+  const known = opts.id ? s.notifications.find((n) => n.id === opts.id) : undefined;
+  if (known) {
+    if (opts.again && !s.toasts.some((t) => t.id === id)) useUi.setState({ toasts: trimToasts([...s.toasts, known]) });
+    return id;
+  }
   const quiet = (opts.inChat || opts.source === 'agent' || isNoAgentWarning(opts)) && s.chatOnScreen && (typeof document === 'undefined' || document.visibilityState === 'visible');
   const entry: ToastEntry = {
     id,

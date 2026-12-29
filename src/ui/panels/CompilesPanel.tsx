@@ -35,6 +35,7 @@ import { runCommand } from '../commands/registry';
 import { CopyButton } from '../components/CopyButton';
 import { timeAgo } from '../components/time';
 import { useStore } from '../state/store';
+import { useView } from '../state/view';
 import { notify, showDialog } from '../state/ui';
 import { previewBaseOf } from '../state/selectors';
 import { fallbackPreviewBase } from '../api/base';
@@ -261,6 +262,7 @@ function CompileRow({
 }
 
 function EmptyState({ filter, onShowAll }: { filter: CompileFilter; onShowAll: () => void }) {
+  const phone = useView((s) => s.form === 'phone');
   if (filter !== 'all') {
     const label = COMPILE_FILTERS.find((f) => f.id === filter)?.label.toLowerCase() ?? filter;
     return (
@@ -278,7 +280,7 @@ function EmptyState({ filter, onShowAll }: { filter: CompileFilter; onShowAll: (
         <RocketLaunchOutlined sx={{ fontSize: 32, color: 'text.disabled', mb: 0.5 }} />
         <Typography variant="subtitle1">No compiles yet</Typography>
         <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5, mb: 1.5 }}>
-          Press <b>F5</b> to turn the main graph into an app. Each compile gets its own folder in <code>agents/compiles/</code> and shows up here.
+          Press <b>{phone ? 'Compile' : 'F5'}</b> to turn the main graph into an app. Each compile gets its own folder in <code>agents/compiles/</code> and shows up here.
         </Typography>
         <Button variant="contained" startIcon={<PlayArrow />} onClick={() => void runCommand('run.compile')}>
           Compile

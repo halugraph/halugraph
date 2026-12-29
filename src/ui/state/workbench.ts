@@ -10,7 +10,7 @@ import { buildDefaultLayout, openEditorIn, showPanelIn } from '../layout/placeme
 import { revealBottomPanel } from '../layout/bottomPanel';
 import { emitUiEvent, onUiEvent } from './events';
 import { useStore } from './store';
-import { arrangementOf, availableParts, useView } from './view';
+import { arrangementOf, availableParts, graphToOpen, useView } from './view';
 
 export interface Workbench {
   openGraph(name: string): void;
@@ -221,6 +221,9 @@ export const workbench: Workbench = {
     run((api) => {
       const { form, shown, setPart, openSheet } = useView.getState();
       if (form === 'phone' && (id === 'inspector' || id === 'library')) {
+        // the sheets lie over a graph, which draws them
+        const at = api.activePanel && parseEditorId(api.activePanel.id);
+        if (at?.kind !== 'graph') openGraphTab(graphToOpen(useStore.getState()));
         openSheet(id);
         return;
       }

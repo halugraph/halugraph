@@ -130,8 +130,28 @@ takes you there; **Sign out** is at its top right. It has these cards:
 * **Password** — only when you made your account with a CD-Key: type your **Current password** and a **New password** (at
   least 10 characters), then **Change password**. You stay signed in here; your other browsers are signed out.
 * **Sessions** — where you are signed in, with **End** and **Sign out everywhere**.
+* **Settings** — the **Phone layout** ([On a phone](#on-a-phone)).
 * **About your data** — what the person who runs halugraph.com can see, and that there are no backups:
   Push or Download .zip is your backup.
+
+### On a phone
+
+On a phone the dashboard has one screen for each part, with a bar at the bottom: **Projects**, **Workspace**,
+**Publishing** (where your site offers it) and **Settings**. Tap a project to open it. **New project** is at the bottom
+right, and **⋮** opens the project's menu from the bottom edge. Your phone's Back closes a menu or a dialog, then
+returns to **Projects**. **Sign out** and your password are under **Settings**.
+
+**Settings → Phone layout** chooses when you get this layout:
+
+* **Automatic** — on a phone, and when the window is narrow. This is the default.
+* **Always** — also on a computer or a tablet.
+* **Never** — always the computer's layout.
+
+The choice counts for this browser only, for the dashboard and for the [editor of your projects](editor.md#on-a-phone). You find it under
+**Settings** in both layouts, so you can always change it back. With **Never** on a phone, the phone button at the top of the dashboard leads there.
+
+In the phone layout the page does not zoom. Switch on **Allow zoom** in the same place to zoom with two fingers. Your phone's own text size
+counts either way.
 
 ## Projects
 
@@ -327,6 +347,9 @@ a model provider's key into your workspace. For OpenCode you can also use **halu
   nothing goes to a model you did not choose — once you are signed in, start it again (or type the
   prompt the launcher shows). Without a model of yours, OpenCode quietly uses a free trial model of
   OpenCode Zen, whose makers say they use this time to collect feedback and improve the model.
+
+All of this works from a phone too: choose with a swipe and **Enter**, tap the sign-in link, copy the code, come back and press
+**Paste**, then **Enter**. See [On a phone or tablet](terminal-and-agents.md#on-a-phone-or-tablet).
 
 Sign-ins are kept in your workspace (`~/.claude`, `~/.codex`, `~/.local/share/opencode`), so you do
 this once.

@@ -14,15 +14,22 @@
  * card under **Published sites** (while the gateway sends `me.publish.artist`); its answers update the page at once.
  * *(halugraph AI, spec §13.17)* The **halugraph AI** card right after Storage while `me.ai` is sent (cloud.yaml has `ai:`
  * and this user's budget is above 0): today's use, the reset, the problem, where to start it (`HalugraphAiCard`).
+ * *(mobile first)* In the phone form (`phone/`) the cards are four screens behind a bottom bar — Projects first, Workspace,
+ * Publishing (with a publish domain), Settings — with **New project** above it at the right, where a thumb is.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Fab, Stack, Typography } from '@mui/material';
+import Add from '@mui/icons-material/Add';
 import AdminPanel from '@mui/icons-material/AdminPanelSettingsOutlined';
+import Dns from '@mui/icons-material/DnsOutlined';
+import Folder from '@mui/icons-material/FolderOutlined';
+import Public from '@mui/icons-material/Public';
+import Settings from '@mui/icons-material/SettingsOutlined';
 import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectTemplate, CloudPublishInfo, CloudSessionInfo } from '../shared/cloudApi';
 import { CloudApiError } from './api';
 import { AboutCard, HalugraphAiCard, isNoBackupsNotice, PasswordCard, PublishedSitesCard, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
 import { ArtistCard } from './ArtistCard';
-import { Header } from './components';
+import { Header, Page } from './components';
 import { useDashEnv } from './env';
 import { ImportDialog, TargetDialog } from './GithubDialogs';
 import { DASH_LABELS } from './labels';
@@ -30,7 +37,12 @@ import { operationWarnings, pollOperation } from './operations';
 import { NewProjectDialog, PreviewDialog, RenameDialog, SiteDialog, TrashDialog } from './ProjectDialogs';
 import { ProjectsCard, type ProjectActions, type RunningOp } from './ProjectsCard';
 import { safeSiteUrl } from './format';
+import { useBackCloses } from './phone/back';
+import { usePhone } from './phone/context';
+import { PhoneNav, Slot, navSpace, phoneCards, type NavScreen } from './phone/PhoneNav';
+import { phoneMain } from './phone/theme';
 import { ADMIN_PATH, targetFromSearch } from './route';
+import { PhoneLayoutButton, SettingsCard } from './SettingsCard';
 import { ZIP_TEXT, zipDashboardTitle, zipDownloadingText } from '../ui/cloud/zip/text';
 import { ZipDownloadDialog } from '../ui/cloud/zip/ZipDownloadDialog';
 import { errorText, useToast } from './toast';
@@ -43,6 +55,16 @@ function hostName(host: string): string {
 type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview' | 'site' | 'download'; slug: string } | { kind: 'target'; slug: string; choose?: boolean } | null;
 
 const OP_VERB: Record<CloudOperation['kind'], string> = { create: 'Created', import: 'Imported', start: 'Started', restart: 'Restarted', publish: 'Published' };
+/** *(mobile first)* The phone form's screens. */
+type PhoneScreen = 'projects' | 'workspace' | 'publishing' | 'settings';
+
+/** The cards beside **Projects**, by the screen they are on in the phone form. */
+const SCREEN_OF = { workspace: 'workspace', storage: 'workspace', ai: 'workspace', sites: 'publishing', artist: 'publishing', password: 'settings', sessions: 'settings', settings: 'settings', about: 'settings' } as const satisfies Record<string, PhoneScreen>;
+type SideCard = keyof typeof SCREEN_OF;
+const DESKTOP_ORDER: readonly SideCard[] = ['workspace', 'storage', 'ai', 'sites', 'artist', 'password', 'sessions', 'settings', 'about'];
+/** Settings is the first card of its screen. */
+const PHONE_ORDER: readonly SideCard[] = ['workspace', 'storage', 'ai', 'sites', 'artist', 'settings', 'password', 'sessions', 'about'];
+
 const NO_TEMPLATES: readonly CloudProjectTemplate[] = [];
 
 /** `me` with new publishing info: each project's `site` follows it (by project id). */
@@ -82,6 +104,8 @@ export function DashboardPage({ login }: { login: string }) {
   const [ops, setOps] = useState<RunningOp[]>([]);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [wsBusy, setWsBusy] = useState(false);
+  const { phone } = usePhone();
+  const [chosenScreen, setScreen] = useState<PhoneScreen>('projects');
   const abort = useRef<AbortController>(new AbortController());
   const deepLinked = useRef(false);
   const loaded = me !== null;
@@ -221,6 +245,9 @@ export function DashboardPage({ login }: { login: string }) {
     },
   };
 
+  // (mobile first) the Download .zip dialog is the project page's own: Back closes it here
+  useBackCloses(phone && dialog?.kind === 'download' && dialogProject !== null, () => setDialog(null));
+
   const signOut = async () => {
     try {
       await api.logout();
@@ -258,20 +285,135 @@ export function DashboardPage({ login }: { login: string }) {
   const now = env.now();
   const notices = (me?.notices ?? []).filter((n) => !isNoBackupsNotice(n));
   const publish = me?.publish;
+  const screen = chosenScreen === 'publishing' && !publish ? 'projects' : chosenScreen;
+  const atLimit = me !== null && me.projects.length >= me.user.limits.maxProjects;
+  const cards = me && {
+    projects: (
+      <ProjectsCard
+        projects={me.projects}
+        maxProjects={me.user.limits.maxProjects}
+        ops={ops}
+        actions={actions}
+        github={github}
+        publishing={publish !== undefined}
+        publishDomain={publish?.domain}
+        onDismissOp={dismissOp}
+      />
+    ),
+    workspace: (
+      <WorkspaceCard
+        workspace={me.workspace}
+        now={now}
+        busy={wsBusy}
+        // on a phone the Projects card, which shows what runs, is another screen
+        running={phone ? ops.find((o) => o.kind === 'restart' && !o.warnings) : undefined}
+        onStop={async () => {
+          try {
+            await api.stopWorkspace();
+            toast('Your workspace stopped', 'success');
+          } catch (e) {
+            fail(e, 'Could not stop the workspace');
+          }
+          void load();
+        }}
+        onRestart={() => void restart()}
+      />
+    ),
+    storage: (
+      <StorageCard
+        usage={me.usage}
+        trashBytes={me.trashBytes ?? 0}
+        onEmptyTrash={async () => {
+          try {
+            await api.emptyTrash();
+            toast('The trash is empty', 'success');
+          } catch (e) {
+            fail(e, 'Could not empty the trash');
+          }
+          void load();
+        }}
+      />
+    ),
+    ai: me.ai ? <HalugraphAiCard ai={me.ai} host={hostName(env.location.host)} now={now} /> : null,
+    sites: publish ? (
+      <PublishedSitesCard
+        publish={publish}
+        onUnpublish={async (site) => {
+          try {
+            unpublished(await api.unpublishSite(site.projectId), site.slug);
+          } catch (e) {
+            fail(e, `Could not unpublish ${site.slug}`);
+          }
+        }}
+      />
+    ) : null,
+    artist: publish?.artist ? (
+      <ArtistCard
+        publish={publish}
+        login={me.user.login}
+        githubName={me.user.name}
+        onSaved={(info) => {
+          setMe((m) => (m ? withPublish(m, info) : m));
+          void load();
+        }}
+      />
+    ) : null,
+    password: me.passwordChange ? (
+      <PasswordCard
+        login={me.user.login}
+        onChange={async (r) => {
+          await api.changePassword(r);
+          void load();
+        }}
+      />
+    ) : null,
+    sessions: (
+      <SessionsCard
+        sessions={sessions}
+        now={now}
+        onEnd={async (s) => {
+          try {
+            await api.endSession(s.id);
+            setSessions((list) => list?.filter((x) => x.id !== s.id) ?? null);
+          } catch (e) {
+            fail(e, 'Could not end the session');
+          }
+        }}
+        onEndAll={async () => {
+          try {
+            await api.endAllSessions();
+            env.navigate('/');
+          } catch (e) {
+            if (e instanceof CloudApiError && e.signedOut) env.navigate('/');
+            else fail(e, 'Could not sign out everywhere');
+          }
+        }}
+      />
+    ),
+    settings: <SettingsCard onChoose={() => setScreen('settings')} admin={me.user.role === 'admin'} onSignOut={() => void signOut()} />,
+    about: <AboutCard host={hostName(env.location.host)} github={github} />,
+  };
+  const screens: NavScreen<PhoneScreen>[] = [
+    { key: 'projects', label: DASH_LABELS.projects, icon: <Folder /> },
+    { key: 'workspace', label: DASH_LABELS.workspace, icon: <Dns />, note: me && ((me.usage && me.usage.level !== 'ok') || me.workspace.outdated || me.workspace.status === 'failed') ? 'needs a look' : undefined },
+    ...(publish ? [{ key: 'publishing' as const, label: DASH_LABELS.publishing, icon: <Public /> }] : []),
+    { key: 'settings', label: DASH_LABELS.settings, icon: <Settings /> },
+  ];
 
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
-      <Header login={me?.user.login ?? login} onSignOut={signedOut ? undefined : () => void signOut()}>
-        {me?.user.role === 'admin' ? (
+    <Page>
+      <Header screen={phone && screen !== 'projects' ? DASH_LABELS[screen] : undefined} login={me?.user.login ?? login} onSignOut={signedOut || (phone && me) ? undefined : () => void signOut()}>
+        {cards ? <PhoneLayoutButton /> : null}
+        {!phone && me?.user.role === 'admin' ? (
           <Button size="small" color="inherit" startIcon={<AdminPanel fontSize="small" />} href={ADMIN_PATH}>
             Admin
           </Button>
         ) : null}
       </Header>
-      <Box component="main" sx={{ maxWidth: 1240, mx: 'auto', px: { xs: 2, md: 3 }, py: 3 }}>
+      <Box component="main" sx={phone ? { ...phoneMain, pb: navSpace(screen === 'projects') } : { maxWidth: 1240, mx: 'auto', px: { xs: 2, md: 3 }, py: 3 }}>
         {signedOut ? (
           <Alert severity="info">You are signed out — taking you to the sign-in…</Alert>
-        ) : !me ? (
+        ) : !me || !cards ? (
           loadError ? (
             <Alert
               severity="error"
@@ -292,15 +434,17 @@ export function DashboardPage({ login }: { login: string }) {
           )
         ) : (
           <>
-            <Box sx={{ mb: 2.5 }}>
-              <Typography component="h1" sx={{ fontSize: 22, fontWeight: 600 }}>
-                {me.user.name ? `Hello, ${me.user.name}` : `Hello, ${me.user.login}`}
-              </Typography>
-              <Typography color="text.secondary" sx={{ fontSize: 13 }}>
-                Your halugraph projects on {hostName(env.location.host)}.
-              </Typography>
-            </Box>
-            <Stack spacing={1} sx={{ mb: notices.length || me.workspace.outdated ? 2 : 0 }}>
+            {phone ? null : (
+              <Box sx={{ mb: 2.5 }}>
+                <Typography component="h1" sx={{ fontSize: 22, fontWeight: 600 }}>
+                  {me.user.name ? `Hello, ${me.user.name}` : `Hello, ${me.user.login}`}
+                </Typography>
+                <Typography color="text.secondary" sx={{ fontSize: 13 }}>
+                  Your halugraph projects on {hostName(env.location.host)}.
+                </Typography>
+              </Box>
+            )}
+            <Stack spacing={1} sx={{ mb: notices.length || me.workspace.outdated ? 2 : 0, ...(phone && screen !== 'projects' && screen !== 'workspace' ? { display: 'none' } : {}) }}>
               {notices.map((n) => (
                 <Alert key={n} severity="warning" data-testid="notice">
                   {n}
@@ -320,106 +464,31 @@ export function DashboardPage({ login }: { login: string }) {
                 </Alert>
               ) : null}
             </Stack>
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(320px, 1fr)' }, gap: 2, alignItems: 'start' }}>
-              <ProjectsCard
-                projects={me.projects}
-                maxProjects={me.user.limits.maxProjects}
-                ops={ops}
-                actions={actions}
-                github={github}
-                publishing={publish !== undefined}
-                publishDomain={publish?.domain}
-                onDismissOp={dismissOp}
-              />
-              <Stack spacing={2}>
-                <WorkspaceCard
-                  workspace={me.workspace}
-                  now={now}
-                  busy={wsBusy}
-                  onStop={async () => {
-                    try {
-                      await api.stopWorkspace();
-                      toast('Your workspace stopped', 'success');
-                    } catch (e) {
-                      fail(e, 'Could not stop the workspace');
-                    }
-                    void load();
-                  }}
-                  onRestart={() => void restart()}
-                />
-                <StorageCard
-                  usage={me.usage}
-                  trashBytes={me.trashBytes ?? 0}
-                  onEmptyTrash={async () => {
-                    try {
-                      await api.emptyTrash();
-                      toast('The trash is empty', 'success');
-                    } catch (e) {
-                      fail(e, 'Could not empty the trash');
-                    }
-                    void load();
-                  }}
-                />
-                {me.ai ? <HalugraphAiCard ai={me.ai} host={hostName(env.location.host)} now={now} /> : null}
-                {publish ? (
-                  <PublishedSitesCard
-                    publish={publish}
-                    onUnpublish={async (site) => {
-                      try {
-                        unpublished(await api.unpublishSite(site.projectId), site.slug);
-                      } catch (e) {
-                        fail(e, `Could not unpublish ${site.slug}`);
-                      }
-                    }}
-                  />
-                ) : null}
-                {publish?.artist ? (
-                  <ArtistCard
-                    publish={publish}
-                    login={me.user.login}
-                    githubName={me.user.name}
-                    onSaved={(info) => {
-                      setMe((m) => (m ? withPublish(m, info) : m));
-                      void load();
-                    }}
-                  />
-                ) : null}
-                {me.passwordChange ? (
-                  <PasswordCard
-                    login={me.user.login}
-                    onChange={async (r) => {
-                      await api.changePassword(r);
-                      void load();
-                    }}
-                  />
-                ) : null}
-                <SessionsCard
-                  sessions={sessions}
-                  now={now}
-                  onEnd={async (s) => {
-                    try {
-                      await api.endSession(s.id);
-                      setSessions((list) => list?.filter((x) => x.id !== s.id) ?? null);
-                    } catch (e) {
-                      fail(e, 'Could not end the session');
-                    }
-                  }}
-                  onEndAll={async () => {
-                    try {
-                      await api.endAllSessions();
-                      env.navigate('/');
-                    } catch (e) {
-                      if (e instanceof CloudApiError && e.signedOut) env.navigate('/');
-                      else fail(e, 'Could not sign out everywhere');
-                    }
-                  }}
-                />
-                <AboutCard host={hostName(env.location.host)} github={github} />
-              </Stack>
+            {/* one tree for both forms: what is typed in a card stays when the form changes */}
+            <Box sx={phone ? phoneCards : { display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(320px, 1fr)' }, gap: 2, alignItems: 'start' }}>
+              <Slot on={!phone || screen === 'projects'}>{cards.projects}</Slot>
+              <Box sx={phone ? { display: 'contents' } : { display: 'flex', flexDirection: 'column', gap: 2 }}>
+                {(phone ? PHONE_ORDER : DESKTOP_ORDER).map((k) => (cards[k] ? <Slot key={k} on={!phone || SCREEN_OF[k] === screen}>{cards[k]}</Slot> : null))}
+              </Box>
             </Box>
           </>
         )}
       </Box>
+      {me && phone ? (
+        <PhoneNav
+          screens={screens}
+          current={screen}
+          onChange={setScreen}
+          action={
+            screen === 'projects' ? (
+              <Fab variant="extended" color="primary" onClick={actions.onNew} disabled={atLimit} sx={{ height: 52, px: 2.5, gap: 1, fontSize: 16, fontWeight: 600, textTransform: 'none', '&.Mui-disabled': { bgcolor: 'hlg.input' } }}>
+                <Add />
+                {DASH_LABELS.newProject}
+              </Fab>
+            ) : null
+          }
+        />
+      ) : null}
       {me ? (
         <>
           <NewProjectDialog
@@ -523,6 +592,6 @@ export function DashboardPage({ login }: { login: string }) {
           />
         </>
       ) : null}
-    </Box>
+    </Page>
   );
 }

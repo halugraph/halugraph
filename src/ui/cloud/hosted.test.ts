@@ -3,7 +3,7 @@ import { STORAGE_SCOPE_META } from '../../shared/api';
 import type { HostedInfo } from '../../shared/types';
 import { useStore } from '../state/store';
 import { makeCloudMe, makeHosted, makeProject, makeServerState } from '../test/fixtures';
-import { dashboardHref, hostedOf, pageProject, pushInWorkspace, sameOriginHref, signInHref, useHostedPage } from './hosted';
+import { dashboardHref, hostedOf, openDashboard, pageProject, pushInWorkspace, sameOriginHref, signInHref, useHostedPage, type DashboardWindow } from './hosted';
 import { useCloudMe } from './usage';
 
 const PAGE = { origin: 'https://halugraph.com', pathname: '/skmp/my-synth/' };
@@ -146,6 +146,35 @@ describe('pageProject', () => {
       expect(at('/skmp/my-synth/')).toEqual({ login: 'skmp', slug: 'my-synth' });
     } finally {
       useStore.setState({ server: null });
+    }
+  });
+});
+
+describe('openDashboard', () => {
+  const HOST = 'https://halugraph.example';
+  function win(urls: string[] | null, index = (urls?.length ?? 1) - 1) {
+    const replace = vi.fn();
+    const traverseTo = vi.fn(() => ({ committed: Promise.resolve(), finished: Promise.resolve() }));
+    const w: DashboardWindow = {
+      location: { origin: HOST, pathname: '/ada/synth/', replace },
+      ...(urls ? { navigation: { currentEntry: { index }, entries: () => urls.map((url, i) => ({ key: `k${i}`, url: HOST + url })), traverseTo } } : {}),
+    };
+    openDashboard(w);
+    return { replace, traverseTo };
+  }
+
+  it('goes back to the dashboard the user came from, over the steps within the project', () => {
+    for (const urls of [['/ada/', '/ada/synth/'], ['/ada/other/', '/ada/', '/ada/synth/', '/ada/synth/']]) {
+      const { replace, traverseTo } = win(urls);
+      expect(traverseTo).toHaveBeenCalledWith(`k${urls.indexOf('/ada/')}`);
+      expect(replace).not.toHaveBeenCalled();
+    }
+  });
+
+  it('from anywhere else, and in a browser that cannot say, the dashboard takes the place of the project', () => {
+    for (const w of [win(['/ada/synth/']), win(['/ada/', '/ada/other/', '/ada/synth/']), win(null), win(['/ada/synth/', '/ada/'], 0)]) {
+      expect(w.traverseTo).not.toHaveBeenCalled();
+      expect(w.replace).toHaveBeenCalledWith(`${HOST}/ada/`);
     }
   });
 });

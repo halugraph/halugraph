@@ -25,7 +25,7 @@ The overlay is **non-blocking**: a dimming SVG mask with rounded cutouts around 
 | file | what |
 |---|---|
 | `engine.ts` | **pure**: step model (`TutorialStep`), progress persistence (`readProgress` / `writeProgress`), the reducer `transition(state, action, steps, env) → { state, effects }`, `resumeIndex` |
-| `chatSteps.ts` | the guide: `CHAT_STEPS`, `guideCard(step, facts)` (what the card shows now, from the project, the agent and its terminal: `GuideFacts`), `stepNumber`, `chatResumeStart` |
+| `chatSteps.ts` | the guide: `CHAT_STEPS`, `guideCard(step, facts)` (what the card shows now, from the project, the agent and its terminal: `GuideFacts`), `stepNumber`, `chatResumeStart`; *(mobile first)* `screen` = the phone's screen a step speaks of, where its card stands (`PhoneGuide`) |
 | `steps.ts` | the 13 steps of the tour: text, targets, `onEnter`, requirements, "Do it for me", card actions |
 | `checks.ts` | **pure** graph predicates and edits for the scratch graph (`hasWire`, `labelHasAction`, `addTutorialNode`, `wirePorts`, …) |
 | `scratch.ts` | the scratch graph in the store: `ensureTutorialGraph`, `deleteTutorialGraph`, `discardUntouchedTutorialGraph` |
@@ -34,7 +34,7 @@ The overlay is **non-blocking**: a dimming SVG mask with rounded cutouts around 
 | `targets.ts` | DOM lookups: `data-tour` hooks, a node inside a graph editor (`[data-id]`), a Library row (`libraryItem`: `[data-item="e:<section>:<type>"]`, first visible), the Inspector's action field, visible (clipped) rects, `revealInScroller` |
 | `useTargetRects.ts` | tracks target rects (ResizeObserver, MutationObserver, scroll/resize/wheel, dockview layout, store changes; rAF-throttled) |
 | `holdFocus.ts` | keep the keyboard on a card while the change it caused moves the focus |
-| `TutorialOverlay.tsx` | the tour's spotlight + card, and the invitation (mounted once by `App`) |
+| `TutorialOverlay.tsx` | the tour's spotlight + card, and the invitation (mounted once by `App`; in the phone form `ChatLayout` shows `<Invitation inChat />` instead) |
 | `index.tsx` | public exports: `startChatTutorial`, `startTutorial`, `stopTutorial`, `TutorialOverlay`, `useTutorial` |
 | `testing.ts` | test helpers (a loaded project in the store) — not used by app code |
 

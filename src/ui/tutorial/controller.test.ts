@@ -832,7 +832,7 @@ describe('(chat first) the guide in the chat', () => {
 
   it.each([
     ['skipped', () => stopTutorial(), 'full'],
-    ['enough after the first build', () => void runStepAction(CHAT_STEPS.find((s) => s.id === 'chat-result')!.actions![0]), 'full'],
+    ['enough after the first build', () => void runStepAction(CHAT_STEPS.find((s) => s.id === 'chat-result')!.actions!.find((a) => a.id === 'enough')!), 'full'],
     ['stay', () => void runStepAction(CHAT_STEPS.at(-1)!.actions!.find((a) => a.id === 'stay')!), 'simple'],
     ['the user chose the simple view meanwhile', () => (useView.getState().setView('simple'), stopTutorial()), 'simple'],
   ])('started in the full editor, %s: the view after it, also after a reload', (_n, end, view) => {

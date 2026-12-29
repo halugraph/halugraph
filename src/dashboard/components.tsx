@@ -5,7 +5,6 @@ import {
   Avatar,
   Box,
   Button,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
@@ -22,6 +21,9 @@ import type { CloudUsage } from '../shared/types';
 import { zipTextParts } from '../shared/zipText';
 import { usageSummary } from './format';
 import { DASH_LABELS } from './labels';
+import { usePhone } from './phone/context';
+import { Dialog } from './phone/Dialog';
+import { HEADER_HEIGHT, LOW, sidePadding } from './phone/theme';
 import { useThemeMode } from './themeMode';
 
 /** *(sign-up)* The `sx` of a link in a line of text: at least 44 px high for a thumb, without moving the lines around it. */
@@ -51,15 +53,23 @@ export function ThemeToggle() {
   );
 }
 
+/** A whole page: its background, at least as high as the window (in the phone form without a browser's bars). */
+export function Page({ children }: { children: ReactNode }) {
+  const { phone } = usePhone();
+  return <Box sx={{ minHeight: phone ? '100dvh' : '100vh', bgcolor: (t) => t.palette.hlg.editor }}>{children}</Box>;
+}
+
 /** The top bar: mark, title, the signed-in account, theme toggle, sign out. */
-export function Header({ subtitle, login, onSignOut, children }: { subtitle?: string; login?: string; onSignOut?: () => void; children?: ReactNode }) {
+export function Header({ subtitle, screen, login, onSignOut, children }: { subtitle?: string; screen?: string; login?: string; onSignOut?: () => void; children?: ReactNode }) {
+  const { phone, refused } = usePhone();
+  if (phone) return <PhoneHeader {...{ screen: screen ?? subtitle, login, onSignOut, children }} />;
   return (
     <Box
       component="header"
       sx={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: { xs: 1, sm: 1.5 }, px: { xs: 1.5, md: 3 }, height: 48, borderBottom: 1, borderColor: 'divider', bgcolor: (t) => t.palette.hlg.sidebar, position: 'sticky', top: 0, zIndex: 2 }}
     >
       <Logo />
-      <Typography sx={{ fontWeight: 600, fontSize: 15, letterSpacing: '0.01em', whiteSpace: 'nowrap' }}>halugraph</Typography>
+      <Typography sx={{ fontWeight: 600, fontSize: 15, letterSpacing: '0.01em', whiteSpace: 'nowrap', ...(refused ? { display: { xs: 'none', sm: 'block' } } : {}) }}>halugraph</Typography>
       {subtitle ? (
         <Typography color="text.secondary" sx={{ fontSize: 13, whiteSpace: 'nowrap', display: { xs: 'none', sm: 'block' } }}>
           {subtitle}
@@ -87,6 +97,33 @@ export function Header({ subtitle, login, onSignOut, children }: { subtitle?: st
   );
 }
 
+/** *(mobile first)* The phone form's top bar: the open screen's name, the account's; it scrolls away on a phone held sideways. */
+function PhoneHeader({ screen, login, onSignOut, children }: { screen?: string; login?: string; onSignOut?: () => void; children?: ReactNode }) {
+  return (
+    <Box
+      component="header"
+      sx={{ position: 'sticky', top: 0, zIndex: 2, bgcolor: 'hlg.sidebar', borderBottom: 1, borderColor: 'divider', pt: 'env(safe-area-inset-top, 0px)', pl: sidePadding('left'), pr: sidePadding('right', 8), [LOW]: { position: 'static' } }}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, height: HEADER_HEIGHT }}>
+        <Logo />
+        <Typography component={screen ? 'h1' : 'div'} sx={{ fontWeight: 600, fontSize: 17, whiteSpace: 'nowrap' }}>
+          {screen ?? 'halugraph'}
+        </Typography>
+        <Typography color="text.secondary" data-testid="account-login" sx={{ flex: 1, minWidth: 0, textAlign: 'right', fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {login}
+        </Typography>
+        {children}
+        <ThemeToggle />
+        {onSignOut ? (
+          <Button color="inherit" onClick={onSignOut} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+            {DASH_LABELS.signOut}
+          </Button>
+        ) : null}
+      </Box>
+    </Box>
+  );
+}
+
 /** A titled card. */
 export function Section({ title, subtitle, actions, children, testId, ...rest }: { title: string; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; testId?: string; [data: `data-${string}`]: string | undefined }) {
   return (
@@ -101,7 +138,7 @@ export function Section({ title, subtitle, actions, children, testId, ...rest }:
           </Typography>
         ) : null}
         <Box sx={{ flex: 1 }} />
-        {actions ? <Box sx={{ flexShrink: 0, '& .MuiButton-root': { whiteSpace: 'nowrap' } }}>{actions}</Box> : null}
+        {actions ? <Box sx={{ flexShrink: 0, maxWidth: '100%', '& .MuiButton-root': { whiteSpace: 'nowrap' } }}>{actions}</Box> : null}
       </Box>
       <Box sx={{ px: 2, py: 1.5 }}>{children}</Box>
     </Paper>

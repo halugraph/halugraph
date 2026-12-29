@@ -16,7 +16,7 @@
  * full editor (see `startView`).
  */
 import { test as base, expect } from '@playwright/test';
-import { TUTORIAL_STORAGE_KEY, VIEW_STORAGE_KEY, dismissTutorialInvitation, rememberFullEditor, startProject, uiLoadProblem, type FailedRequest, type FakeAgentsOptions, type HlgProject } from './project';
+import { PHONE_LAYOUT_STORAGE_KEY, TUTORIAL_STORAGE_KEY, VIEW_STORAGE_KEY, dismissTutorialInvitation, rememberFullEditor, rememberPhoneLayout, startProject, uiLoadProblem, type FailedRequest, type FakeAgentsOptions, type HlgProject } from './project';
 
 export type { ClientResult, FakeAgentsOptions, LaunchRecord, HlgApi, HlgProject } from './project';
 export { TUTORIAL_STORAGE_KEY, VIEW_STORAGE_KEY, opencodeAuthPath, startProject } from './project';
@@ -33,6 +33,11 @@ export interface HlgOptions {
    * decides — the chat for the new project of the fixture. `test.use({ startView: null })` for specs about the chat.
    */
   startView: 'full' | null;
+  /**
+   * *(mobile first)* **Phone layout**: `auto` (default: the phone form below 768 px and on a phone), or the choice the browser
+   * remembers. `test.use({ phoneLayout: 'never' })` for specs about the desktop's own narrow window.
+   */
+  phoneLayout: 'auto' | 'always' | 'never';
   /**
    * *(M5)* Fake `claude` / `codex` / *(OpenCode)* `opencode` CLIs on the server's PATH for the agent launcher
    * (default null: none — the machine's real PATH). `test.use({ fakeAgents: {} })` installs all three (default
@@ -51,6 +56,7 @@ export interface HlgOptions {
 export const test = base.extend<HlgOptions & { hlg: HlgProject }>({
   tutorialInvitation: [false, { option: true }],
   startView: ['full', { option: true }],
+  phoneLayout: ['auto', { option: true }],
   fakeAgents: [null, { option: true }],
   serverArgs: [[], { option: true }],
   hlg: async ({ fakeAgents, serverArgs }, use, testInfo) => {
@@ -70,11 +76,12 @@ export const test = base.extend<HlgOptions & { hlg: HlgProject }>({
   // It also records the browser's failed requests: when the test failed and the page ran without the
   // app's own files (a stylesheet that never arrived: no layout, a click times out far away), the reason
   // is added as a second error (uiLoadProblem in project.ts).
-  context: async ({ context, hlg, tutorialInvitation, startView }, use, testInfo) => {
+  context: async ({ context, hlg, tutorialInvitation, startView, phoneLayout }, use, testInfo) => {
     if (!tutorialInvitation) {
       await context.addInitScript(dismissTutorialInvitation, { origin: new URL(hlg.url).origin, key: TUTORIAL_STORAGE_KEY });
     }
     if (startView === 'full') await context.addInitScript(rememberFullEditor, { origin: new URL(hlg.url).origin, key: VIEW_STORAGE_KEY, root: hlg.root });
+    if (phoneLayout !== 'auto') await context.addInitScript(rememberPhoneLayout, { origin: new URL(hlg.url).origin, key: PHONE_LAYOUT_STORAGE_KEY, choice: phoneLayout });
     const failed: FailedRequest[] = [];
     context.on('requestfailed', (request) => failed.push({ url: request.url(), failure: request.failure()?.errorText ?? null }));
     await use(context);

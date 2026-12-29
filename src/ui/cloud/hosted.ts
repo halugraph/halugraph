@@ -119,6 +119,32 @@ export function dashboardHref(opts: { target?: boolean } = {}, page: PageLike = 
   return `${page.origin}/${encodeURIComponent(login)}/${query}`;
 }
 
+/** What {@link openDashboard} needs of a window; `navigation` is missing in older browsers. */
+export interface DashboardWindow {
+  location: PageLike & { replace(url: string): void };
+  navigation?: {
+    readonly currentEntry: { readonly index: number } | null;
+    entries(): { readonly key: string; readonly url: string | null }[];
+    traverseTo(key: string): { committed: Promise<unknown>; finished: Promise<unknown> };
+  };
+}
+
+/**
+ * *(mobile first)* The arrow to the dashboard leads up and leaves no way back into the project: back to the dashboard the user came
+ * from, else the dashboard in place of this page. So the browser's Back on the dashboard never opens the project again.
+ */
+export function openDashboard(win: DashboardWindow): void {
+  const target = dashboardHref({}, win.location);
+  const nav = win.navigation;
+  const pathOf = (url: string | null) => (url === null ? null : new URL(url).pathname);
+  // the steps within this page have its own URL
+  const before = nav?.currentEntry ? nav.entries().slice(0, nav.currentEntry.index).reverse().find((e) => pathOf(e.url) !== win.location.pathname) : undefined;
+  if (!nav || !before || pathOf(before.url) !== pathOf(target)) return win.location.replace(target);
+  const went = nav.traverseTo(before.key);
+  went.committed.catch(() => win.location.replace(target));
+  went.finished.catch(() => {});
+}
+
 /**
  * *(Publishing, spec §13.13)* The project this page shows, `{login, slug}` of `/<login>/<slug>/…`, read from the page's
  * path with the gateway's own rule (`parseCloudPath`: lower case, a valid slug, the trailing slash) — never from
