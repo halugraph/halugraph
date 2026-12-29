@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { TUTORIAL_STORAGE_KEY, VIEW_STORAGE_KEY, expect, test, type HlgProject } from './fixtures';
 
-test.use({ startView: null, tutorialInvitation: true });
+test.use({ startView: null, tutorialInvitation: true, phoneLayout: 'never' }); // the guide in the phone form: phone.spec.ts
 
 const card = (page: Page) => page.getByTestId('guide-card');
 const message = (page: Page) => page.getByRole('textbox', { name: 'Message to the agent' });

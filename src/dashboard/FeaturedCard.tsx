@@ -36,7 +36,6 @@ import {
   Box,
   Button,
   Chip,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
@@ -65,6 +64,8 @@ import { adminCardPictureUrl } from './api';
 import { Section } from './components';
 import { formatBytes, formatDateTime, formatRelative, safeSiteUrl } from './format';
 import { DASH_LABELS } from './labels';
+import { usePhone } from './phone/context';
+import { Dialog } from './phone/Dialog';
 
 /** A hero above this size gets the admin card's warning (spec §13.16: "every visitor loads <size>"). */
 export const HERO_WARN_BYTES = 20 * 2 ** 20;
@@ -249,12 +250,13 @@ interface Action {
   run(): void;
 }
 
-/** A pin's buttons: text buttons, or icon buttons with names below 600 px. */
+/** A pin's buttons: text buttons, or icon buttons with names below 600 px; in the phone form words, for there is no hover to name an icon. */
 function Actions({ actions, who, narrow }: { actions: Action[]; who: string; narrow: boolean }) {
+  const { phone } = usePhone();
   return (
     <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.25, alignItems: 'center', justifyContent: { xs: 'flex-start', sm: 'flex-end' } }}>
       {actions.map((a) =>
-        narrow ? (
+        narrow && !phone ? (
           <Tooltip key={a.key} title={a.label}>
             <span>
               <IconButton size="small" data-pin-action={a.key} aria-label={`${a.label} ${who}`} disabled={a.disabled} color={a.color === 'inherit' ? 'default' : a.color} onClick={(e) => !repeatedClick(e) && a.run()}>
@@ -340,7 +342,7 @@ function PinRow({
           </Typography>
           {hero ? <Chip label={FEATURED_CARD_TEXT.hero} color="primary" size="small" sx={{ height: 18, fontSize: 11 }} /> : null}
           {url ? (
-            <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" sx={{ fontSize: 13.5, fontWeight: 600, minWidth: 0, overflowWrap: 'anywhere' }}>
+            <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" data-thumb="" sx={{ fontSize: 13.5, fontWeight: 600, minWidth: 0, overflowWrap: 'anywhere' }}>
               <bdi>{pin.title}</bdi>
             </Link>
           ) : (
@@ -518,7 +520,9 @@ export function FeaturedCard({
   focusRequest?: FocusRequest | null;
 }) {
   const theme = useTheme();
-  const narrow = useMediaQuery(theme.breakpoints.down('sm'));
+  const { phone } = usePhone();
+  // the phone form has no breakpoints (phone/theme.ts)
+  const narrow = useMediaQuery(theme.breakpoints.down('sm')) || phone;
   const [busy, setBusy] = useState(false);
   const busyNow = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);

@@ -4,7 +4,7 @@ import { makeServerState } from '../test/fixtures';
 import { useStore } from '../state/store';
 import { resetViewForTests, useView } from '../state/view';
 import * as terminals from './terminals';
-import { ensureLaunchTerminal, onLaunchTerminalGone, resetLaunchTerminalForTests, TYPING_REST_MS, useLaunchTerminal } from './launchTerminal';
+import { ensureLaunchTerminal, noteTyped, onLaunchTerminalGone, resetLaunchTerminalForTests, TYPING_REST_MS, useLaunchTerminal } from './launchTerminal';
 
 const terminal = (running = true): TerminalInfo => ({ id: 't1', title: 'claude', kind: 'agent', agent: 'claude', shell: 'default', cols: 80, rows: 24, running, createdAt: '2026-12-29T12:00:00Z' });
 const server = (connected: boolean, running = true) => useStore.setState({ server: makeServerState({ agent: { connected, waiting: connected }, terminals: [terminal(running)] }) });
@@ -53,6 +53,17 @@ it('waits until nobody typed in it for a while, however often', () => {
   key();
   vi.advanceTimersByTime(TYPING_REST_MS - 1);
   expect(detach).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(detach).toHaveBeenCalledOnce();
+});
+
+it('a key of the key row counts as typed, in this terminal only', () => {
+  launch();
+  noteTyped('t1');
+  server(true);
+  vi.advanceTimersByTime(TYPING_REST_MS - 1);
+  expect(detach).not.toHaveBeenCalled();
+  noteTyped('t2');
   vi.advanceTimersByTime(1);
   expect(detach).toHaveBeenCalledOnce();
 });

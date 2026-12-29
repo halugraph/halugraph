@@ -300,11 +300,18 @@ export function Library() {
     if (item?.kind === 'entry' && e.dataTransfer.dropEffect !== 'none') recordRecentType(item.entry.name);
   };
 
+  const targetName = (
+    <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>
+      {target}
+    </Box>
+  );
   const hint = target ? (
     <>
-      Double-click, Enter or drag to add to{' '}
-      <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>
-        {target}
+      <Box component="span" sx={{ '@media (hover: none)': { display: 'none' } }}>
+        Double-click, Enter or drag to add to {targetName}
+      </Box>
+      <Box component="span" sx={{ display: 'none', '@media (hover: none)': { display: 'inline' } }}>
+        Tap + to add to {targetName}
       </Box>
     </>
   ) : (

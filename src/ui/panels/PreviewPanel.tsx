@@ -16,6 +16,8 @@
  * Turning on mounts a fresh frame at the current target (latest = what the server serves now). Showing a build
  * from Compiles / Welcome (`showBuildInPreview`) or the tutorial's "Watch it build" turns it on.
  *
+ * *(mobile first)* In the phone form the app fills the screen: no device menu, no URL bar and no toggle (More → Run has it).
+ *
  * URLs always come from ProjectInfo.previewBaseUrl + CompileRecord.previewUrl (previews may be served
  * from their own origin).
  *
@@ -64,6 +66,7 @@ import { CopyButton } from '../components/CopyButton';
 import { currentCompile } from '../state/selectors';
 import { useHostedPage } from '../cloud/hosted';
 import { useStore } from '../state/store';
+import { useView } from '../state/view';
 import { monoFont } from '../theme';
 import { latestBuildStamp, latestServedCompile, progressPercent, succeededCompiles } from './compiles/model';
 import { HOSTED_FRAME_TEXT, useHostedFrame, type HostedFrameState } from './preview/hostedFrame';
@@ -200,6 +203,7 @@ function BuildingBanner({ rec, overlay }: { rec: CompileRecord; overlay: boolean
 }
 
 function EmptyState({ building, agentConnected }: { building: CompileRecord | null; agentConnected: boolean }) {
+  const phone = useView((s) => s.form === 'phone');
   const launching = useLauncher((s) => s.pending !== null);
   return (
     <Box sx={{ height: '100%', overflow: 'auto', p: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
@@ -219,7 +223,7 @@ function EmptyState({ building, agentConnected }: { building: CompileRecord | nu
       <Box sx={{ textAlign: 'center', maxWidth: 340 }}>
         <Typography variant="subtitle1">Nothing to preview yet</Typography>
         <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5 }}>
-          Compile your graph (<b>F5</b>) — the agent builds it into a web app and it shows up right here, live. Every new build reloads this preview.
+          Compile your graph{phone ? '' : <> (<b>F5</b>)</>} — the agent builds it into a web app and it shows up right here, live. Every new build reloads this preview.
         </Typography>
       </Box>
       {/* *(M5)* no agent: start one right here first — compiling needs it (the launcher; Manual = the connect card) */}
@@ -375,6 +379,9 @@ function PreviewOff({
   );
 }
 
+/** *(mobile first)* A phone is the device itself: the app fills the screen, whatever preset the browser remembers. */
+const PHONE_DEVICE: DeviceId = 'responsive';
+
 export interface PreviewPanelProps {
   /** *(M7)* "Reload the page" when the preview's address changed (tests replace it). */
   reloadPage?: () => void;
@@ -384,7 +391,9 @@ export function PreviewPanel({ reloadPage = () => window.location.reload() }: Pr
   const server = useStore((s) => s.server);
   const compiles = server?.compiles ?? EMPTY;
   const build = usePreviewUi((s) => s.build);
-  const device = usePreviewUi((s) => s.device);
+  const phone = useView((s) => s.form === 'phone');
+  const chosenDevice = usePreviewUi((s) => s.device);
+  const device = phone ? PHONE_DEVICE : chosenDevice;
   const reloadToken = usePreviewUi((s) => s.reloadToken);
   const setBuild = usePreviewUi((s) => s.setBuild);
   const setDevice = usePreviewUi((s) => s.setDevice);
@@ -470,7 +479,7 @@ export function PreviewPanel({ reloadPage = () => window.location.reload() }: Pr
       }}
     >
       {/* toolbar: build · device · reload · on / off · open */}
-      <Box sx={(t) => ({ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.75, pt: 0.75, pb: 0.5, flexShrink: 0, borderBottom: hasBuild ? 'none' : `1px solid ${t.palette.hlg.border}` })}>
+      <Box sx={(t) => ({ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.75, pt: 0.75, pb: 0.5, flexShrink: 0, borderBottom: hasBuild && !phone ? 'none' : `1px solid ${t.palette.hlg.border}` })}>
         <Select
           size="small"
           value={hasBuild ? shownBuild : 'latest'}
@@ -500,7 +509,7 @@ export function PreviewPanel({ reloadPage = () => window.location.reload() }: Pr
             </MenuItem>
           ))}
         </Select>
-        <DeviceMenu device={device} onPick={setDevice} />
+        {!phone && <DeviceMenu device={device} onPick={setDevice} />}
         <Tooltip title="Reload">
           <span>
             <IconButton aria-label="Reload" onClick={reload} disabled={!canShow || !enabled}>
@@ -509,13 +518,15 @@ export function PreviewPanel({ reloadPage = () => window.location.reload() }: Pr
           </span>
         </Tooltip>
         {/* describeChild: the tooltip describes; it must not name the wrapper after the action (see PREVIEW_TOGGLE_NAME) */}
-        <Tooltip title={enabled ? PREVIEW_TOGGLE_TIP.on : PREVIEW_TOGGLE_TIP.off} describeChild>
-          <span>
-            <IconButton ref={toggleRef} aria-label={PREVIEW_TOGGLE_NAME} aria-pressed={enabled} disabled={!canShow} onClick={toggleEnabled}>
-              {enabled ? <VisibilityOutlined sx={{ fontSize: 17 }} /> : <VisibilityOffOutlined sx={{ fontSize: 17, color: canShow ? 'primary.main' : undefined }} />}
-            </IconButton>
-          </span>
-        </Tooltip>
+        {!phone && (
+          <Tooltip title={enabled ? PREVIEW_TOGGLE_TIP.on : PREVIEW_TOGGLE_TIP.off} describeChild>
+            <span>
+              <IconButton ref={toggleRef} aria-label={PREVIEW_TOGGLE_NAME} aria-pressed={enabled} disabled={!canShow} onClick={toggleEnabled}>
+                {enabled ? <VisibilityOutlined sx={{ fontSize: 17 }} /> : <VisibilityOffOutlined sx={{ fontSize: 17, color: canShow ? 'primary.main' : undefined }} />}
+              </IconButton>
+            </span>
+          </Tooltip>
+        )}
         <Tooltip title="Open in a new tab">
           <span>
             <IconButton aria-label="Open in a new tab" disabled={!canShow} onClick={openInTab}>
@@ -526,7 +537,7 @@ export function PreviewPanel({ reloadPage = () => window.location.reload() }: Pr
       </Box>
 
       {/* URL bar */}
-      {hasBuild && target && (
+      {!phone && hasBuild && target && (
         <Box sx={(t) => ({ px: 0.75, pb: 0.75, flexShrink: 0, borderBottom: `1px solid ${t.palette.hlg.border}` })}>
           <Box
             sx={(t) => ({

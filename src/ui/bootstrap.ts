@@ -16,9 +16,11 @@ import { registerBuiltinCommands } from './commands/builtin';
 import { installGitTracking, useGit } from './git/state';
 import { installGlobalKeybindings } from './commands/keybindings';
 import { runCommand } from './commands/registry';
+import { pageBackStack } from './components/backCloses';
 import { ensureDialogTracking } from './panels/agent/dialogHistory';
 import { useStore } from './state/store';
 import { notify, useUi } from './state/ui';
+import { useView } from './state/view';
 import { workbench } from './state/workbench';
 
 export interface HalugraphDebugHandle {
@@ -33,6 +35,8 @@ export interface HalugraphDebugHandle {
   cloudMe: typeof useCloudMe;
   /** *(Publishing, spec §13.13)* The Publish dialog's store (`cloud/publish.ts`). */
   publish: typeof usePublish;
+  /** The arrangement, the phone form and the open sheet (`state/view.ts`). */
+  view: typeof useView;
 }
 
 declare global {
@@ -58,10 +62,12 @@ export function bootstrap(opts: BootstrapOptions = {}): () => void {
     e.returnValue = '';
   };
   window.addEventListener('beforeunload', onBeforeUnload);
-  window.__halugraph = { store: useStore, ui: useUi, workbench, runCommand, notify, git: useGit, cloudSession: useCloudSession, cloudMe: useCloudMe, publish: usePublish };
+  window.__halugraph = { store: useStore, ui: useUi, workbench, runCommand, notify, git: useGit, cloudSession: useCloudSession, cloudMe: useCloudMe, publish: usePublish, view: useView };
   // The Agent timeline's "You answered …" history must see every dialog that closes, also while
   // neither the Agent nor the Welcome panel is mounted.
   ensureDialogTracking();
+  // entries that a reload left behind
+  pageBackStack().start();
   // a compile the agent requested: a toast in every tab (info, or a lasting warning with unsaved edits)
   const offAgentCompiles = installAgentCompileToasts();
   const offCloud = opts.init !== false ? installCloud() : () => {};

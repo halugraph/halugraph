@@ -135,6 +135,21 @@ column, **Push target…**, the `?target=<slug>` deep link and the GitHub author
 asked; the empty list says to clone a project in a terminal tab into `~/projects/<name>`, and **About your data**
 says Push goes to a remote each project asks for, with a git sign-in kept in the workspace (spec §13.8).
 
+## The phone form
+
+*(Mobile first, spec §13.6 The dashboard on a phone.)* `usePhone()` says whether the page has its phone form: the **Phone layout**
+setting of `src/shared/phoneLayout.ts`, chosen on the **Settings** card. Most of the form is a theme: `phoneTheme` moves every breakpoint out of reach (all is `xs`) and
+gives buttons, fields, dialogs and tables their phone sizes, so a new card needs little of its own:
+
+* a table cell gets `data-label="<its column>"` (rows become cards); a table of a few narrow columns gets `data-compact` and stays one;
+* a small link that stands alone gets `data-thumb` (44 px to press);
+* dialogs use `phone/Dialog.tsx`, menus `phone/ActionMenu.tsx`: Back closes both;
+* a new dashboard or admin card goes into one of the screens in `DashboardPage.tsx` / `AdminPage.tsx`, with a key: both forms are one tree
+  (`Slot`, `phoneCards`), so a resize keeps what somebody types;
+* nothing may be told by hover only.
+
+`scripts/screenshots-cloud.mjs` takes phone sizes by default and fails on what `scripts/phone-audit.mjs` finds.
+
 ## Files
 
 | file | what |
@@ -153,6 +168,8 @@ says Push goes to a remote each project asks for, with a git sign-in kept in the
 | `format.ts` | bytes (GB = GiB), usage summary, relative times, workspace status words, `slugFromRepo` / `uniqueSlug`; *(§13.13)* `formatCount`, `safeSiteUrl`, `siteAddressText`, `siteAddressOf`, `siteFactsText` — pure |
 | `themeMode.tsx`, `toast.tsx`, `components.tsx` | theme provider and toggle; one Snackbar; header, sections, usage bar, confirmation dialog |
 | `DashboardPage.tsx`, `ProjectsCard.tsx`, `ProjectDialogs.tsx`, `GithubDialogs.tsx`, `AccountCards.tsx` | the dashboard (*(§13.13)* `SiteDialog` / `SITE_TEXT` in `ProjectDialogs.tsx`, `PublishedSitesCard` in `AccountCards.tsx`; *(installers)* the Workspace card's link **Run halugraph on your computer** → `/_/download`, only while the gateway's downloads block is on the page; *(featured)* the Featured chip in `ProjectsCard.tsx`, the site dialog's / trash dialog's `FEATURED_TEXT` sentences; *(spec §13.3 Sign-up with a CD-Key)* `PasswordCard` in `AccountCards.tsx`, while `me.passwordChange` is sent) |
+| `SettingsCard.tsx` | *(mobile first)* the **Phone layout** choice and **Allow zoom**; in the phone form also Admin and **Sign out**; `PhoneLayoutButton`, the header's way back from **Never** |
+| `phone/` | *(mobile first)* `context.tsx` (`PhoneProvider`, `usePhone`), `theme.ts` (`phoneTheme`, bar heights, safe areas), `PhoneNav.tsx` (the bar, `Slot`, `phoneCards`), `ActionMenu.tsx` (menu or sheet), `Dialog.tsx`, `back.ts` and `keyboard.ts` (hooks over `src/shared/backStack.ts` and `visibleArea.ts`) |
 | `ArtistCard.tsx` | *(featured, §13.16)* the **Artist profile** card (`ARTIST_CARD_TEXT`) |
 | `AdminPage.tsx` | the admin page (*(§13.13)* the Published sites card, `ADMIN_SITES_TEXT`; *(featured)* the pin toggles, the takedown confirmations' pins, Undo; *(spec §13.3 Sign-up with a CD-Key)* the view-only CD-Keys card, `ADMIN_CDKEYS_TEXT`, absent when `adminCdKeys` answers 404) |
 | `FeaturedCard.tsx` | *(featured, §13.16)* the admin's **Featured works** card (`FEATURED_CARD_TEXT`, the spec's words), `pinRefusal`, `rowFeaturedState`, `featuredDomain`, `Thumbnail`, `UndoSnackbar` |
@@ -173,6 +190,8 @@ node scripts/screenshots-cloud.mjs <dir> --size 1600x1000,390x844 --only '^(dash
                                   #   admin-ai, admin-ai-off, admin-ai-unreachable
 node scripts/screenshots-cloud.mjs <dir> --size 1600x1000,390x844 --only '^(artist|projects-featured|site-dialog-featured|admin-featured|admin-unpin|admin-sites$)'
                                                    # (featured, §13.16) the Artist profile card, the chips, the admin's Featured works
+node scripts/screenshots-cloud.mjs <dir> --size 360x740 --theme dark --only '^(dashboard|phone)'   # the phone form
+npx playwright test e2e/cloud/cloud-dashboard-phone.spec.ts --workers=4 --output <private dir>   # taps, Back, the setting, the audit
 npm run build:dashboard                            # dist/dashboard only
 npm run dev:cloud                                  # the real thing: halugraph-cloud dev (fake GitHub, alice = admin, bob)
 ```

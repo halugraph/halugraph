@@ -23,6 +23,8 @@ import { WelcomePanel } from '../panels/WelcomePanel';
 import { TerminalPanel, TerminalTab } from '../terminal/TerminalPanel';
 import { MAIN_KEEPER_COMPONENT } from './mainArea';
 import { PANEL_IDS, PANEL_META, TERMINAL_COMPONENT, type PanelId } from './panelIds';
+import { MORE_PANEL } from './phone/model';
+import { MorePanel } from './phone/MorePanel';
 import { EditorTab, PanelTab } from './tabs';
 
 /** React component of each tool panel. */
@@ -95,6 +97,12 @@ export const dockComponents: Record<string, FunctionComponent<IDockviewPanelProp
   [TERMINAL_COMPONENT]: ({ params, api }) => (
     <PanelFrame id={api.id} surface="sidebar" label="Terminal">
       <TerminalPanel sessionId={str(params?.id) || null} />
+    </PanelFrame>
+  ),
+  // *(mobile first)* the More screen of the phone form
+  [MORE_PANEL]: () => (
+    <PanelFrame id={MORE_PANEL} surface="sidebar" label="More">
+      <MorePanel />
     </PanelFrame>
   ),
   // the keeper that holds the main area's group for one dockview call (`mainArea.ts`): never on screen

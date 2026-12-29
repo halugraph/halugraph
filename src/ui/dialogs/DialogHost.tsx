@@ -2,7 +2,8 @@
  * Shows dialogs one at a time: local `showDialog` prompts first (they answer a user action), then
  * open server/agent dialogs oldest first. "Later" postpones a server dialog into the status bar.
  * *(Chat first, spec §7.6)* While the conversation is on screen as the plain chat, the agent's dialogs are cards there
- * (`panels/agent/DialogCard.tsx`) and never shown here.
+ * (`panels/agent/DialogCard.tsx`) and never shown here. *(mobile first)* In the phone form always so: from another screen a toast
+ * leads to the chat (`layout/phone/PhoneShell.tsx`).
  */
 import { useEffect, useState } from 'react';
 import { useStore } from '../state/store';
@@ -20,6 +21,7 @@ export const CHAT_WAIT_MS = 500;
 function useChatAsks(): boolean {
   const chat = useView(chatOnly);
   const onScreen = useUi((s) => s.chatOnScreen);
+  const phone = useView((s) => s.form === 'phone');
   const [away, setAway] = useState(false);
   useEffect(() => {
     if (!chat || onScreen) {
@@ -29,7 +31,7 @@ function useChatAsks(): boolean {
     const timer = setTimeout(() => setAway(true), CHAT_WAIT_MS);
     return () => clearTimeout(timer);
   }, [chat, onScreen]);
-  return chat && (onScreen || !away);
+  return phone || (chat && (onScreen || !away));
 }
 
 function ServerDialog({ dialog, position }: { dialog: DialogEntry; position?: string }) {

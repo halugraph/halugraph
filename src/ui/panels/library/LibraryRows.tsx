@@ -216,6 +216,7 @@ function EntryRowImpl({ entry, hit, domId, itemKey, level, active, listFocused, 
           '&:hover': active ? {} : { bgcolor: t.palette.hlg.hover },
           '& .hlg-add': { opacity: active ? 1 : 0, transition: 'opacity 0.1s' },
           '&:hover .hlg-add': { opacity: 1 },
+          '@media (hover: none)': { '& .hlg-add': { opacity: 1, width: 44, height: 44 } },
           '&:active': { cursor: 'grabbing' },
         };
       }}

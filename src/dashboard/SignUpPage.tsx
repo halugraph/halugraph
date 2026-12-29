@@ -17,7 +17,7 @@ import { signupLoginProblem } from '../shared/signupLogin';
 import { signupPasswordProblem } from '../shared/signupPassword';
 import { CloudApiError } from './api';
 import { formatKeyInput } from './cdKeyInput';
-import { Header, Logo, thumbLink } from './components';
+import { Header, Logo, Page, thumbLink } from './components';
 import { useDashEnv } from './env';
 import { DASH_LABELS } from './labels';
 import { returnFromSearch, safeRedirect, SIGN_IN_PAGE_PATH, withReturn } from './route';
@@ -142,7 +142,7 @@ export function SignUpPage() {
   const help = (field: SignUpField, text: ReactNode): ReactNode => (problems[field] ? problemText(problems[field]) : text);
 
   const card = (children: ReactNode) => (
-    <Box sx={{ minHeight: '100vh', '@supports (height: 100dvh)': { minHeight: '100dvh' }, bgcolor: (t) => t.palette.hlg.editor }}>
+    <Page>
       <Header />
       <Box component="main" sx={{ maxWidth: 460, mx: 'auto', px: { xs: 1.5, sm: 2 }, pt: { xs: 2, sm: 5 }, pb: 6 }}>
         <Paper variant="outlined" sx={{ bgcolor: (t) => t.palette.hlg.sidebar, borderColor: 'divider', px: { xs: 2.25, sm: 3.5 }, py: { xs: 2.5, sm: 3 }, overflowWrap: 'anywhere' }}>
@@ -161,7 +161,7 @@ export function SignUpPage() {
           </Typography>
         </Paper>
       </Box>
-    </Box>
+    </Page>
   );
 
   if (info && !info.open) return card(<Alert severity="info">{SIGN_UP_TEXT.closed}</Alert>);

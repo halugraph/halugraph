@@ -13,6 +13,8 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
  │  ├ QuickAdd         fuzzy node-type picker (+ graph picker for subgraph nodes)
  │  ├ ContextMenu      canvas / node / wire / port menus
  │  ├ GhostWires       bulk-rewire overlay (useBulkRewire)
+ │  ├ TouchBar         by touch: the actions of the selection, below the canvas
+ │  ├ GraphSheets      by touch: Inspector, Library and ConnectSheet as bottom sheets (components/Sheet)
  │  └ useCanvasClipboard
  └ SourceView          CodeMirror YAML, applied on Ctrl/Cmd+Enter, blur, or right before a Save / Compile
 ```
@@ -34,6 +36,8 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 | `problems.ts` | per-node / per-graph diagnostics with stable arrays (badges re-render only on change) |
 | `colors.ts` | node color = the shared `nodeTypeColor` (components/NodeTypeIcon.tsx, same as Library / Inspector) + canvas fallbacks (special types without a file, grey for unknown types), `nodeColor` (an idea of a map by its status, `IDEA_COLORS`), text color on it, `withAlpha` |
 | `selectionRemap.ts` | keeps `store.selection` on existing ids when the doc changes under it (undo / redo of a rename, agent edits, undoing an add) |
+| `touch.ts` | *(by touch, spec §7.3)* `isTouch` / `useTouch`, `useSettled` (a bar must not move the canvas under a press), `showByTouch` (the panel on screen, else a sheet), `openConnect`, `addPort` |
+| `connectModel.ts` | *(by touch)* pure: what the Connect sheet offers for a port (`connectTargets`: the ports of the other side), names and wire counts |
 | `commands.ts` | the "Graph" commands for the palette (canvas-scoped keys), registered while an editor is mounted |
 | `graphPath.ts` / `Breadcrumb.tsx` | *(graphs by default, spec §7.3)* where a graph is among the graphs that call each other: `pathTo` (the way the user came in, `useEntered`, else the shortest from the main graph), `callersOf`, `goUp`; the path and the places menu in the toolbar |
 | `prefs.ts` | MiniMap / snap / attachment thumbnail preferences (`halugraph.graph.minimap`, `halugraph.graph.snap`, `halugraph.graph.thumbnails` — default on) |
@@ -71,6 +75,9 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 * **Ports win over wires**: the wires of a selected node are raised above the other nodes (`elevateEdgesOnSelect`);
   a press on such a wire where it covers another node's port goes to the port (a new wire, or a Shift / right-drag
   bulk rewire). Wire-end anchors (`.react-flow__edgeupdater`) keep re-assigning their wire.
+* **By touch** (`data-touch` on the root, `data-phone` in the phone form): xyflow pans only from what is not `nopan`, so unselected
+  nodes are not draggable and `convert.ts` replaces the class of edges. The canvas selects on a tap itself. The sheet that is
+  open is `useView().sheet`; only the active graph's editor draws it, and closes it when it goes away.
 * **Fit view** (F, Ctrl+0, the zoom controls, Tidy, the first open) keeps a 150 px band at the bottom free while the
   minimap is shown, so no node ends up under the minimap (pressing a port there would drag the minimap instead).
 * **First open** (no saved view this session): `layout.firstViewport` fits the graph at most 1:1 but never below
@@ -178,11 +185,11 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 ```bash
 npx vitest run src/ui/editors/graph              # ~530 unit/component tests (jsdom)
 npx playwright test e2e/graph-editor.spec.ts e2e/graph-rewire.spec.ts e2e/graph-keyboard.spec.ts \
-  e2e/graph-ports.spec.ts e2e/graph-attachments.spec.ts e2e/journey.spec.ts --workers=3 --output <private dir>
+  e2e/graph-ports.spec.ts e2e/graph-attachments.spec.ts e2e/graph-touch.spec.ts e2e/journey.spec.ts --workers=3 --output <private dir>
 ```
 
 The e2e specs drive a real mouse (`page.mouse` with left / middle / right buttons and Shift) and assert
-through `window.__halugraph.store`. `test-utils.ts` seeds the store for unit tests.
+through `window.__halugraph.store`; `graph-touch.spec.ts` drives fingers over CDP. `test-utils.ts` seeds the store for unit tests.
 
 Attachment tests replace the upload module at its boundary:
 `vi.mock('../../state/attachments', async () => (await import('./test-attachments')).fakeUiAttachments())` and read

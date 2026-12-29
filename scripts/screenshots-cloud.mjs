@@ -3,7 +3,7 @@
  * Visual QA of the cloud dashboard and admin page (src/dashboard, spec §13.2): screenshots in dark and light,
  * against a mocked gateway API, under the gateway's real Content-Security-Policy.
  *
- *   node scripts/screenshots-cloud.mjs <outDir> [--theme dark|light|both] [--size 1440x900,390x844]
+ *   node scripts/screenshots-cloud.mjs <outDir> [--theme dark|light|both] [--size 1440x900,390x844,…]
  *                                              [--dash-dir <built dashboard>] [--only <regex>]
  *
  * Output: `<outDir>/<theme>-<W>x<H>/<nn>-<scene>.png` and `<outDir>/index.md` (a list of every file).
@@ -50,6 +50,9 @@
  *   `POST /_/api/account/password` (alice-demo is right) for `dashboard-password-card`, `GET /_/api/admin/cdkeys` and the
  *   Users table's key for `admin-cdkeys`; `cdkeys-problem` an accounts file that cannot be read. Without them the route is a
  *   404, as on a deployment without `signup:`: the one console error every admin scene may have.
+ *   *(mobile first)* A size whose shorter side is at most 480 px is a phone (a finger, `isMobile`): the pages show their phone
+ *   form, `go` opens the screen a scene is about, and `phone-audit.mjs` checks every picture for controls under 44 px, text
+ *   fields under 16 px and anything wider than the screen; what it finds fails the run. Scenes `phone-screens`, `phone-always`.
  *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
  * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
  *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
@@ -65,6 +68,7 @@ import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import { register } from 'tsx/esm/api';
 import { chromium } from '@playwright/test';
+import { phoneAudit } from './phone-audit.mjs';
 
 register();
 /** A path in a gateway sentence (src/shared/zipText.ts `zipSpan`, the escaping left out: these names need none). */
@@ -73,14 +77,14 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { inlineScriptHashes, pageCsp, uiPageHeaders } = await import(join(REPO, 'src', 'cloud', 'gateway', 'csp.ts'));
 // (installers) the gateway's landing page, /_/download and the dashboard pages' data block (spec §13.14 Downloads)
 const { downloadsPage, landingPage } = await import(join(REPO, 'src', 'cloud', 'gateway', 'pages.ts'));
-const { downloadsDataBlock } = await import(join(REPO, 'src', 'cloud', 'gateway', 'site.ts'));
+const { downloadsDataBlock, signupMeta } = await import(join(REPO, 'src', 'cloud', 'gateway', 'site.ts'));
 const { injectAfterCharset } = await import(join(REPO, 'src', 'cloud', 'gateway', 'uiStatic.ts'));
 const { FAVICON_ICO_BASE64, SITE_ICON_SVG } = await import(join(REPO, 'src', 'cloud', 'gateway', 'siteIconData.ts'));
 const { MACOS_PREVIEW } = await import(join(REPO, 'src', 'shared', 'desktop.ts'));
 // (featured) the artist profile's rules, as the gateway applies them
 const { FEATURED_REFUSAL_TEXT, artistNameProblem, homepageProblem, normalizeArtistName, normalizeHomepage } = await import(join(REPO, 'src', 'shared', 'featured.ts'));
 
-const USAGE = `usage: node scripts/screenshots-cloud.mjs <outDir> [--theme dark|light|both] [--size 1440x900,390x844]
+const USAGE = `usage: node scripts/screenshots-cloud.mjs <outDir> [--theme dark|light|both] [--size 1440x900,390x844,…]
                                          [--dash-dir <built dashboard>] [--only <regex>]`;
 
 function fail(message) {
@@ -89,7 +93,7 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const o = { outDir: null, themes: ['dark', 'light'], sizes: ['1440x900', '390x844'], dashDir: null, only: null };
+  const o = { outDir: null, themes: ['dark', 'light'], sizes: ['1440x900', '390x844', '360x740', '430x932', '844x390'], dashDir: null, only: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => {
@@ -537,7 +541,8 @@ function startMock(dashDir) {
     const raw = readFileSync(join(dashDir, 'index.html'), 'utf8');
     // (installers) the gateway's data block, as it adds it to the dashboard and admin pages when downloads exist — never
     // to the sign-in page, which shows only the sign-in (spec §13.14 The sign-in page)
-    const html = state.downloads && path !== '/_/signin' ? injectAfterCharset(raw, downloadsDataBlock(dlBlock(publicUrl))) : raw;
+    const withSignup = path === '/_/signup' ? injectAfterCharset(raw, signupMeta({ open: true, quotaGb: 5 })) : raw;
+    const html = state.downloads && path !== '/_/signin' ? injectAfterCharset(raw, downloadsDataBlock(dlBlock(publicUrl))) : withSignup;
     // the gateway allows the template's inline script (the theme painter) by its hash, as here
     const csp = pageCsp({ publicUrl, previewDomain: 'hlgpv.localhost', previewPort: port, scriptPath: '/_/dash/', scriptHashes: inlineScriptHashes(html) });
     res.writeHead(200, { ...uiPageHeaders({ publicUrl }, csp), 'content-type': 'text/html; charset=utf-8' });
@@ -848,7 +853,7 @@ function startMock(dashDir) {
         res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', 'cache-control': 'public, max-age=31536000, immutable' });
         return res.end(readFileSync(file));
       }
-      if (path === '/alice/' || path === '/_/admin/' || path === '/_/signin') return page(res, path);
+      if (path === '/alice/' || path === '/_/admin/' || path === '/_/signin' || path === '/_/signup') return page(res, path);
       // (installers) the gateway's own public pages, rendered by pages.ts under their own headers
       const publicUrl = `http://hlg.localhost:${port}`;
       const ctx = { publicUrl, auth: state.me.auth === 'password' ? 'password' : 'github', version: DL_RELEASE, og: null, downloads: state.downloads ? dlView(publicUrl) : null };
@@ -910,6 +915,15 @@ async function openUpload(p, size = 3 * MB) {
   await dlg.getByTestId('zip-file').setInputFiles(ZIP_FILE(size));
   return dlg;
 }
+/** *(mobile first)* In the phone form: open that screen of the bottom bar; nothing on a desktop, where every card is on the page. */
+async function go(p, screen) {
+  const tab = p.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: new RegExp(`^${screen}(,|$)`) });
+  const { width, height } = p.viewportSize();
+  if (Math.min(width, height) <= 480) await tab.waitFor();
+  if ((await tab.count()) > 0) await tab.click();
+}
+const inPhoneForm = async (p) => (await p.getByRole('navigation', { name: 'Screens' }).count()) > 0;
+
 const SCENES = [
   ['zip-menu', 'default', '/alice/', async (p, shot) => {
     await p.getByRole('button', { name: 'More actions for neon-synth' }).click();
@@ -997,6 +1011,38 @@ const SCENES = [
     await shot();
   }],
   ['dashboard', 'default', '/alice/', async (p, shot) => shot({ fullPage: true })],
+  // (mobile first) each screen of the phone form, and Back; on a desktop the Settings card
+  ['phone-screens', 'warn', '/alice/', async (p, shot) => {
+    if (!(await inPhoneForm(p))) return shot({ element: p.getByTestId('settings'), suffix: 'settings-card' });
+    for (const screen of ['Workspace', 'Publishing', 'Settings']) {
+      await go(p, screen);
+      await shot({ fullPage: true, suffix: screen.toLowerCase() });
+    }
+    await p.goBack();
+    await p.getByTestId('projects').waitFor();
+    await p.getByRole('button', { name: 'New project', exact: true }).click();
+    await p.getByRole('dialog', { name: 'New project' }).waitFor();
+    await p.goBack();
+    await p.getByRole('dialog', { name: 'New project' }).waitFor({ state: 'detached' });
+    await shot({ suffix: 'after-back' });
+  }],
+  ['phone-always', 'default', '/alice/', async (p, shot) => {
+    await go(p, 'Settings');
+    await p.getByRole('radio', { name: 'Always' }).check();
+    await p.getByRole('navigation', { name: 'Screens' }).waitFor();
+    await go(p, 'Projects');
+    await shot();
+    await go(p, 'Settings');
+    await p.getByRole('radio', { name: 'Never' }).check();
+    await p.getByRole('navigation', { name: 'Screens' }).waitFor({ state: 'detached' });
+    await shot({ suffix: 'never' });
+  }, { phoneOff: true }],
+  ['signup', 'cdkeys', '/_/signup', async (p, shot) => {
+    await p.getByRole('heading', { name: 'Create your halugraph account' }).waitFor();
+    await shot({ fullPage: true });
+    await p.getByRole('button', { name: 'Create account' }).click();
+    await shot({ fullPage: true, suffix: 'mistakes' });
+  }],
   ['dashboard-warn-outdated', 'warn', '/alice/', async (p, shot) => shot({ fullPage: true })],
   ['dashboard-full-stopped', 'full', '/alice/', async (p, shot) => shot({ fullPage: true })],
   ['dashboard-empty', 'empty', '/alice/', async (p, shot) => shot({ fullPage: true })],
@@ -1123,7 +1169,10 @@ const SCENES = [
     'default',
     '/alice/',
     async (p, shot) => {
-      await p.getByRole('button', { name: 'Preview link of neon-synth' }).click();
+      if (await inPhoneForm(p)) {
+        await p.getByRole('button', { name: 'More actions for neon-synth' }).click();
+        await p.getByRole('menuitem', { name: 'Preview link…' }).click();
+      } else await p.getByRole('button', { name: 'Preview link of neon-synth' }).click();
       await p.getByRole('dialog', { name: 'Preview link of neon-synth' }).waitFor();
       await shot();
       await p.getByRole('button', { name: 'Rotate link…' }).click();
@@ -1196,6 +1245,7 @@ const SCENES = [
     'default',
     '/alice/',
     async (p, shot) => {
+      await go(p, 'Publishing');
       const card = p.getByTestId('published-sites');
       await card.scrollIntoViewIfNeeded();
       await shot();
@@ -1223,6 +1273,7 @@ const SCENES = [
     'default',
     '/alice/',
     async (p, shot) => {
+      await go(p, 'Settings');
       await p.getByRole('button', { name: 'Sign out everywhere' }).click();
       await p.getByRole('dialog', { name: 'Sign out everywhere?' }).waitFor();
       await shot();
@@ -1233,7 +1284,10 @@ const SCENES = [
   ['landing-downloads', 'downloads', '/', async (p, shot) => shot({ fullPage: true })],
   ['landing-downloads-password', 'password-downloads', '/', async (p, shot) => shot({ fullPage: true })],
   ['download-page', 'downloads', '/_/download', async (p, shot) => shot({ fullPage: true })],
-  ['dashboard-downloads', 'downloads', '/alice/', async (p, shot) => shot({ fullPage: true })],
+  ['dashboard-downloads', 'downloads', '/alice/', async (p, shot) => {
+    await go(p, 'Workspace');
+    await shot({ fullPage: true });
+  }],
   // (auth: password, spec §13.3) the sign-in page and the dashboard without GitHub; the sign-in page of a release with
   // downloads (spec §13.14): only the sign-in — the downloads are the landing page's
   [
@@ -1298,7 +1352,7 @@ const SCENES = [
       await p.getByLabel('Password').fill('alice-demo');
       await p.getByRole('button', { name: 'Sign in' }).click();
       await p.waitForURL('**/alice/');
-      await p.getByTestId('workspace').waitFor({ timeout: 15_000 });
+      await p.getByTestId('workspace').waitFor({ state: 'attached', timeout: 15_000 });
       await shot({ fullPage: true });
     },
   ],
@@ -1320,6 +1374,7 @@ const SCENES = [
     'cdkeys',
     '/alice/',
     async (p, shot) => {
+      await go(p, 'Settings');
       const card = p.getByTestId('password');
       await shot({ fullPage: true });
       await card.getByLabel('Current password').fill('not this one');
@@ -1343,7 +1398,8 @@ const SCENES = [
     'cdkeys',
     '/_/admin/',
     async (p, shot) => {
-      await p.getByTestId('admin-user').first().waitFor();
+      await go(p, 'Users');
+      await p.getByTestId('admin-user').first().waitFor({ state: 'attached' });
       const card = p.getByTestId('admin-cdkeys');
       await shot({ fullPage: true });
       await card.getByRole('button', { name: /^friends-1/ }).click();
@@ -1355,7 +1411,8 @@ const SCENES = [
     'cdkeys-problem',
     '/_/admin/',
     async (p, shot) => {
-      await p.getByTestId('admin-user').first().waitFor();
+      await go(p, 'Users');
+      await p.getByTestId('admin-user').first().waitFor({ state: 'attached' });
       await shot({ element: p.getByTestId('admin-cdkeys') });
       await shot({ fullPage: true, suffix: 'page' });
     },
@@ -1366,6 +1423,7 @@ const SCENES = [
     'ai',
     '/alice/',
     async (p, shot) => {
+      await go(p, 'Workspace');
       const card = p.getByTestId('halugraph-ai');
       await card.scrollIntoViewIfNeeded();
       await shot();
@@ -1377,6 +1435,7 @@ const SCENES = [
     'ai-used-up',
     '/alice/',
     async (p, shot) => {
+      await go(p, 'Workspace');
       const card = p.getByTestId('halugraph-ai');
       await card.scrollIntoViewIfNeeded();
       await shot();
@@ -1388,11 +1447,12 @@ const SCENES = [
     'ai',
     '/_/admin/',
     async (p, shot) => {
-      await p.getByTestId('admin-user').first().waitFor();
+      await p.getByTestId('admin-user').first().waitFor({ state: 'attached' });
       const card = p.getByTestId('admin-ai');
       await card.scrollIntoViewIfNeeded();
       await shot();
       await shot({ element: card, suffix: 'card' });
+      await go(p, 'Users');
       await shot({ element: p.getByTestId('users'), suffix: 'users' });
     },
   ],
@@ -1401,7 +1461,7 @@ const SCENES = [
     'ai-off',
     '/_/admin/',
     async (p, shot) => {
-      await p.getByTestId('admin-user').first().waitFor();
+      await p.getByTestId('admin-user').first().waitFor({ state: 'attached' });
       await shot({ element: p.getByTestId('admin-ai') });
     },
   ],
@@ -1410,7 +1470,7 @@ const SCENES = [
     'ai-unreachable',
     '/_/admin/',
     async (p, shot) => {
-      await p.getByTestId('admin-user').first().waitFor();
+      await p.getByTestId('admin-user').first().waitFor({ state: 'attached' });
       await shot({ element: p.getByTestId('admin-ai') });
     },
   ],
@@ -1419,6 +1479,7 @@ const SCENES = [
     'ai-unreachable',
     '/alice/',
     async (p, shot) => {
+      await go(p, 'Workspace');
       await shot({ element: p.getByTestId('halugraph-ai') });
     },
   ],
@@ -1427,9 +1488,12 @@ const SCENES = [
     'default',
     '/_/admin/',
     async (p, shot) => {
-      await p.getByTestId('admin-user').first().waitFor();
-      await p.getByTestId('audit-row').first().waitFor();
+      await p.getByTestId('admin-user').first().waitFor({ state: 'attached' });
+      await p.getByTestId('audit-row').first().waitFor({ state: 'attached' });
       await shot({ fullPage: true });
+      await go(p, 'Users');
+      if (await inPhoneForm(p)) await shot({ fullPage: true, suffix: 'users' });
+      await go(p, 'Audit log');
       await p.getByRole('button', { name: 'Load older' }).click();
       await p.waitForFunction(() => document.querySelectorAll('[data-testid="audit-row"]').length > 10);
       await shot({ fullPage: true, suffix: 'older' });
@@ -1440,6 +1504,7 @@ const SCENES = [
     'default',
     '/_/admin/',
     async (p, shot) => {
+      await go(p, 'Sites');
       // (spec §13.13) the admin's Published sites: a host change, an orphan, a quarantined snapshot, a block
       const card = p.getByTestId('admin-sites');
       await card.getByTestId('admin-site').first().waitFor();
@@ -1461,6 +1526,7 @@ const SCENES = [
     'sites-damaged',
     '/_/admin/',
     async (p, shot) => {
+      await go(p, 'Sites');
       const card = p.getByTestId('admin-sites');
       await card.getByRole('alert').waitFor();
       await card.scrollIntoViewIfNeeded();
@@ -1473,6 +1539,7 @@ const SCENES = [
     'featured',
     '/alice/',
     async (p, shot) => {
+      await go(p, 'Publishing');
       const card = p.getByTestId('artist');
       await card.getByRole('textbox', { name: 'Homepage' }).fill('https://alice-moreau.example/works');
       await card.scrollIntoViewIfNeeded();
@@ -1485,6 +1552,7 @@ const SCENES = [
     'default',
     '/alice/',
     async (p, shot) => {
+      await go(p, 'Publishing');
       const card = p.getByTestId('artist');
       await card.getByRole('textbox', { name: 'Artist name' }).fill('Security Team');
       await card.getByRole('textbox', { name: 'Homepage' }).fill('http://alice-moreau.example/');
@@ -1497,6 +1565,7 @@ const SCENES = [
     'featured',
     '/alice/',
     async (p, shot) => {
+      await go(p, 'Publishing');
       await p.getByTestId('artist').getByRole('switch', { name: "Don't feature my works" }).click();
       await p.getByRole('dialog', { name: "Don't feature my works" }).waitFor();
       await shot();
@@ -1532,6 +1601,7 @@ const SCENES = [
     'default',
     '/_/admin/',
     async (p, shot) => {
+      await go(p, 'Sites');
       const card = p.getByTestId('admin-featured');
       await card.getByTestId('admin-featured-pin').first().waitFor();
       await loadThumbnails(p, card);
@@ -1547,11 +1617,14 @@ const SCENES = [
     'default',
     '/_/admin/',
     async (p, shot) => {
+      await go(p, 'Sites');
       const card = p.getByTestId('admin-featured');
       const search = card.getByRole('searchbox', { name: 'Find a published work' });
       await search.scrollIntoViewIfNeeded();
       await search.fill('room');
-      await card.getByRole('button', { name: 'Pin hank/quiet-room' }).hover(); // off (aria-disabled) but hoverable and focusable
+      const refused = card.getByRole('button', { name: 'Pin hank/quiet-room' }); // off (aria-disabled) but hoverable and focusable
+      if (await inPhoneForm(p)) await refused.dispatchEvent('touchstart'); // a finger's tap lasts; Playwright's ends at once
+      else await refused.hover();
       await p.getByRole('tooltip').waitFor();
       await shot();
       await search.fill('');
@@ -1565,6 +1638,7 @@ const SCENES = [
     'default',
     '/_/admin/',
     async (p, shot) => {
+      await go(p, 'Sites');
       const card = p.getByTestId('admin-featured');
       await card.getByRole('button', { name: 'Unpin erin/tiles' }).click();
       await p.getByTestId('featured-undo').waitFor();
@@ -1580,6 +1654,7 @@ const SCENES = [
     'featured-unknown',
     '/_/admin/',
     async (p, shot) => {
+      await go(p, 'Sites');
       const card = p.getByTestId('admin-featured');
       await card.getByRole('alert').waitFor();
       await card.scrollIntoViewIfNeeded();
@@ -1591,6 +1666,7 @@ const SCENES = [
     'featured-damaged',
     '/_/admin/',
     async (p, shot) => {
+      await go(p, 'Sites');
       const card = p.getByTestId('admin-featured');
       await card.getByRole('alert').waitFor();
       await card.scrollIntoViewIfNeeded();
@@ -1611,6 +1687,7 @@ const SCENES = [
     'default',
     '/_/admin/',
     async (p, shot) => {
+      await go(p, 'Users');
       await p.getByRole('button', { name: 'Stop workspace of alice' }).click();
       await p.getByRole('dialog').waitFor();
       await shot();
@@ -1646,7 +1723,9 @@ async function main() {
           n++;
           if (o.only && !o.only.test(name)) continue;
           await fetch(`http://127.0.0.1:${mock.port}/__mock/reset?variant=${variant}`);
-          const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
+          // (mobile first) a phone's size is a phone: a finger, the viewport tag, a phone's screen
+          const phone = Math.min(width, height) <= 480;
+          const context = await browser.newContext({ viewport: { width, height }, screen: { width, height }, colorScheme: theme, deviceScaleFactor: 1, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
           await context.addInitScript((t) => {
             try {
               localStorage.setItem('halugraph.theme', t);
@@ -1655,6 +1734,14 @@ async function main() {
             }
             document.addEventListener('securitypolicyviolation', (e) => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`));
           }, theme);
+          // a full-page picture changes the emulated screen and pointer for a moment; a real phone's never change
+          if (phone) {
+            await context.addInitScript(([w, h]) => {
+              Object.defineProperties(window.screen, { width: { value: w }, height: { value: h } });
+              const real = window.matchMedia.bind(window);
+              window.matchMedia = (q) => (q === '(pointer: coarse)' ? { matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} } : real(q));
+            }, [width, height]);
+          }
           const page = await context.newPage();
           const expected = new RegExp(`^Failed to load resource: the server responded with a status of (${(sceneOpts.statuses ?? []).join('|') || 'none'}) `);
           page.on('console', (m) => {
@@ -1665,6 +1752,7 @@ async function main() {
           /** `opts.element`: a locator to picture alone (a tall card), else the viewport or `fullPage`. */
           const shot = async (opts = {}) => {
             await sleep(250); // transitions settle
+            if (phone && !sceneOpts.phoneOff && (await page.locator('#root').count()) > 0) for (const p of await page.evaluate(phoneAudit)) problems.push(`${theme}-${size} ${name}${opts.suffix ? `-${opts.suffix}` : ''}: ${p}`);
             const file = join(dir, `${String(n).padStart(2, '0')}-${name}${opts.suffix ? `-${opts.suffix}` : ''}.png`);
             if (opts.element) {
               // the sticky header would cover the top of a card taller than the window
@@ -1676,7 +1764,7 @@ async function main() {
           };
           try {
             await page.goto(`http://hlg.localhost:${mock.port}${path}`, { waitUntil: 'networkidle' });
-            if (path.startsWith('/alice/')) await page.getByTestId('workspace').waitFor({ timeout: 15_000 }); // by test id: an open dialog hides the rest from ARIA
+            if (path.startsWith('/alice/')) await page.getByTestId('workspace').waitFor({ state: 'attached', timeout: 15_000 }); // by test id: an open dialog hides the rest from ARIA
             await act(page, shot);
             console.log(`screenshots-cloud: ${theme}-${size} ${name} ✓`);
           } catch (e) {

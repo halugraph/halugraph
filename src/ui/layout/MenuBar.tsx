@@ -48,6 +48,7 @@ import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { PANEL_ICONS } from './panelIcons';
+import { PhoneLayoutButton } from './phone/PhoneLayoutSettings';
 import { isPanelId } from './panelIds';
 
 const NO_CHECK: MenuCheck = { checked: () => false, subscribe: () => () => {} };
@@ -295,6 +296,7 @@ export function MenuBar() {
         <Logo size={18} />
         <Typography sx={{ fontWeight: 700, fontSize: 13.5, letterSpacing: '-0.01em' }}>halugraph</Typography>
       </Box>
+      <PhoneLayoutButton />
       {projectName && (
         <Tooltip title={description || projectName}>
           <Typography

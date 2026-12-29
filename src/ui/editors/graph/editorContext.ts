@@ -33,13 +33,20 @@ export interface EditorUiState {
   freshPort: PortRef | null;
   /** *(M3)* Node under a drag of OS files (dropping attaches them to it; spec §12 Canvas). */
   fileDrop: string | null;
+  /** *(by touch)* The last press on this canvas was a finger's (touch.ts `isTouch` adds the phone form). */
+  touch: boolean;
+  /** *(by touch)* What the Connect sheet starts from; `port` null: the node's first output. */
+  connect: { node: string; port: PortRef | null } | null;
 }
 
 export const NO_NODES: ReadonlySet<string> = new Set();
 
+/** Whether the device's main pointer is a finger. */
+export const coarsePointer = (): boolean => typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+
 /** A fresh per-editor UI store. */
 export function createEditorUiStore(): StoreApi<EditorUiState> {
-  return createStore<EditorUiState>()(() => ({ editing: null, editingPort: null, pulse: null, glow: NO_NODES, pickedUp: null, portEditor: null, freshPort: null, fileDrop: null }));
+  return createStore<EditorUiState>()(() => ({ editing: null, editingPort: null, pulse: null, glow: NO_NODES, pickedUp: null, portEditor: null, freshPort: null, fileDrop: null, touch: coarsePointer(), connect: null }));
 }
 
 export interface GraphEditorContextValue {

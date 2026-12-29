@@ -19,6 +19,9 @@ installed.
 `shutdown` event or exit code 3 ends it. So the Agent panel shows it connected, and a message round trip
 works. Outside a project (no client there) it prints `fake <agent>: hello failed …` and exits 1. While the project has the file
 `agents/tmp/fake-asks-first` it first asks whether to trust the folder and waits for Enter, like the real ones.
+*(mobile first)* With `agents/tmp/fake-first-start` it plays the very first start of a real CLI: a login menu for the arrow keys (it asks for
+application cursor keys), a sign-in address that it breaks into lines itself, a code to paste (only `FAKE-1234#state-5678` is taken),
+and a trust question whose first answer is *No, exit*. The address is on `sign-in.invalid`, which no resolver knows.
 
 *(OpenCode)* **The fake `opencode` keeps the real argument contract** (OpenCode 1.18.34, measured; spec §11.9),
 parsed like OpenCode's yargs:

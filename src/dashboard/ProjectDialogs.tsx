@@ -36,7 +36,6 @@ import {
   Alert,
   Box,
   Button,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogContentText,
@@ -67,6 +66,8 @@ import { DASH_LABELS } from './labels';
 import { operationWarnings, pollOperation } from './operations';
 import { errorText, useToast } from './toast';
 import { followZipUpload, type ZipUploadPhase } from './uploadZip';
+import { usePhone } from './phone/context';
+import { Dialog } from './phone/Dialog';
 
 /** Why `slug` cannot be a new project name, or null. */
 export function newSlugProblem(slug: string, taken: readonly string[]): string | null {
@@ -111,6 +112,7 @@ export function zipFileProblem(file: { name: string; size: number }, max: number
 
 /** Empty project, the offered templates and *(M7, zip)* Upload a .zip as radios: each named by its title and described by its description. */
 function StartFromChoice({ templates, value, disabled, onChange }: { templates: readonly CloudProjectTemplate[]; value: string; disabled: boolean; onChange: (id: string) => void }) {
+  const { phone } = usePhone();
   const id = useId();
   const options = [{ id: '', title: DASH_LABELS.emptyProject, description: EMPTY_PROJECT_TEXT }, ...templates, { id: UPLOAD_CHOICE, title: DASH_LABELS.uploadZip, description: UPLOAD_ZIP_TEXT }];
   return (
@@ -118,7 +120,7 @@ function StartFromChoice({ templates, value, disabled, onChange }: { templates: 
       <FormLabel id={`${id}-label`} sx={{ fontSize: 12, mb: 0.5 }}>
         {DASH_LABELS.startFrom}
       </FormLabel>
-      <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 1, maxHeight: 272, overflow: 'auto', px: 1.25, py: 0.5, bgcolor: (t) => t.palette.hlg.input }}>
+      <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 1, maxHeight: phone ? 'none' : 272, overflow: 'auto', px: 1.25, py: 0.5, bgcolor: (t) => t.palette.hlg.input }}>
         <RadioGroup aria-labelledby={`${id}-label`} name={`${id}-template`} value={value} onChange={(e) => onChange(e.target.value)}>
           {options.map((t, i) => (
             <FormControlLabel

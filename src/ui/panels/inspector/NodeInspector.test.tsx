@@ -7,7 +7,7 @@ import { useStore } from '../../state/store';
 import { workbench } from '../../state/workbench';
 import { makeGraph, makeNode, makeNodeType, makeServerState } from '../../test/fixtures';
 import { Inspector } from '../Inspector';
-import { defaultAgentPrompt } from './AskAgent';
+import { defaultAgentPrompt, resetAskDraftsForTests } from './AskAgent';
 import { docOf, freezeClock, renderWithTheme, resetAll, seed, toasts } from './testUtils';
 
 function synth(): GraphDoc {
@@ -43,7 +43,10 @@ function show(nodeId: string, graph: GraphDoc = synth(), extra: Partial<Paramete
 }
 const node = (id: string) => docOf('main').nodes.find((n) => n.id === id)!;
 
-beforeEach(() => resetAll());
+beforeEach(() => {
+  resetAll();
+  resetAskDraftsForTests();
+});
 afterEach(() => vi.restoreAllMocks());
 
 describe('header', () => {
@@ -488,6 +491,19 @@ describe('what this node type does', () => {
 });
 
 describe('ask the agent', () => {
+  it('keeps the question of a node while the Inspector is built again, and only of that node', async () => {
+    const user = userEvent.setup();
+    const box = () => screen.getByLabelText('Question for the agent');
+    const first = show('osc1');
+    await user.type(box(), 'Why?');
+    first.unmount();
+    const other = show('slider1');
+    expect(box()).toHaveValue('');
+    other.unmount();
+    show('osc1');
+    expect(box()).toHaveValue('Why?');
+  });
+
   it('sends the question with the node as context, clears the box and confirms', async () => {
     const user = userEvent.setup();
     const send = vi.fn(async () => {});

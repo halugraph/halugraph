@@ -5,6 +5,8 @@
  * mounted only on a hosted page once its command ran, `cloud/zipLoader.ts`).
  * *(chat first, spec §7.1)* In the simple view a small top bar replaces the menu bar and the status bar goes; the toasts
  * that once lived in the status bar are watched here. The workbench appears once the project's view is decided.
+ * *(mobile first)* The phone form has its own bars (`layout/phone/`): a top bar by screen, the toasts in a line of their own
+ * below it, and the bottom bar.
  */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CssBaseline, GlobalStyles, LinearProgress } from '@mui/material';
@@ -22,6 +24,12 @@ import { DialogHost } from './dialogs/DialogHost';
 import { ShortcutsDialog } from './help/ShortcutsDialog';
 import { useAiStoppedWatch } from './launcher/AiStoppedNotice';
 import { MenuBar } from './layout/MenuBar';
+import { phoneGlobalStyles, phoneMiddleSx, phoneRootSx } from './layout/phone/look';
+import { PhoneBar } from './layout/phone/PhoneBar';
+import { PhoneLayoutDialog } from './layout/phone/PhoneLayoutSettings';
+import { PhoneGuide } from './panels/agent/GuideCard';
+import { PhoneShell } from './layout/phone/PhoneShell';
+import { usePhonePage } from './layout/phone/page';
 import { SimpleBar } from './layout/SimpleBar';
 import { StatusBar, useUpdateNotice } from './layout/StatusBar';
 import { Workbench } from './layout/Workbench';
@@ -30,7 +38,7 @@ import { installFollow } from './state/follow';
 import { useStore } from './state/store';
 import { isHostedPage } from './api/client';
 import { useUi } from './state/ui';
-import { arrangementOf, installView, startView, useView } from './state/view';
+import { installView, startView, useView } from './state/view';
 import { createAppTheme, dockviewGlobalStyles } from './theme';
 import { TutorialOverlay, stopTutorial, useTutorial } from './tutorial';
 
@@ -104,7 +112,9 @@ function useViewStart(): boolean {
   const known = useStore((s) => s.server !== null);
   const loadError = useStore((s) => s.loadError !== null);
   const decided = useView((s) => s.view !== null);
-  const touring = useTutorial((s) => s.status === 'running' && s.chapter === 'tour');
+  const phone = useView((s) => s.form === 'phone');
+  // in the phone form a tour that was begun waits (tutorial/TutorialOverlay.tsx)
+  const touring = useTutorial((s) => s.status === 'running' && s.chapter === 'tour') && !phone;
   useEffect(() => installView(), []);
   useEffect(() => installFollow(), []);
   useEffect(() => {
@@ -139,7 +149,7 @@ function useViewStart(): boolean {
  * After a switch the user made: the control that had the keyboard is gone with its bar, so the one that leads back gets it
  * (unless something else has it by then), and screen readers hear the new view. Returns the announcement.
  */
-function useViewSwitch(simple: boolean): string {
+function useViewSwitch(simple: boolean, phone: boolean): string {
   const [said, setSaid] = useState('');
   const decided = useView((s) => s.view !== null);
   const last = useRef<boolean | null>(null);
@@ -147,7 +157,7 @@ function useViewSwitch(simple: boolean): string {
     if (!decided) return;
     const before = last.current;
     last.current = simple;
-    if (before === null || before === simple) return;
+    if (before === null || before === simple || phone) return; // on a phone the switch stays where it is, and says it
     setSaid(simple ? 'Simple view' : 'Full editor');
     const tutorial = useTutorial.getState();
     if (tutorial.status === 'running' && tutorial.chapter === 'tour') return;
@@ -157,7 +167,7 @@ function useViewSwitch(simple: boolean): string {
       document.querySelector<HTMLElement>(simple ? '[data-testid="view-full"]' : '[data-tour="menubar"] [data-menu="view"]')?.focus();
     });
     return () => clearTimeout(timer);
-  }, [simple, decided]);
+  }, [simple, decided, phone]);
   return said;
 }
 
@@ -172,8 +182,10 @@ export function App() {
   // *(halugraph AI)* the toast when halugraph AI stopped OpenCode, in every arrangement
   useAiStoppedWatch();
   const open = useViewStart();
-  const simple = useView((s) => arrangementOf(s) === 'simple');
-  const said = useViewSwitch(simple);
+  const phone = useView((s) => s.form === 'phone');
+  const simple = useView((s) => s.view === 'simple');
+  const said = useViewSwitch(simple, phone);
+  usePhonePage();
   useEffect(() => {
     // index.html paints the initial background before React mounts; keep it in sync with the theme.
     document.documentElement.style.background = theme.palette.hlg.editor;
@@ -183,17 +195,23 @@ export function App() {
     <ThemeProvider theme={theme}>
       <CssBaseline enableColorScheme />
       <GlobalStyles styles={dockStyles} />
+      {phone && <GlobalStyles styles={phoneGlobalStyles(theme)} />}
       <Box
         data-theme={mode}
-        sx={{ height: '100vh', '@supports (height: 100dvh)': { height: '100dvh' }, overscrollBehavior: 'none', display: 'flex', flexDirection: 'column', bgcolor: 'hlg.editor', color: 'text.primary', overflow: 'hidden' }}
+        sx={{ height: '100vh', overscrollBehavior: 'none', display: 'flex', flexDirection: 'column', bgcolor: phone ? 'hlg.sidebar' : 'hlg.editor', color: 'text.primary', overflow: 'hidden', ...(phone ? phoneRootSx : { '@supports (height: 100dvh)': { height: '100dvh' } }) }}
       >
-        {simple ? <SimpleBar /> : <MenuBar />}
+        {phone ? <PhoneBar /> : simple ? <SimpleBar /> : <MenuBar />}
         <ConnectionBanner />
         <CloudBanner />
-        <Box component="main" sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
-          {open && <Workbench />}
+        {phone && <Toasts />}
+        {/* the same element in every form: the workbench below it stays */}
+        <Box sx={phone ? phoneMiddleSx : { display: 'contents' }}>
+          <Box component="main" sx={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
+            {open && <Workbench />}
+          </Box>
+          {phone && <PhoneGuide />}
         </Box>
-        {!simple && <StatusBar />}
+        {phone ? <PhoneShell /> : !simple && <StatusBar />}
         <Box aria-live="polite" data-testid="view-announcer" sx={VISUALLY_HIDDEN}>
           {said}
         </Box>
@@ -203,10 +221,11 @@ export function App() {
       <PublishDialog />
       <LazyZipDownload />
       <AttachmentsHost />
-      <Toasts />
+      {!phone && <Toasts />}
       <CommandPalette />
       <QuickOpen />
       <ShortcutsDialog />
+      <PhoneLayoutDialog />
       <TutorialOverlay />
     </ThemeProvider>
   );

@@ -13,6 +13,7 @@ import { Logo } from '../components/Logo';
 import { useStore } from '../state/store';
 import { availableParts, compileOffered, useView, type Part } from '../state/view';
 import { CompileButton, SaveButton } from './MenuBar';
+import { PhoneLayoutButton } from './phone/PhoneLayoutSettings';
 import { ConnectionStatus, statusHoverColor, useConnectionTrouble, useStoppedLine } from './StatusBar';
 
 const PART_BUTTON: Record<Part, { label: string; Icon: typeof HubOutlined }> = {
@@ -88,6 +89,7 @@ export function SimpleBar() {
           alignItems: 'center',
           gap: 0.75,
           px: 1,
+          '@media (max-width: 479.98px)': { gap: 0.25, px: 0.5 },
           bgcolor: t.palette.hlg.sidebar,
           borderBottom: `1px solid ${t.palette.hlg.border}`,
           userSelect: 'none',
@@ -105,11 +107,12 @@ export function SimpleBar() {
         </Typography>
         <Box sx={{ flex: 1 }} />
         {!below && note}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0, '@media (max-width: 479.98px)': { gap: 0.5 } }}>
           {offered('graph') && <PartButton part="graph" />}
           {offered('preview') && <PartButton part="preview" />}
           {(available.includes('graph') || toSave) && <SaveButton />}
           {compile && <CompileButton />}
+          <PhoneLayoutButton />
           <Tooltip title="All panels and menus" describeChild>
             <Button data-testid="view-full" color="inherit" variant="outlined" aria-label="Full editor" onClick={() => useView.getState().setView('full')} sx={{ minWidth: 0, px: 1, gap: 0.5, color: 'text.primary', borderColor: 'divider' }}>
               <OpenInFull sx={{ fontSize: '14px !important' }} />

@@ -209,7 +209,7 @@ The **Preview** panel shows your app in a frame, exactly as it would run in its 
   `/preview/latest/` serves; a picked older build stays until you pick *Latest* again.
 * The **device** button shows the app **Responsive** (filling the panel) or at the size of a
   **Phone** (390×844), **Tablet** (820×1180) or **Desktop** (1440×900), scaled down to fit. The choice
-  is remembered.
+  is remembered. In the [phone layout](editor.md#on-a-phone) the app fills the screen, without this button and the URL bar.
 * It **reloads by itself** when a compile succeeds, and keeps running when you switch to another tab
   of its panel group.
 * **Turn it off** with the eye button in its toolbar (or **Run → Turn preview off / on**) when the app

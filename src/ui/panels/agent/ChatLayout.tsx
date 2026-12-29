@@ -3,7 +3,8 @@
  * conversation, what went wrong, the message box and one line about the agent. The agent's open questions, and the
  * launcher when one is to be started, are the last items of the conversation, and after them the card of the guide while it
  * runs (`GuideCard.tsx`); its launcher step takes the place of the launcher. While there is nothing in it, a wide panel
- * has the box in the middle; in a narrow one it is always at the bottom.
+ * has the box in the middle; in a narrow one it is always at the bottom. In the phone form the invitation of a first visit is the
+ * last item too.
  *
  * {@link useChatOnScreen} tells the rest of the window that the chat shows questions and notifications itself
  * (`useUi.chatOnScreen`); {@link useUnsentAnswers} keeps what was typed into a question that is gone.
@@ -20,14 +21,17 @@ import { useLauncher } from '../../launcher/state';
 import { BRAND } from '../../brand';
 import { useStore } from '../../state/store';
 import { isNoAgentWarning, useUi } from '../../state/ui';
+import { useView } from '../../state/view';
 import { onLaunchTerminalGone } from '../../terminal/launchTerminal';
+import { useTutorial } from '../../tutorial/controller';
+import { Invitation } from '../../tutorial/TutorialOverlay';
 import { AgentLine } from './AgentLine';
 import { OpenQuestions } from './AgentInfo';
 import { AgentTimeline, type PendingMessage } from './AgentTimeline';
 import { CompileUpdatesAnnouncer } from './CompileUpdatesAnnouncer';
 import { Composer, type ComposerHandle } from './Composer';
 import { useDialogHistory } from './dialogHistory';
-import { GuideCard, useGuide } from './GuideCard';
+import { GuideCard, useGuide, useGuideInChat } from './GuideCard';
 import { LostNotice } from './LostNotice';
 import type { TimelineItem } from './timeline';
 
@@ -163,7 +167,10 @@ export function ChatLayout({ rootRef, composer, items, pending, problems, more, 
   useEffect(() => onLaunchTerminalGone(() => composer.current?.focus()), [composer]);
 
   const questions = dialogs.filter((d) => d.state === 'open' && d.source === 'agent').sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const guide = useGuide();
+  const running = useGuide();
+  const guide = useGuideInChat(running) ? running : null;
+  const phone = useView((s) => s.form === 'phone');
+  const invited = useTutorial((s) => s.invite) && phone;
   const showLauncher = (choosing || launching) && !guide?.card.launcher;
   const launcherShown = showLauncher || guide?.card.launcher === true;
   const empty = items.length + pending.length + questions.length === 0;
@@ -212,10 +219,11 @@ export function ChatLayout({ rootRef, composer, items, pending, problems, more, 
           }
           pull={launcherShown}
           last={
-            (showLauncher || guide || onResend) && (
+            (showLauncher || guide || onResend || invited) && (
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
                 {onResend && !guide?.card.resend && <LostNotice onResend={onResend} />}
                 {guide && <GuideCard guide={guide} composer={composer} onResend={onResend} />}
+                {invited && <Invitation inChat />}
                 {showLauncher && (
                   <Box ref={launcher} tabIndex={-1} sx={{ outline: 'none', width: '100%', maxWidth: 620, mx: 'auto' }}>
                     <AgentLauncher dense />

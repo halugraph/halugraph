@@ -12,12 +12,16 @@
  * the stack moves to the first free corner (toastPlacement.ts). It also keeps clear of controls marked
  * with `data-toast-avoid` (toastAvoidDom.ts — the Compiles row actions), re-measured while toasts are up
  * (every TOAST_REMEASURE_MS and on scroll / resize: panels switch and lists scroll under the stack).
+ *
+ * *(mobile first)* The phone form has no free corner: there the newest toast is a line of its own below the top bar, and the
+ * screen below it makes room ({@link PhoneToasts}). It covers nothing.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Box, Button, CircularProgress, IconButton, Typography } from '@mui/material';
 import { alpha, keyframes } from '@mui/material/styles';
 import CloseIcon from '@mui/icons-material/Close';
 import { useUi, type ToastEntry } from '../state/ui';
+import { useView } from '../state/view';
 import { LevelIcon } from './LevelIcon';
 import type { Rect } from '../tutorial/geometry';
 import { collectToastAvoidRects } from './toastAvoidDom';
@@ -36,7 +40,7 @@ const slideIn = keyframes`
   to { opacity: 1; transform: none; }
 `;
 
-function Toast({ toast }: { toast: ToastEntry }) {
+function Toast({ toast, phone = false }: { toast: ToastEntry; phone?: boolean }) {
   const dismiss = useUi((s) => s.dismissToast);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -74,6 +78,17 @@ function Toast({ toast }: { toast: ToastEntry }) {
         pointerEvents: 'auto',
         width: 380,
         maxWidth: 'calc(100vw - 32px)',
+        ...(phone
+          ? {
+              width: '100%',
+              maxWidth: 'none',
+              maxHeight: 'calc(var(--hlg-vh, 100dvh) * 0.4)',
+              overflowY: 'auto',
+              '&& .MuiButton-root': { minHeight: 44, minWidth: 64, fontSize: 14 },
+              '&& .MuiIconButton-root': { width: 44, height: 44, mt: '-10px', mr: '-8px', mb: '-10px' },
+              '&& .MuiTypography-root': { fontSize: 14 },
+            }
+          : {}),
         display: 'flex',
         gap: 1,
         alignItems: 'flex-start',
@@ -134,7 +149,63 @@ function Toast({ toast }: { toast: ToastEntry }) {
 const TOAST_WIDTH = 380;
 const TOAST_HEIGHT_ESTIMATE = 72;
 
+/** `value`, but the old one while a finger is down: what comes and goes above the screen must not move it under a press. */
+function useHeld<T>(value: T): T {
+  const [held, setHeld] = useState(value);
+  const latest = useRef(value);
+  latest.current = value;
+  const down = useRef(false);
+  useEffect(() => {
+    if (!down.current) setHeld(value);
+  }, [value]);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const press = () => {
+      clearTimeout(timer);
+      down.current = true;
+    };
+    const release = () => {
+      clearTimeout(timer);
+      // the click of this press comes after it
+      timer = setTimeout(() => {
+        down.current = false;
+        setHeld(latest.current);
+      }, 50);
+    };
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('pointerup', release, true);
+      window.removeEventListener('pointercancel', release, true);
+    };
+  }, []);
+  return held;
+}
+
+/** The newest toast; the older ones wait behind it, their time running, and are in More's notifications. */
+function PhoneToasts() {
+  const toasts = useHeld(useUi((s) => s.toasts));
+  if (toasts.length === 0) return null;
+  return (
+    <Box aria-label="Notifications" data-corner="phone" sx={{ flexShrink: 0, p: 1, bgcolor: 'hlg.sidebar', borderBottom: 1, borderColor: 'hlg.border' }}>
+      {toasts.map((t, i) => (
+        <Box key={t.id} sx={{ display: i === toasts.length - 1 ? 'block' : 'none' }}>
+          <Toast toast={t} phone />
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
 export function Toasts() {
+  const phone = useView((s) => s.form === 'phone');
+  return phone ? <PhoneToasts /> : <CornerToasts />;
+}
+
+function CornerToasts() {
   const toasts = useUi((s) => s.toasts);
   const avoid = useUi((s) => s.toastAvoid);
   const ref = useRef<HTMLDivElement>(null);

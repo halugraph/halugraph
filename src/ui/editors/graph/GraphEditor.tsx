@@ -10,6 +10,7 @@ import { compileGraph } from '../../commands/builtin';
 import { editorId } from '../../layout/panelIds';
 import { useStore } from '../../state/store';
 import { notify } from '../../state/ui';
+import { useView } from '../../state/view';
 import { getDockApi, onEditorOpened, opensQuietly, workbench } from '../../state/workbench';
 import { mayTakeFocus } from '../nodetype/useFocusOnActivate';
 import { monoFont } from '../../theme';
@@ -57,7 +58,7 @@ function ConflictBanner({ name }: { name: string }) {
   return (
     <Alert
       severity="warning"
-      sx={{ borderRadius: 0, py: 0, flex: 'none', alignItems: 'center' }}
+      sx={{ borderRadius: 0, py: 0, flex: 'none', alignItems: 'center', '@media (pointer: coarse)': { flexWrap: 'wrap', '& .MuiButton-root': { minHeight: 44 } } }}
       action={
         <>
           <Button color="inherit" size="small" onClick={() => resolve('reload')}>
@@ -75,9 +76,12 @@ function ConflictBanner({ name }: { name: string }) {
 }
 
 function Editor({ name }: { name: string }) {
+  // the phone's own bars have its name, Compile and the actions (TouchBar); the YAML view has no way back there
+  const phone = useView((s) => s.form === 'phone');
   const [ui] = useState(createEditorUiStore);
   const canvas = useRef<GraphCanvasHandle>(null);
-  const [sourceOpen, setSourceOpen] = useState(() => sourceOpenGraphs.has(name));
+  const [sourceWanted, setSourceOpen] = useState(() => sourceOpenGraphs.has(name));
+  const sourceOpen = sourceWanted && !phone;
 
   const toggleSource = useCallback(() => {
     setSourceOpen((open) => {
@@ -150,19 +154,21 @@ function Editor({ name }: { name: string }) {
 
   return (
     <>
-      <GraphToolbar
-        graph={name}
-        sourceOpen={sourceOpen}
-        onToggleSource={toggleSource}
-        onFit={() => canvas.current?.fitView()}
-        onAddNode={() => canvas.current?.quickAdd()}
-        onTidy={() => canvas.current?.tidy()}
-        onCompile={compile}
-        onFocusCanvas={() => canvas.current?.focus()}
-      />
+      {!phone && (
+        <GraphToolbar
+          graph={name}
+          sourceOpen={sourceOpen}
+          onToggleSource={toggleSource}
+          onFit={() => canvas.current?.fitView()}
+          onAddNode={() => canvas.current?.quickAdd()}
+          onTidy={() => canvas.current?.tidy()}
+          onCompile={compile}
+          onFocusCanvas={() => canvas.current?.focus()}
+        />
+      )}
       <ConflictBanner name={name} />
       <Box ref={body} sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
-        <Box sx={{ position: 'absolute', inset: 0, visibility: sourceOpen ? 'hidden' : 'visible' }} aria-hidden={sourceOpen}>
+        <Box sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', visibility: sourceOpen ? 'hidden' : 'visible' }} aria-hidden={sourceOpen}>
           <ReactFlowProvider>
             <GraphCanvas ref={canvas} graph={name} ui={ui} />
           </ReactFlowProvider>

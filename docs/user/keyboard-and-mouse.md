@@ -118,6 +118,27 @@ at once (unless you are typing in a field). So does closing the sketch pad after
 | **Double-click** a node's thumbnail | Open the picture or sketch in the viewer (point at it for a larger preview) |
 | Click **▶** on a node | Play / pause its sound — one sound plays at a time |
 
+### By touch
+
+On a tablet, or when you use a finger on a touch screen, the canvas works like this. A bar with the main actions shows below
+it. The next mouse click brings the mouse's way back.
+
+| gesture | what it does |
+|---|---|
+| **Drag** with one finger | Pan, also when you start on a node |
+| **Pinch** | Zoom |
+| **Tap** a node / a wire | Select it; tap the empty canvas to clear |
+| **Drag** the selected node | Move it |
+| **Double-tap** a node | Edit its action in the Inspector (a subgraph node: open its graph) |
+| **Long press** | The menu of what is under your finger |
+| **Tap a port** of the selected node, or **Connect** in the bar | Choose what to wire it to from a list: tap a port to connect, tap it again to disconnect |
+
+With nothing selected the bar has **Add**, **Undo**, **Redo** and **Fit**. With a node selected it has **Edit**, **Connect**, **Ask**
+(the agent, about this node) and **More** (the node's menu, with **Delete**). With a wire selected it has **Delete wire**.
+
+On a phone the same bar is above the bottom bar of the [phone layout](editor.md#on-a-phone). In its message box Enter starts a new line; the
+arrow sends. The terminal has its own [keys and swipes](terminal-and-agents.md#on-a-phone-or-tablet).
+
 ### Wiring
 
 | gesture | what it does |
