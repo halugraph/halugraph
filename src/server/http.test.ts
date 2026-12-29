@@ -205,7 +205,7 @@ describe('project, state, bulk reads', () => {
   it('GET /api/state → full ServerState with the short HEAD sha', async () => {
     const res = await h.api.get('/api/state');
     expect(res.status).toBe(200);
-    expect(Object.keys(res.body).sort()).toEqual(['agent', 'assets', 'compiles', 'diagnostics', 'dialogs', 'head', 'log', 'notifications', 'pendingEvents', 'project', 'statuses']);
+    expect(Object.keys(res.body).sort()).toEqual(['agent', 'assets', 'compiles', 'diagnostics', 'dialogs', 'head', 'log', 'notifications', 'pendingEvents', 'project', 'statuses', 'tasks']);
     expect(res.body.head).toBe((await h.git.head())!.slice(0, 7));
     // (M3) the asset listing: the seeded example assets, sorted, with facts
     expect(res.body.assets).toEqual(await h.store.assets.list());

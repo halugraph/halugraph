@@ -1,5 +1,5 @@
 import type { Diagnostic } from '../../shared/types';
-import { makeCompile, makeDialog, makeProject, makeServerState, makeStatus } from '../test/fixtures';
+import { makeCompile, makeDialog, makeProject, makeServerState, makeStatus, makeTask } from '../test/fixtures';
 import {
   activeCompiles,
   allProblems,
@@ -18,6 +18,8 @@ import {
   dialogKind,
   waitingDialogs,
   liveActiveGraph,
+  openTasks,
+  tasksLabel,
 } from './selectors';
 
 const d = (id: string, severity: Diagnostic['severity'], source: Diagnostic['source'] = 'validator'): Diagnostic => ({
@@ -42,6 +44,18 @@ describe('busy', () => {
     for (const state of ['succeeded', 'failed', 'cancelled'] as const) {
       expect(isBusy(makeServerState({ compiles: [makeCompile('1', { state })] }))).toBe(false);
     }
+  });
+  it('(background tasks) is true while a task runs, not when it is blocked or ended', () => {
+    expect(isBusy(makeServerState({ tasks: [makeTask('t', { state: 'running' })] }))).toBe(true);
+    for (const state of ['blocked', 'done', 'failed', 'cancelled'] as const) expect(isBusy(makeServerState({ tasks: [makeTask('t', { state })] }))).toBe(false);
+    expect(isBusy(makeServerState({ tasks: [] }))).toBe(false);
+  });
+  it('(background tasks) openTasks: running and blocked; none without the field (an older server) or a state', () => {
+    const tasks = (['done', 'running', 'failed', 'blocked', 'cancelled'] as const).map((state) => makeTask(state, { state }));
+    expect(openTasks(makeServerState({ tasks })).map((t) => t.id)).toEqual(['running', 'blocked']);
+    expect(openTasks(makeServerState())).toEqual([]);
+    expect(openTasks(null)).toEqual([]);
+    expect([tasksLabel(1), tasksLabel(2)]).toEqual(['1 task', '2 tasks']);
   });
   it('lists busy statuses and active compiles', () => {
     const s = makeServerState({

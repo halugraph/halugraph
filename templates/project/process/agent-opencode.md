@@ -8,4 +8,4 @@ Lead agent only — a subagent ignores this file. `opencode.json` loads it (its 
 - **Permissions:** `opencode.json` allows the client, npm, node and everyday file commands, and refuses global,
   Python and browser installs and another agent's run; anything else asks the artist in your terminal tab, and
   the work waits for that answer.
-- **Subagents** run in the foreground only (`process/compile.md` Step 4).
+- **Subagents** run in the foreground only (`process/compile.md` Step 4): no halugraph background tasks.

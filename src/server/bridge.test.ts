@@ -699,7 +699,7 @@ describe('getState', () => {
     b.enqueue(message('x'));
     b.setStatus({ key: 'k', text: 't' });
     const s = b.getState();
-    expect(Object.keys(s).sort()).toEqual(['agent', 'diagnostics', 'dialogs', 'log', 'notifications', 'pendingEvents', 'statuses']);
+    expect(Object.keys(s).sort()).toEqual(['agent', 'diagnostics', 'dialogs', 'log', 'notifications', 'pendingEvents', 'statuses', 'tasks']);
     expect(s.pendingEvents).toBe(1);
     s.statuses[0].text = 'mutated';
     expect(b.getState().statuses[0].text).toBe('t');
@@ -1630,5 +1630,254 @@ describe('(agent compiles) turns per consumer (spec §5.6 “Compiles the agent 
         for (const k of consumers) expect(turnOf(b, k), `seed ${seed}, step ${step}, consumer ${k}`).toBe(model.get(k));
       }
     }
+  });
+});
+
+describe('(background tasks, spec §6.6) the hold, task events, turns', () => {
+  const X = '20261003-101500';
+  const compileEvent = (id: string): NewAgentEvent => ({
+    type: 'compile',
+    compileId: id,
+    graph: 'main',
+    paths: { root: 'r', input: 'i', app: 'a', build: 'b', latest: 'l', plan: 'p', log: 'g' },
+    diagnostics: [],
+    previewUrl: `/preview/${id}/`,
+    instructions: `compile ${id}`,
+  });
+  const name = (e: AgentEvent): string => (e.type === 'message' ? e.text : e.type === 'compile' || e.type === 'cancel' ? `${e.type} ${e.compileId}` : e.type === 'task' ? `task ${e.state}` : e.type);
+  const names = (b: AgentBridge) => b.peek().map(name);
+  const poll = async (b: AgentBridge): Promise<AgentEvent> => b.wait(0).promise;
+  const compileTask = (b: AgentBridge) => b.startTask({ title: 'Compile main', compileId: X }).id;
+
+  it('a queued compile event is held while a compile task is open: every other event passes it; the counts still have it', async () => {
+    const b = make();
+    const id = compileTask(b);
+    b.enqueue(compileEvent('next'));
+    expect((await poll(b)).type).toBe('timeout');
+    expect(b.pendingEvents).toBe(1);
+    expect(b.getState().pendingEvents).toBe(1);
+    b.enqueue(message('hi'));
+    b.enqueue({ type: 'cancel', compileId: 'other', instructions: 'c' });
+    const dialog = b.createDialog({ title: 'Q', markdown: '' });
+    b.answerDialog(dialog.id, 'OK');
+    b.updateTask(id, { text: 'q?', state: 'blocked' });
+    expect(names(b)).toEqual(['task blocked', 'compile next', 'hi', 'cancel other', 'answer']);
+    const got: string[] = [];
+    for (let i = 0; i < 5; i++) got.push(name(await poll(b)));
+    expect(got).toEqual(['task blocked', 'hi', 'cancel other', 'answer', 'timeout']);
+    expect(names(b)).toEqual(['compile next']); // blocked is still open
+    b.endTask(id, 'done', 'built', { event: true });
+    expect([name(await poll(b)), name(await poll(b))]).toEqual(['task done', 'compile next']);
+  });
+
+  it('a blocked wait does not get a held compile; a message wakes it; the end of the task serves blocked waits at once, in order', async () => {
+    const b = make();
+    const id = compileTask(b);
+    const first = b.wait(60_000).promise;
+    b.enqueue(compileEvent('next'));
+    expect(await state(first)).toBe('pending');
+    b.enqueue(message('hi'));
+    expect(name(await first)).toBe('hi');
+    const second = b.wait(60_000, { consumer: 'mcp:1' }).promise;
+    const third = b.wait(60_000, { consumer: 'mcp:2' }).promise;
+    b.endTask(id, 'failed', undefined, { event: true });
+    expect([name(await second), name(await third)]).toEqual(['task failed', 'compile next']);
+  });
+
+  it('dropping a task, or ending it without an event, releases the held compile to a blocked wait too', async () => {
+    for (const end of [(b: AgentBridge, id: string) => b.dropTask(id), (b: AgentBridge, id: string) => b.endTask(id, 'cancelled', undefined, { event: false })]) {
+      const b = make();
+      const id = compileTask(b);
+      const waiting = b.wait(60_000).promise;
+      b.enqueue(compileEvent('next'));
+      end(b, id);
+      expect(name(await waiting)).toBe('compile next');
+    }
+  });
+
+  it('a dead waiter never takes an event while a compile is held', async () => {
+    const b = make();
+    compileTask(b);
+    const dead = b.wait(60_000, { alive: () => false }).promise;
+    b.enqueue(compileEvent('next'));
+    b.enqueue(message('hi'));
+    expect(await state(dead)).toBe('pending');
+    expect(names(b)).toEqual(['compile next', 'hi']);
+  });
+
+  it('beforeCompiles places an event before the first queued compile, behind everything older', () => {
+    const b = make();
+    b.enqueue(message('a'));
+    b.enqueue(compileEvent('1'));
+    b.enqueue(message('b'));
+    b.enqueue(compileEvent('2'));
+    b.enqueue({ type: 'cancel', compileId: X, instructions: 'c' }, { beforeCompiles: true });
+    expect(names(b)).toEqual(['a', `cancel ${X}`, 'compile 1', 'b', 'compile 2']);
+    const empty = make();
+    empty.enqueue(message('a'));
+    empty.enqueue(message('b'), { beforeCompiles: true });
+    expect(names(empty)).toEqual(['a', 'b']);
+  });
+
+  it('a random run (seeded) with compile tasks opening and ending delivers every event exactly once, compiles in order; without tasks the order is that of a plain array', async () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      for (const withTasks of [true, false]) {
+        const rng = makeRng(seed);
+        const b = make();
+        const sent: string[] = [];
+        const got: string[] = [];
+        let task: string | null = null;
+        const note = (e: AgentEvent) => {
+          if (e.type === 'timeout' || e.type === 'task') return;
+          if (e.type === 'compile') expect(task, `seed ${seed}: a compile while a task is open`).toBeNull();
+          got.push(name(e));
+        };
+        for (let i = 0; i < 60; i++) {
+          const roll = rng.next();
+          if (roll < 0.25) sent.push(name(b.enqueue(message(`m${i}`))));
+          else if (roll < 0.5) sent.push(name(b.enqueue(compileEvent(`c${i}`))));
+          else if (withTasks && roll < 0.65) {
+            if (task) {
+              const ending: string = task;
+              task = null;
+              b.endTask(ending, 'done', 'x', { event: rng.next() < 0.5 });
+            } else task = b.startTask({ title: 't', compileId: `t${i}` }).id;
+          } else note(await poll(b));
+        }
+        if (task) {
+          const ending = task;
+          task = null;
+          b.endTask(ending, 'done', 'x', { event: true });
+        }
+        while (b.pendingEvents) note(await poll(b));
+        const label = `seed ${seed}, tasks ${withTasks}`;
+        if (!withTasks) expect(got, label).toEqual(sent);
+        else {
+          expect([...got].sort(), label).toEqual([...sent].sort());
+          for (const kind of ['m', 'compile']) expect(got.filter((n) => n.startsWith(kind)), label).toEqual(sent.filter((n) => n.startsWith(kind)));
+        }
+      }
+    }
+  });
+
+  it('one undelivered event per task: a new question replaces it, a resume withdraws it, the end replaces it; the same question queues none', async () => {
+    const b = make();
+    const { id } = b.startTask({ title: 'Reverb' });
+    b.updateTask(id, { text: 'one?', state: 'blocked' });
+    b.updateTask(id, { text: 'one?', state: 'blocked' });
+    expect(b.peek()).toHaveLength(1);
+    b.updateTask(id, { text: 'two?', state: 'blocked' });
+    expect(b.peek()).toMatchObject([{ type: 'task', taskId: id, title: 'Reverb', state: 'blocked', text: 'two?' }]);
+    b.updateTask(id, { text: 'Going on: two' });
+    expect(b.peek()).toEqual([]);
+    b.updateTask(id, { text: 'three?', state: 'blocked' });
+    b.updateTask(id, { text: 'finished', state: 'done' });
+    expect(names(b)).toEqual(['task done']);
+    b.updateTask(id, { text: 'finished', state: 'done' });
+    expect(b.pendingEvents).toBe(1);
+    // the text in both dialects
+    const ev = await poll(b);
+    expect(ev.instructions).toContain('tools/cmd/halugraph-client wait');
+    expect(b.inDialect(ev, 'mcp').instructions).toContain('wait_for_event');
+  });
+
+  it('the agent’s own cancelled queues nothing and withdraws a queued question; the user’s cancel queues one event', () => {
+    const b = make();
+    const own = b.startTask({ title: 'a' }).id;
+    b.updateTask(own, { text: 'q?', state: 'blocked' });
+    b.updateTask(own, { text: 'not needed', state: 'cancelled' });
+    expect(b.peek()).toEqual([]);
+    const theirs = b.startTask({ title: 'b' }).id;
+    expect(b.cancelTask(theirs)).toBe(true);
+    expect(b.cancelTask(theirs)).toBe(false);
+    expect(b.peek()).toMatchObject([{ type: 'task', taskId: theirs, state: 'cancelled' }]);
+    expectStoreError(() => b.updateTask(theirs, { text: 'x' }), 409, /was cancelled/);
+    expect(b.tasks().map((t) => t.state)).toEqual(['cancelled', 'cancelled']);
+  });
+
+  it('isCurrentTaskEvent: only the task’s newest event may go back to the queue', async () => {
+    const b = make();
+    const { id } = b.startTask({ title: 'a' });
+    b.updateTask(id, { text: 'q?', state: 'blocked' });
+    const question = (await poll(b)) as Extract<AgentEvent, { type: 'task' }>;
+    expect(b.isCurrentTaskEvent(question)).toBe(true);
+    b.updateTask(id, { text: 'going on' });
+    expect(b.isCurrentTaskEvent(question)).toBe(false);
+    b.updateTask(id, { text: 'r', state: 'done' });
+    const done = (await poll(b)) as typeof question;
+    expect(b.isCurrentTaskEvent(done)).toBe(true);
+    expect(b.isCurrentTaskEvent(question)).toBe(false);
+    expect(b.isCurrentTaskEvent({ ...done, taskId: 'task-00000000' })).toBe(false);
+  });
+
+  it('a task started in a turn reopens it with the same count, for whoever receives its event; one with a compile, or started outside a turn, does not', async () => {
+    const b = make();
+    const outside = b.startTask({ title: 'outside' }).id;
+    const ev = b.enqueue(message('add a reverb and compile'));
+    await poll(b);
+    b.reserveTurnRequest(ev.id)!('20261003-111111');
+    const inTurn = b.startTask({ title: 'reverb' }).id;
+    const compiling = compileTask(b);
+    expect((await poll(b)).type).toBe('timeout');
+    expect(b.turn()).toBeNull();
+    b.updateTask(inTurn, { text: 'done', state: 'done' });
+    await b.wait(0, { consumer: 'mcp:9' }).promise;
+    expect(b.turn('mcp:9')).toMatchObject({ messageId: ev.id, requested: ['20261003-111111'] });
+    expect(b.turn()).toBeNull();
+    for (const finish of [() => b.endTask(compiling, 'done', 'x', { event: true }), () => void b.updateTask(outside, { text: 'x', state: 'done' })]) {
+      finish();
+      expect((await poll(b)).type).toBe('task');
+      expect(b.turn()).toBeNull();
+    }
+  });
+
+  it('an update is a log line with the ids of its task, whatever the lead works on; nothing changed → no line; ends → no line', async () => {
+    const b = make();
+    const id = compileTask(b);
+    const plain = b.startTask({ title: 'x' }).id;
+    b.setAgentCompile('another');
+    b.updateTask(id, { text: 'Read main' });
+    b.updateTask(id, { text: 'Read main' });
+    b.updateTask(id, { text: 'q?', state: 'blocked' });
+    b.updateTask(plain, { text: 'working' });
+    b.updateTask(plain, { text: 'finished', state: 'done' });
+    b.log({ text: 'mine' });
+    expect(b.getState().log.map(({ text, level, source, compileId, taskId }) => ({ text, level, source, compileId, taskId }))).toEqual([
+      { text: 'Read main', level: 'info', source: 'agent', compileId: X, taskId: id },
+      { text: 'q?', level: 'warning', source: 'agent', compileId: X, taskId: id },
+      { text: 'working', level: 'info', source: 'agent', compileId: undefined, taskId: plain },
+      { text: 'mine', level: 'info', source: 'agent', compileId: 'another', taskId: undefined },
+    ]);
+  });
+
+  it('releaseCompile unties the lines and every consumer from that compile only', () => {
+    const b = make();
+    b.setAgentCompile('other', 'mcp:1');
+    b.setAgentCompile(X, 'cli');
+    b.releaseCompile(X);
+    expect([b.workingOn('cli'), b.workingOn('mcp:1')]).toEqual([null, 'other']);
+    expect(b.log({ text: 'x' }).compileId).toBeUndefined();
+  });
+
+  it('every change of a task is broadcast; shutdown answers waits with shutdown and queues no task event', async () => {
+    const b = make();
+    let changes = 0;
+    b.on('change', () => changes++);
+    const changed = (fn: () => unknown) => {
+      const before = changes;
+      fn();
+      expect(changes).toBeGreaterThan(before);
+    };
+    let id = '';
+    changed(() => (id = b.startTask({ title: 'a' }).id));
+    changed(() => b.updateTask(id, { text: 'x' }));
+    changed(() => b.cancelTask(id));
+    changed(() => (id = b.startTask({ title: 'b' }).id));
+    changed(() => b.dropTask(id));
+    await poll(b);
+    b.startTask({ title: 'c' });
+    b.shutdown();
+    expect((await poll(b)).type).toBe('shutdown');
+    expect(b.pendingEvents).toBe(0);
   });
 });

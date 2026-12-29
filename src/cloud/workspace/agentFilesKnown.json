@@ -133,6 +133,12 @@
      ]
     },
     {
+     "id": "5dec98a0f34622d8f68066238583519bbf98e733",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
+    {
      "id": "77490177f4b294a3f0bce2fa02b0d1c9a4c73c2c",
      "lines": [
       "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
@@ -185,22 +191,26 @@
   },
   "process/agent-claude-code.md": {
    "ids": [
+    "cac007360a89dc161c3b05ed1d1ed978e783c6b4",
     "df9b9cfadcc7b814007083c05270f17bb6d7ef39"
    ]
   },
   "process/agent-codex.md": {
    "ids": [
-    "533f6561c8ca6f948a9d334c27a8f628becc505f"
+    "533f6561c8ca6f948a9d334c27a8f628becc505f",
+    "9bb209ec20eaa9c341ad4569f8a87aaeea67d1d9"
    ]
   },
   "process/agent-opencode.md": {
    "ids": [
     "5cb298ab9dc8d450bcbdb0e4bd2cc90fd1f432c0",
+    "87c5601fca61d29209b431607c78156d35f781de",
     "e6132205146c12f32236ff6e3d8da634f9c45f6a"
    ]
   },
   "process/client.md": {
    "ids": [
+    "1ba50548a9a76edbf551d5e61134f23e4677dc3d",
     "5cde1d22a8077c7946bb3b812bae1b04f3a330ae",
     "91178a80875b7de31005ac0705f46f845d5be1f2"
    ]
@@ -211,6 +221,7 @@
     "0de6cee72ea243c88296eeedb0a86871f14e8199",
     "12a48236205dfc7ee080dad58fcf733d15a6f2c7",
     "1342f085b85c4391c665da9b9ab813a9aa9f4b48",
+    "2498bb67422ada80ec823a919ac0de126e565563",
     "3f0c971dc98a6123c2cff16190e2ae9a7a47fd01",
     "67f90340a1c4d51987ca34f882e1fac0ae7ecba2",
     "7b529421cac7906a803c0fd54f18d226146f4b70",
@@ -306,6 +317,7 @@
   "tools/cmd/halugraph-client": {
    "ids": [
     "45766f6f42e9c5ed004c91ea4265934e341139b9",
+    "4651122f85d73e7f4b0dc03359258d637ee1974b",
     "4b834a37b961646f621a43f15112534e4246f206",
     "5ea5c710237764f274ae72a007257cdb86c5fecd",
     "c6896977eac4e83b41ee354abf22c671d398011a",
@@ -335,6 +347,7 @@
     "5b6b31aab21724f01f3cb33b7810f6e57ce12d0d",
     "602167f14272dd7ef236ef9fd7a128ef0e9fc364",
     "60d1e152e36a2afc63efa9e9d8bae9b59ba16d08",
+    "77663a547aa13c29c104f2bc4c703b9eb2732608",
     "8db38b86377336d72dfee1e0b40da967c21e84df",
     "9bb631c431d701932cd0bff9113cfef206d8a241",
     "c112f79575bcc4546bb51b92f28831e38a22a70d",
@@ -346,6 +359,7 @@
     "39748f4f42f968641b8cebcdb49c7af700c59332",
     "60b2ce68cb1fb302a0f268e55e9389389c20afd2",
     "6f42483ca64e79eb468895c7ff6833f5a6870876",
+    "80527cbc24d16acc0c8abf325a6869c149f7a09f",
     "bda25acb726188d685e3c30921bf3ec5d00c916f",
     "f165b39682a9dfc2e1b8473255a6427cc1677bd3"
    ]

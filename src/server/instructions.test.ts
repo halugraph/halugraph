@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Diagnostic, ProjectInfo } from '../shared/types';
+import type { AgentTask, Diagnostic, ProjectInfo } from '../shared/types';
 import { AgentBridge } from './bridge';
 import { compilePaths } from './compiles';
 import { startServer } from './server';
@@ -27,6 +27,10 @@ import {
   isPlaywrightVersion,
   messageInstructions,
   shutdownInstructions,
+  taskInstructions,
+  taskShowInstructions,
+  taskStartedInstructions,
+  taskWorkerPrompt,
   timeoutInstructions,
 } from './instructions';
 
@@ -601,6 +605,8 @@ const UPDATE_LINE_PREFIXES = ['   Keep the artist posted (', '   Also post an up
  * deliberate update of the pins' filter (not of the digests), as the compile updates did before.
  */
 const GUIDELINE_LINE_PREFIXES = ['   Big or heavy work (', '   Split by subgraph first (', '   Each subagent gets ', '   Test light: '];
+/** *(background tasks, spec §6.6)* The hand-over line of the compile and of the message text (only with `tasks: true`). */
+const HAND_OVER_LINE_PREFIXES = ['Can you start an agent that runs in the background (', '   Work of more than about two minutes, when you can start an agent '];
 function withoutUpdateLines(text: string): string {
   return text
     .split('\n')
@@ -611,7 +617,7 @@ function withoutUpdateLines(text: string): string {
 function withoutAddedLines(text: string): string {
   return withoutUpdateLines(text)
     .split('\n')
-    .filter((l) => !GUIDELINE_LINE_PREFIXES.some((p) => l.startsWith(p)))
+    .filter((l) => ![...GUIDELINE_LINE_PREFIXES, ...HAND_OVER_LINE_PREFIXES].some((p) => l.startsWith(p)))
     .join('\n');
 }
 
@@ -620,7 +626,7 @@ function withoutAddedLines(text: string): string {
  * project server older than Preview access), in both dialects. Pinned below by digest, taken before Preview
  * access changed the hosted texts: local texts stay byte for byte what they were (spec §13.7 "Agent texts").
  */
-function textsWithoutLocalPreview(): Record<string, string> {
+function textsWithoutLocalPreview(tasks?: boolean): Record<string, string> {
   const local: ProjectInfo = { root: '/home/artist/my synth', hlg: { halugraph: '0.1.0', name: 'Synth ✨', description: '', main: 'main' }, version: '0.1.0', url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', socket: null, pid: 1 };
   const oldHosted: ProjectInfo = {
     ...local,
@@ -630,17 +636,18 @@ function textsWithoutLocalPreview(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const dialect of ['cli', 'mcp'] as const) {
     const event = (extra: Partial<Parameters<typeof compileInstructions>[0]> = {}) => ({ compileId: ID, graph: 'synth/voice', paths: compilePaths(ID), diagnostics: [], previewUrl: `/preview/${ID}/`, ...extra });
-    out[`${dialect} compile, no context`] = compileInstructions(event(), { dialect });
-    out[`${dialect} compile, url only`] = compileInstructions(event(), { dialect, url: local.url, root: local.root });
+    out[`${dialect} compile, no context`] = compileInstructions(event(), { tasks, dialect });
+    out[`${dialect} compile, url only`] = compileInstructions(event(), { tasks, dialect, url: local.url, root: local.root });
     out[`${dialect} compile, local preview origin, previous, problems, attachments`] = compileInstructions(event({ previous: PREV, diagnostics: [diag(1, 'warning'), diag(2, 'error', { graph: 'main', node: 'osc1' })] }), {
+      tasks,
       dialect,
       url: local.url,
       previewBaseUrl: local.previewBaseUrl,
       root: local.root,
       attachments: { reference: 2, embed: 1 },
     });
-    out[`${dialect} compile, seeded`] = compileInstructions(event({ previous: PREV, seededFrom: PREV }), { dialect, url: local.url, previewBaseUrl: local.previewBaseUrl });
-    out[`${dialect} compile, hosted without a local preview address`] = compileInstructions(event(), { dialect, url: oldHosted.url, previewBaseUrl: oldHosted.previewBaseUrl, root: oldHosted.root });
+    out[`${dialect} compile, seeded`] = compileInstructions(event({ previous: PREV, seededFrom: PREV }), { tasks, dialect, url: local.url, previewBaseUrl: local.previewBaseUrl });
+    out[`${dialect} compile, hosted without a local preview address`] = compileInstructions(event(), { tasks, dialect, url: oldHosted.url, previewBaseUrl: oldHosted.previewBaseUrl, root: oldHosted.root });
     for (const agentName of ['Claude Code', 'Codex', undefined]) {
       out[`${dialect} hello ${agentName}, nothing pending`] = helloInstructions({ project: local, pendingEvents: 0, agentName, dialect });
       out[`${dialect} hello ${agentName}, pending and dialogs`] = helloInstructions({ project: local, pendingEvents: 2, openDialogs: 1, agentName, dialect });
@@ -685,6 +692,10 @@ describe('(M7) Preview access: local texts are unchanged', () => {
     const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(withoutAddedLines(t))]));
     for (const [k, digest] of Object.entries(PINNED)) expect(digests[k], `${k} changed:\n${texts[k]}`).toBe(digest);
     expect(digests).toEqual(PINNED);
+    // *(background tasks)* with the task commands: one hand-over line in every compile text, nothing else
+    const withTasks = textsWithoutLocalPreview(true);
+    for (const [k, t] of Object.entries(withTasks)) expect(t.split('\n').length - texts[k].split('\n').length, k).toBe(k.includes(' compile') ? 1 : 0);
+    expect(Object.fromEntries(Object.entries(withTasks).map(([k, t]) => [k, sha256(withoutAddedLines(t))]))).toEqual(PINNED);
   });
 });
 
@@ -1375,5 +1386,219 @@ describe('(agent compiles) the message text gains step 4; the answer to a reques
       'mcp server instructions': '6da53d899ccb55208b1b765b4ff729cb2f2a5074cfd14c34c045cc2c93503738',
     };
     expect(Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(t)]))).toEqual(PINNED);
+  });
+});
+
+describe('(background tasks) the texts of spec §6.6, in both dialects', () => {
+  const T = 'task-0a1b2c3d';
+  const p = compilePaths(ID);
+  const task = (over: Partial<AgentTask> = {}) => ({ id: T, title: 'Add a reverb', state: 'running' as const, ...over });
+  const event = (extra: Partial<Parameters<typeof compileInstructions>[0]> = {}) => ({ compileId: ID, graph: 'main', paths: p, diagnostics: [diag(1)], previewUrl: `/preview/${ID}/`, ...extra });
+  const W = {
+    cli: {
+      wait: `${CLIENT} wait`,
+      ready: `${CLIENT} status agent "Ready" --state idle`,
+      show: `${CLIENT} task show ${T}`,
+      update: `${CLIENT} task update ${T} "<what you did>; <what comes next>" --progress <0..1>`,
+      blocked: `${CLIENT} task update ${T} "<the question, with the choices>" --state blocked`,
+      resume: `${CLIENT} task update ${T} "Going on: <the decision>"`,
+      end: (id: string, s: string) => `${CLIENT} task update ${id} "<the result in one line>" --state ${s}`,
+      askLater: `${CLIENT} ask "<question>" --timeout 0`,
+      prompt: (id: string) => `You are the background worker of halugraph task ${id}. Skip AGENTS.md's startup and wait loop. First run ${CLIENT} task show ${id} and do what its "instructions" say.`,
+      notify: `${CLIENT} notify`,
+      dialog: `${CLIENT} dialog`,
+      done: 'compile done',
+      startCompile: `${CLIENT} task start "Compile main" --compile ${ID}`,
+      startWork: `${CLIENT} task start "<what it does>"`,
+      compileFailed: `${CLIENT} compile done <its id> --failed --summary "<why>"`,
+    },
+    mcp: {
+      wait: 'wait_for_event',
+      ready: 'set_status {"key":"agent","text":"Ready","state":"idle"}',
+      show: `task_show {"id":"${T}"}`,
+      update: `task_update {"id":"${T}","text":"<what you did>; <what comes next>","progress":0.5}`,
+      blocked: `task_update {"id":"${T}","text":"<the question, with the choices>","state":"blocked"}`,
+      resume: `task_update {"id":"${T}","text":"Going on: <the decision>"}`,
+      end: (id: string, s: string) => `task_update {"id":"${id}","text":"<the result in one line>","state":"${s}"}`,
+      askLater: 'ask_user {"question":"<question>","timeout_s":0}',
+      prompt: (id: string) => `You are the background worker of halugraph task ${id}. Skip AGENTS.md's startup and wait loop. First call the halugraph tool task_show {"id":"${id}"} and do what its "instructions" say.`,
+      notify: 'notify',
+      dialog: 'show_dialog',
+      done: 'compile_done',
+      startCompile: `task_start {"title":"Compile main","compile_id":"${ID}"}`,
+      startWork: 'task_start {"title":"<what it does>"}',
+      compileFailed: 'compile_done {"id":"<its id>","failed":true,"summary":"<why>"}',
+    },
+  };
+  const DIALECTS = ['cli', 'mcp'] as const;
+
+  it('the hand-over lines: where they stand, exactly; nothing without `tasks`', () => {
+    for (const dialect of DIALECTS) {
+      const w = W[dialect];
+      const without = compileInstructions(event(), { dialect }).split('\n');
+      const compile = compileInstructions(event(), { dialect, tasks: true }).split('\n');
+      const at = dialect === 'mcp' ? 2 : 1;
+      expect(compile[at]).toBe(
+        `Can you start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot)? Then do not do the steps below yourself: ${w.startCompile}, do what it answers, and you are free for the artist again. Otherwise do them yourself:`,
+      );
+      expect(compile.filter((_, i) => i !== at)).toEqual(without);
+      const plain = messageInstructions({ text: 'x' }, { dialect }).split('\n');
+      const message = messageInstructions({ text: 'x' }, { dialect, tasks: true }).split('\n');
+      const m = message.findIndex((l) => l.startsWith('2. ')) + 1;
+      expect(message[m]).toBe(
+        `   Work of more than about two minutes, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): ${w.startWork}, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`,
+      );
+      expect(message.filter((_, i) => i !== m)).toEqual(plain);
+    }
+  });
+
+  it('the worker prompt and the answer of task start, with and without a compile', () => {
+    for (const dialect of DIALECTS) {
+      const w = W[dialect];
+      expect(taskWorkerPrompt(T, { dialect })).toBe(w.prompt(T));
+      const said = `${dialect === 'mcp' ? 'notify {"message":"<answer>"}' : `${CLIENT} notify "<answer>"`} (what you started), `;
+      const lines = [
+        `Task ${T} is open. Start one agent in the background now with this prompt:`,
+        w.prompt(T),
+        'Add to the prompt: what to do, which files it may write (no file another task writes) and what the result must be. A workflow: give every phase this prompt; only the last one ends the task.',
+        `Then: ${said}${w.ready}, and call ${w.wait} at once — do not wait for the agent. Its result or its question comes as a task event.`,
+        `Could not start it? Do the work yourself as ${w.show} says, but you stay the lead: talk to the user yourself, and where it says to end your turn, update agents/memory.md and call ${w.wait} again.`,
+      ];
+      expect(taskStartedInstructions(task(), { dialect })).toBe(lines.join('\n'));
+      expect(taskStartedInstructions(task({ compileId: ID }), { dialect })).toBe(lines.filter((_, i) => i !== 2).join('\n').replace(said, ''));
+    }
+  });
+
+  it('the brief of a worker without a compile; its last report; an ended task', () => {
+    for (const dialect of DIALECTS) {
+      const w = W[dialect];
+      const head = `You are the background worker of task ${T} "Add a reverb".`;
+      const rest = [
+        'Never call hello, wait, events, ask, dialog, notify, status, compile request or task start (or their MCP tools), and do not write agents/memory.md: the lead does that.',
+        `Report with ${w.update} — one plain line per step, before a command that may take a minute or more, and at least every 10 tool calls.`,
+        `A decision only the user can make: ${w.blocked}, then end your turn. Someone goes on from your files.`,
+        'A call refused because the task or the compile was cancelled: stop at once and end your turn.',
+        `Write only the files you were given. When you are finished: ${w.end(T, 'done')} (or "failed", with the reason), then end your turn.`,
+      ];
+      expect(taskShowInstructions(task(), { dialect })).toBe([head, ...rest].join('\n'));
+      expect(taskShowInstructions(task({ state: 'blocked', text: 'Hall or plate?' }), { dialect })).toBe([`${head} Its last report (blocked): Hall or plate?`, ...rest].join('\n'));
+      for (const state of ['done', 'failed', 'cancelled'] as const) expect(taskShowInstructions(task({ state, compileId: ID }), { dialect })).toBe(`Task ${T} has ended (${state}). Nothing more to do: a background worker ends its turn; the lead goes on with its loop.`);
+    }
+  });
+
+  it('the brief of a compile worker: go on from earlier files, then the compile text in its worker form; without the event’s fields, compile.md', () => {
+    for (const dialect of DIALECTS) {
+      const ctx = { url: 'http://127.0.0.1:4747/' };
+      const lines = taskShowInstructions(task({ compileId: ID }), { dialect, compile: { graph: 'main', text: { fields: event(), ctx } } }).split('\n');
+      expect(lines[5]).toBe(`If ${p.plan} or ${p.app}/ already hold an earlier worker's work on this compile, go on from it.`);
+      expect(lines.slice(6).join('\n')).toBe(compileInstructions(event(), { ...ctx, dialect, worker: T }));
+      expect(taskShowInstructions(task({ compileId: ID }), { dialect, compile: { graph: 'main' } }).split('\n').slice(6)).toEqual([`Build compile ${ID} of graph "main": follow process/compile.md, its paragraph "In the background" included.`]);
+    }
+  });
+
+  it('the worker form is the compile text with exactly these lines changed (local and hosted)', () => {
+    for (const dialect of DIALECTS) {
+      for (const extra of [{}, { localPreviewBaseUrl: 'http://127.0.0.1:41234/preview/', playwrightVersion: '1.61.1' }]) {
+        const w = W[dialect];
+        const base = { dialect, url: 'http://127.0.0.1:4747/', ...extra };
+        const normal = compileInstructions(event({ previous: PREV }), base).split('\n');
+        const worker = compileInstructions(event({ previous: PREV }), { ...base, worker: T }).split('\n');
+        expect(compileInstructions(event({ previous: PREV }), { ...base, worker: T, tasks: true }).split('\n')).toEqual(worker);
+        const gone = normal.filter((l) => !worker.includes(l));
+        const added = worker.filter((l) => !normal.includes(l));
+        const start = (l: string) => l.slice(0, 24);
+        expect(gone.map(start)).toEqual(
+          [
+            'The user asked you to compile',
+            `1. Start now: ${dialect === 'mcp' ? 'compile_start' : CLIENT}`,
+            `   then: ${dialect === 'mcp' ? 'set_status {"key"' : CLIENT}`,
+            '   Keep the artist posted (',
+            '   Review the graph per process',
+            '   Big or heavy work (about',
+            '   Each subagent gets a disjoint',
+            '   Report progress as you go:',
+            '10. Update agents/memory.md, ',
+            `If ${dialect === 'mcp' ? 'list_events shows a cancel' : CLIENT}`,
+          ].map(start),
+        );
+        const of = (prefix: string) => normal.find((l) => l.startsWith(prefix))!;
+        expect(added).toEqual([
+          `Build compile ${ID} of graph "main". Follow process/compile.md step by step; the essentials:`,
+          "1. The compile is already started; the status lines are the lead's.",
+          of('   Keep the artist posted').replace(dialect === 'mcp' ? 'log {"text":"<what you did>; <what comes next>"}' : `${CLIENT} log "<what you did>; <what comes next>"`, () => w.update),
+          `   Review the graph per process/review.md. Fatal problems: ask with ${w.blocked} and end your turn or fail the compile.`,
+          '   Big or heavy work that splits cleanly (process/compile.md Step 4): use subagents only if agents/memory.md (User preferences) says in parallel and you can start them. Otherwise write the modules one by one, and if a split would have helped, say so in the summary.',
+          of('   Each subagent gets').replace(`and peek at ${dialect === 'mcp' ? 'list_events' : `${CLIENT} events`} (on a cancel, stop them first)`, '(when an update is refused, stop them first)'),
+          `10. Do not write agents/memory.md: put what the next compile should know into ${p.plan}. After ${w.done} the task has ended too: end your turn.`,
+          `If a call is refused because the compile was cancelled, stop immediately and do not call ${w.done}.`,
+        ]);
+      }
+    }
+  });
+
+  it('the worker’s brief names no command of the lead', () => {
+    const compile = { graph: 'main', text: { fields: event({ previous: PREV, seededFrom: PREV }), ctx: { attachments: { reference: 1, embed: 1 }, localPreviewBaseUrl: 'http://127.0.0.1:41234/preview/' } } };
+    const cli = taskShowInstructions(task({ compileId: ID }), { compile });
+    expect(cli).not.toMatch(/halugraph-client (wait|ask|status|log|events|dialog|notify|hello|compile (start|request|progress)|task start)\b/);
+    const mcp = taskShowInstructions(task({ compileId: ID }), { dialect: 'mcp', compile });
+    expect(mcp).not.toMatch(/\b(wait_for_event|ask_user|set_status|list_events|show_dialog|compile_start|compile_request|compile_progress|task_start)\b/);
+    expect(mcp).not.toMatch(/\b(log|notify|hello) \{/);
+    expect(mcp.split(MCP_PROCESS_NOTE).join('')).not.toContain(CLIENT);
+  });
+
+  it('task events: blocked, done, failed (with and without a compile), cancelled; without a text a full stop', () => {
+    for (const dialect of DIALECTS) {
+      const w = W[dialect];
+      const text = (over: Partial<AgentTask>) => taskInstructions(task(over), { dialect });
+      expect(text({ state: 'blocked', text: 'Hall or plate?' })).toBe(
+        [
+          `Task ${T} "Add a reverb" needs a decision: Hall or plate?`,
+          `1. If the graph, the conversation or agents/memory.md already answers it, decide. Otherwise ${w.askLater} (add choices), then call ${w.wait}: the answer comes as an answer event.`,
+          `2. With the decision: ${w.resume}, then let its agent go on, or start another one in the background with this prompt: ${w.prompt(T)} Add to the prompt again: what to do, which files it may write, what the result must be and what is already done.`,
+          `3. Call ${w.wait} again.`,
+        ].join('\n'),
+      );
+      expect(text({ state: 'blocked', compileId: ID, text: 'x' })).not.toContain('Add to the prompt again');
+      const closed = `If you closed it yourself there is nothing to do. Then call ${w.wait} again.`;
+      expect(text({ state: 'done', text: 'Reverb added' })).toBe(
+        [
+          `Task ${T} "Add a reverb" is done: Reverb added`,
+          `Check the result, tell the user in one or two sentences (${w.notify} or ${w.dialog}) and update agents/memory.md. If the user's message also asked for a compile, request it now.`,
+          closed,
+        ].join('\n'),
+      );
+      expect(text({ state: 'failed', text: 'No room' })).toBe([`Task ${T} "Add a reverb" failed: No room`, 'Tell the user what failed and what they can do, or start a new task if you can fix the cause.', closed].join('\n'));
+      expect(text({ state: 'done' }).split('\n')[0]).toBe(`Task ${T} "Add a reverb" is done.`);
+      for (const state of ['done', 'failed'] as const) {
+        const second = `halugraph has already told the user: do not repeat it. Note in agents/memory.md what should hold next time (agents/compiles/${ID}/plan.md has the details), then call ${w.wait} again.`;
+        expect(text({ state, compileId: ID, text: 'Built it' })).toBe(`Compile ${ID} is finished (task ${T}, ${state}): Built it\n${second}`);
+        expect(text({ state, compileId: ID })).toBe(`Compile ${ID} is finished (task ${T}, ${state}).\n${second}`);
+      }
+      expect(text({ state: 'cancelled' })).toBe(`The user cancelled task ${T} "Add a reverb". Stop the agent that works on it now, if it still runs. Leave its files as they are. Then call ${w.wait} again.`);
+      if (dialect === 'mcp') for (const state of ['blocked', 'done', 'failed', 'cancelled'] as const) expect(text({ state })).not.toContain(CLIENT);
+    }
+  });
+
+  it('cancel of a compile a worker builds: one more line after the first', () => {
+    for (const dialect of DIALECTS) {
+      const lines = cancelInstructions(ID, { dialect, task: T }).split('\n');
+      expect(lines[1]).toBe(`It was being built in the background (task ${T}): stop that agent first.`);
+      expect(lines.filter((_, i) => i !== 1).join('\n')).toBe(cancelInstructions(ID, { dialect }));
+    }
+  });
+
+  it('hello with open tasks: one line, before the MCP note; without: unchanged', () => {
+    const project: ProjectInfo = { root: '/r', hlg: { halugraph: '0.1.0', name: 'P', description: '', main: 'main' }, version: '0.1.0', url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', socket: null, pid: 1 };
+    for (const dialect of DIALECTS) {
+      const w = W[dialect];
+      const plain = helloInstructions({ project, pendingEvents: 1, dialect });
+      expect(helloInstructions({ project, pendingEvents: 1, openTasks: [], dialect })).toBe(plain);
+      const lines = helloInstructions({ project, pendingEvents: 1, openTasks: [task(), { id: 'task-11111111', title: 'Compile main', state: 'blocked', compileId: ID }], dialect }).split('\n');
+      const at = lines.length - (dialect === 'mcp' ? 2 : 1);
+      expect(lines[at]).toBe(
+        `Still open in the background: ${T} "Add a reverb" (running); task-11111111 "Compile main" (blocked, compile ${ID}). If the agent of one no longer runs, start another one with this prompt (its id in place of <id>): ${w.prompt('<id>')} — or close the task: ${w.end('<id>', 'failed')}, for a compile ${w.compileFailed}. For a task without a compile add to the prompt again what to do, which files it may write, what the result must be and what is already done; close it if you no longer know that. Later compile events wait while a compile task is open.`,
+      );
+      expect(lines.filter((_, i) => i !== at).join('\n')).toBe(plain);
+    }
   });
 });

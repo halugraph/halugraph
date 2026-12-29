@@ -10,8 +10,13 @@
  * without a record (a deleted compile) at its newest line. The compile's done notification is folded into the
  * card (the reverse of the 5 s rule for untagged server lines). `timelineEntryIds` lists what counts as "new"
  * for stick-to-bottom: every item, plus the lines of live cards.
+ *
+ * *(background tasks, spec §6.6)* A task without a compile is one **task card** holding the log lines with its
+ * `taskId`: while open it stands after every ended or ordinary item (by its start) and before the live compile cards,
+ * ended it is anchored at `finishedAt`. A task with a compile has no card of its own: the compile's card carries it
+ * while it is open. Lines of a task the server no longer lists are ordinary lines.
  */
-import type { CompileRecord, DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
+import type { AgentTask, CompileRecord, DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
 
 /** A dialog that is no longer open (answered or cancelled), as remembered by the panel. */
 export interface ClosedDialog {
@@ -34,13 +39,29 @@ export interface CompileItem {
   record?: CompileRecord;
   /** The server's `Build <id> ready / failed` line, which the card's outcome shows instead of a row. */
   doneId?: string;
+  /** *(background tasks)* The open task that builds this compile. */
+  task?: AgentTask;
+}
+
+/** *(background tasks)* One task without a compile and its updates (spec §7.5 "task card"). */
+export interface TaskItem {
+  kind: 'task';
+  id: `task:${string}`;
+  /** Open: when it started. Ended: `finishedAt`. */
+  at: number;
+  task: AgentTask;
+  /** The task is running or blocked. */
+  live: boolean;
+  /** Oldest first. */
+  entries: LogEntry[];
 }
 
 export type TimelineItem =
   | { kind: 'log'; id: string; at: number; entry: LogEntry }
   | { kind: 'notification'; id: string; at: number; entry: NotificationEntry }
   | { kind: 'dialog'; id: string; at: number; dialog: DialogEntry }
-  | CompileItem;
+  | CompileItem
+  | TaskItem;
 
 /** A server log line within this window of a notification with the same text is a duplicate. */
 const DUPLICATE_WINDOW_MS = 5000;
@@ -50,6 +71,8 @@ function time(iso: string | undefined): number {
   const t = Date.parse(iso);
   return Number.isNaN(t) ? -Infinity : t;
 }
+
+const isOpen = (task: AgentTask) => task.state === 'running' || task.state === 'blocked';
 
 function isLive(record: CompileRecord | undefined): boolean {
   return record?.state === 'queued' || record?.state === 'running';
@@ -71,13 +94,22 @@ function liveOrder(a: CompileItem, b: CompileItem): number {
 /**
  * Merge everything into one list, oldest first (stable for equal times). With `compiles` (the server's
  * records), compile cards of queued / running compiles are live and come last; without it nothing is live.
+ * `tasks`: the server's background tasks (absent from an older server).
  */
-export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[], closed: ClosedDialog[], compiles?: readonly CompileRecord[]): TimelineItem[] {
+export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[], closed: ClosedDialog[], compiles?: readonly CompileRecord[], tasks: readonly AgentTask[] = []): TimelineItem[] {
   const notes = notifications.map((n) => ({ id: n.id, text: n.message.trim(), at: time(n.createdAt) }));
   const nearNote = (text: string, at: number) => notes.find((n) => n.text === text && Math.abs(n.at - at) <= DUPLICATE_WINDOW_MS);
   const records = new Map((compiles ?? []).map((r) => [r.id, r]));
   const folded = new Set<string>();
   const cards = new Map<string, CompileItem>();
+  const taskCards = new Map<string, TaskItem>();
+  const taskOfCompile = new Map<string, AgentTask>();
+  for (const task of tasks) {
+    if (!task.compileId) {
+      const live = isOpen(task);
+      taskCards.set(task.id, { kind: 'task', id: `task:${task.id}`, at: time(live ? task.startedAt : (task.finishedAt ?? task.updatedAt)), task, live, entries: [] });
+    } else if (isOpen(task)) taskOfCompile.set(task.compileId, task);
+  }
   // [item, input index, is a card] — cards sort after other items of the same time (they left the live slot then)
   const items: { item: TimelineItem; i: number; card: boolean }[] = [];
   for (const entry of log) {
@@ -87,6 +119,8 @@ export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[
       let card = cards.get(compileId);
       if (!card) {
         card = { kind: 'compile', id: `compile:${compileId}`, at, compileId, live: compiles ? isLive(records.get(compileId)) : false, entries: [], record: records.get(compileId) };
+        const task = taskOfCompile.get(compileId);
+        if (task) card.task = task;
         cards.set(compileId, card);
         items.push({ item: card, i: items.length, card: true });
       }
@@ -101,6 +135,11 @@ export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[
       }
       continue;
     }
+    const taskCard = entry.source !== 'user' && entry.taskId ? taskCards.get(entry.taskId) : undefined;
+    if (taskCard) {
+      taskCard.entries.push(entry);
+      continue;
+    }
     if (entry.source === 'server' && nearNote(entry.text.trim(), at)) continue;
     items.push({ item: { kind: 'log', id: `log:${entry.id}`, at, entry }, i: items.length, card: false });
   }
@@ -109,6 +148,9 @@ export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[
     items.push({ item: { kind: 'notification', id: `notification:${entry.id}`, at: time(entry.createdAt), entry }, i: items.length, card: false });
   }
   for (const c of closed) items.push({ item: { kind: 'dialog', id: `dialog:${c.dialog.id}`, at: time(c.closedAt), dialog: c.dialog }, i: items.length, card: false });
+
+  const openCards = [...taskCards.values()].filter((c) => c.live).sort((a, b) => a.at - b.at);
+  for (const card of taskCards.values()) if (!card.live) items.push({ item: card, i: items.length, card: true });
 
   const live: CompileItem[] = [];
   const rest: typeof items = [];
@@ -127,19 +169,19 @@ export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[
     rest.push(x);
   }
   rest.sort((a, b) => a.item.at - b.item.at || Number(a.card) - Number(b.card) || a.i - b.i);
-  return [...rest.map((x) => x.item), ...live.sort(liveOrder)];
+  return [...rest.map((x) => x.item), ...openCards, ...live.sort(liveOrder)];
 }
 
 /**
  * The ids that tell the timeline "something new arrived" (stick-to-bottom, "N new"): every item, plus the
- * lines of live cards (`compile:<id>/<entry id>`). A line added to an ended card is not new — it is not at the
+ * lines of live cards (`compile:<id>/<entry id>`, `task:<id>/<entry id>`). A line added to an ended card is not new — it is not at the
  * bottom — and a card that ends keeps its id.
  */
 export function timelineEntryIds(items: readonly TimelineItem[]): string[] {
   const out: string[] = [];
   for (const item of items) {
     out.push(item.id);
-    if (item.kind === 'compile' && item.live) for (const e of item.entries) out.push(`${item.id}/${e.id}`);
+    if ((item.kind === 'compile' || item.kind === 'task') && item.live) for (const e of item.entries) out.push(`${item.id}/${e.id}`);
   }
   return out;
 }

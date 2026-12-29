@@ -213,8 +213,8 @@ describe('1. the headings are an API (spec §2.3)', () => {
 describe('2. each section keeps what its citations rely on', () => {
   const NEEDLES: Record<number, (string | RegExp)[]> = {
     1: ['hello --name "Claude Code"', '--name Codex', '--name OpenCode', 'agents/memory.md', 'status agent "Ready" --state idle', 'notify "Agent ready"', 'THE LOOP', '§13'],
-    2: ['600000', '--timeout 100', '--timeout 280', 'Never end the loop', 'Re-read `AGENTS.md`', 'exits with code `2`', 'moved to the background', 'end your turn', /task\s+notification/, /`message` or\s+`answer`/, 'Never start a second'],
-    3: [...EVENTS.map((e) => new RegExp(`^\\| \`${e}\` \\|`, 'm')), 'tools/cmd/halugraph-client events', '`cancel`'],
+    2: ['600000', '--timeout 100', '--timeout 280', 'Never end the loop', 'Re-read `AGENTS.md`', 'exits with code `2`', 'hand it to a background task', 'moved to the background', 'end your turn', /task\s+notification/, /`message` or\s+`answer`/, 'Never start a second'],
+    3: [...EVENTS.map((e) => new RegExp(`^\\| \`${e}\` \\|`, 'm')), 'tools/cmd/halugraph-client events', '`cancel`', '`task start "<title>"`', '`--compile <id>`', 'Only you `wait`, `ask` and write `agents/memory.md`'],
     4: ['**Status discipline**', '"answered"', '"pending"', '"cancelled"'],
     5: ['graph <name> --resolved', 'graphs/<name>.yml', 'validate --graph', 'process/node-authoring.md', 'errors list', 'Compile (F5)', 'git commit', 'git push', 'git reset'],
     6: ['`error`', 'plan.md', '`ask`'],

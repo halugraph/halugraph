@@ -58,6 +58,14 @@
  *    its finisher records the compile (or gives the slot back for a refused request).
  *  - `noteUserCompile(id)` records an artist's compile in every open turn; `compileDelivered(id)`: a compile event of
  *    that compile was handed over (and not requeued since).
+ *
+ * *(background tasks, spec §6.6)* The bridge owns the TaskBoard (tasks.ts) and turns its transitions into `task` events:
+ *  - each transition is one synchronous step: change the state, withdraw the task's queued event, queue the new one,
+ *    hand out events. A `task` event goes before the first queued `compile` event (`enqueue` `beforeCompiles`).
+ *  - **the hold** (`takeNext`): while a task with a compile is open, `compile` events are skipped, never moved.
+ *  - a task without a compile started during a turn belongs to it; its `task` event reopens that turn, like an answer.
+ *  - a worker's updates become log lines with the ids of its task (`log`'s second argument, which no route passes).
+ *  - `releaseCompile(id)`: the lead handed that compile over, so nobody "works on" it any more.
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
@@ -65,6 +73,7 @@ import type { DialogRequest, LogRequest, NotifyRequest, StatusRequest } from '..
 import type {
   AgentEvent,
   AgentPresence,
+  AgentTask,
   MessageOrigin,
   AnswerEvent,
   Diagnostic,
@@ -81,9 +90,11 @@ import type {
   Severity,
   StatusEntry,
   StatusState,
+  TaskEvent,
 } from '../shared/types';
-import { answerInstructions, shutdownInstructions, timeoutInstructions, type Dialect } from './instructions';
+import { answerInstructions, shutdownInstructions, taskInstructions, timeoutInstructions, type Dialect } from './instructions';
 import { StoreError } from './paths';
+import { TaskBoard, type EndState, type TaskChange } from './tasks';
 
 export const PRESENCE_WINDOW_MS = 90_000;
 export const PRESENCE_INTERVAL_MS = 10_000;
@@ -174,7 +185,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** An event as passed to `enqueue` (the bridge assigns `id` and `createdAt`). */
 export type NewAgentEvent = DistributiveOmit<AgentEvent, 'id' | 'createdAt'>;
 /** The part of ServerState the bridge owns. */
-export type BridgeState = Pick<ServerState, 'agent' | 'statuses' | 'diagnostics' | 'dialogs' | 'notifications' | 'log' | 'pendingEvents'>;
+export type BridgeState = Pick<ServerState, 'agent' | 'statuses' | 'diagnostics' | 'dialogs' | 'notifications' | 'log' | 'pendingEvents' | 'tasks'>;
 
 export interface BridgeOptions {
   /** Project root, used in instruction texts (e.g. how to restart halugraph). */
@@ -213,6 +224,8 @@ export interface WaitOptions {
 export interface EnqueueOptions {
   /** The event's instructions written for MCP agents (instructions.ts dialect `mcp`). */
   mcpInstructions?: string;
+  /** *(background tasks)* Place it before the first queued `compile` event (else at the end). */
+  beforeCompiles?: boolean;
 }
 
 interface PendingWaiter<T> {
@@ -267,7 +280,8 @@ function optionalString(value: unknown, field: string): string | undefined {
   return value;
 }
 
-function oneOf<T extends string>(value: unknown, allowed: readonly T[], field: string, fallback: T): T {
+/** One of `allowed` (absent: `fallback`), else 400. */
+export function oneOf<T extends string>(value: unknown, allowed: readonly T[], field: string, fallback: T): T {
   if (value === undefined || value === null) return fallback;
   if (typeof value !== 'string' || !allowed.includes(value as T)) {
     throw bad(`"${field}" must be one of ${allowed.join(', ')} (got ${JSON.stringify(value)})`, `Use one of: ${allowed.join(', ')}.`);
@@ -313,6 +327,8 @@ export class AgentBridge extends EventEmitter {
   private readonly turns = new Map<string, TurnRecord>();
   /** *(agent compiles)* Compiles whose compile event was handed over (insertion order = age). */
   private readonly deliveredCompiles = new Set<string>();
+  /** *(background tasks)* see the module header. */
+  private readonly board = new TaskBoard();
   private lastBroadcastPresence = '';
   private lastSeenBroadcastMs = 0;
   private readonly presenceTimer: NodeJS.Timeout;
@@ -340,7 +356,9 @@ export class AgentBridge extends EventEmitter {
   enqueue(event: NewAgentEvent, opts: EnqueueOptions = {}): AgentEvent {
     const full = { ...copy(event), id: newId('ev'), createdAt: nowIso() } as AgentEvent;
     if (typeof opts.mcpInstructions === 'string') this.rememberMcpText(full.id, opts.mcpInstructions);
-    this.queue.push(full);
+    const compile = opts.beforeCompiles ? this.queue.findIndex((e) => e.type === 'compile') : -1;
+    if (compile >= 0) this.queue.splice(compile, 0, full);
+    else this.queue.push(full);
     this.dispatch();
     this.changed();
     return copy(full);
@@ -421,7 +439,7 @@ export class AgentBridge extends EventEmitter {
   }
 
   /**
-   * Long-poll for the next event: the oldest queued one at once, else block up to `timeoutMs`
+   * Long-poll for the next event: the oldest queued one (`takeNext`) at once, else block up to `timeoutMs`
    * (→ timeout event). After shutdown → a shutdown event at once.
    */
   wait(timeoutMs: number, opts: WaitOptions = {}): Waiter<AgentEvent> {
@@ -437,7 +455,7 @@ export class AgentBridge extends EventEmitter {
     if (this.agentName === undefined && typeof opts.name === 'string' && opts.name.trim()) this.agentName = opts.name.trim();
     this.lastSeenMs = Date.now();
     this.gone = false;
-    const next = this.queue.shift();
+    const next = this.takeNext();
     if (next) {
       this.delivered(next, consumer);
       this.presenceMaybeChanged(true);
@@ -578,15 +596,16 @@ export class AgentBridge extends EventEmitter {
   /**
    * Append to the agent log; keeps the newest 500. *(compile updates, spec §6.4)* An agent line carries the
    * compile the agent is working on (`compileId`; an id in the input is ignored), a server line the `compileId`
-   * its caller passes, a user line none.
+   * its caller passes, a user line none. *(background tasks)* `task`: the ids of a worker's update, from its task.
    */
-  log(input: LogRequest & { source?: LogEntry['source']; compileId?: string }): LogEntry {
+  log(input: LogRequest & { source?: LogEntry['source']; compileId?: string }, task?: Pick<AgentTask, 'id' | 'compileId'>): LogEntry {
     if (!isPlainObject(input)) throw bad('log entry must be an object { text, level? }', 'Send {"text": "…"}.');
     const text = nonEmptyString(input.text, 'text', 'Send the log line as "text".');
     const source: LogEntry['source'] = input.source === 'server' || input.source === 'user' ? input.source : 'agent';
     const entry: LogEntry = { id: newId('log'), level: oneOf(input.level, LOG_LEVELS, 'level', 'info'), text, source, createdAt: nowIso() };
-    const compileId = source === 'agent' ? this.agentCompile?.id : source === 'server' && typeof input.compileId === 'string' && input.compileId ? input.compileId : undefined;
+    const compileId = task ? task.compileId : source === 'agent' ? this.agentCompile?.id : source === 'server' && typeof input.compileId === 'string' && input.compileId ? input.compileId : undefined;
     if (compileId !== undefined) entry.compileId = compileId;
+    if (task) entry.taskId = task.id;
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries.splice(0, this.logEntries.length - MAX_LOG);
     this.emit('log', copy(entry));
@@ -668,6 +687,104 @@ export class AgentBridge extends EventEmitter {
    */
   compileEnded(id: string): void {
     if (this.agentCompile?.id === id) this.agentCompile = null;
+  }
+
+  // -------------------------------------------------------------------------
+  // *(background tasks, spec §6.6)* see the module header
+  // -------------------------------------------------------------------------
+
+  /** Every open task and the ones that ended last, oldest first (copies). */
+  tasks(): AgentTask[] {
+    return this.board.list();
+  }
+
+  /** One task (a copy), or 404. */
+  task(id: string): AgentTask {
+    return copy(this.board.require(id).task);
+  }
+
+  /** The open task that builds compile `compileId` (a copy). */
+  openTaskOf(compileId: string): AgentTask | undefined {
+    const task = this.board.openCompileTask();
+    return task?.compileId === compileId ? task : undefined;
+  }
+
+  /** Open a task. Without a compile it belongs to the consumer's open turn. */
+  startTask(input: { title?: unknown; kind?: unknown; compileId?: unknown }, opts: { consumer?: string } = {}): AgentTask {
+    const task = this.board.start(input, this.consumers.get(opts.consumer ?? CLI_CONSUMER)?.turn?.id);
+    this.changed();
+    return task;
+  }
+
+  /** The start of a task failed: forget it, without an event. */
+  dropTask(id: string): void {
+    this.board.drop(id);
+    this.dispatch();
+    this.changed();
+  }
+
+  /** Check an update without making it (throws the refusal `updateTask` would). */
+  checkTaskUpdate(id: string, input: { text?: unknown; state?: unknown; progress?: unknown }): TaskChange {
+    return this.board.check(id, input);
+  }
+
+  /** An agent's update: the state, the log line of a running / blocked one, the event of a blocked / done / failed one. */
+  updateTask(id: string, input: { text?: unknown; state?: unknown; progress?: unknown }): AgentTask {
+    const { task, changed } = this.board.update(id, input);
+    if (!changed) return task;
+    this.withdrawTaskEvent(id);
+    if (task.state === 'running' || task.state === 'blocked') {
+      this.log({ text: task.text ?? '', level: task.state === 'blocked' ? 'warning' : 'info' }, task);
+    }
+    // the agent's own `cancelled` tells the lead nothing it does not know
+    if (task.state !== 'running' && task.state !== 'cancelled') this.queueTaskEvent(task);
+    this.changed();
+    return task;
+  }
+
+  /** End an open task (its compile ended, or the user cancelled it); a no-op when it has ended. */
+  endTask(id: string, state: EndState, text: string | undefined, opts: { event: boolean }): void {
+    if (!this.board.end(id, state, text)) return;
+    this.withdrawTaskEvent(id);
+    if (opts.event) this.queueTaskEvent(this.task(id));
+    this.dispatch(); // compile events were held for a compile task
+    this.changed();
+  }
+
+  /** The user cancels a task without a compile: false when it has ended; 409 for an open one with a compile. */
+  cancelTask(id: string): boolean {
+    this.board.assertCancellable(id);
+    const open = this.board.require(id).task.finishedAt === undefined;
+    this.endTask(id, 'cancelled', undefined, { event: true });
+    return open;
+  }
+
+  /** Compile `compileId` was handed to a background task: no consumer works on it, no agent line belongs to it. */
+  releaseCompile(compileId: string): void {
+    if (this.agentCompile?.id === compileId) this.agentCompile = null;
+    for (const c of this.consumers.values()) if (c.working?.id === compileId) c.working = null;
+  }
+
+  /** Is `event` still the newest event of its task? (Else it is stale and must not go back to the queue.) */
+  isCurrentTaskEvent(event: TaskEvent): boolean {
+    return this.board.record(event.taskId)?.eventId === event.id;
+  }
+
+  private withdrawTaskEvent(id: string): void {
+    const record = this.board.record(id);
+    if (record?.eventId === undefined) return;
+    const eventId = record.eventId;
+    delete record.eventId;
+    this.removeEvents((e) => e.id === eventId);
+  }
+
+  private queueTaskEvent(task: AgentTask): void {
+    const event: Omit<TaskEvent, 'id' | 'createdAt'> = { type: 'task', taskId: task.id, title: task.title, state: task.state as TaskEvent['state'], instructions: taskInstructions(task) };
+    if (task.text !== undefined) event.text = task.text;
+    if (task.compileId !== undefined) event.compileId = task.compileId;
+    const queued = this.enqueue(event, { mcpInstructions: taskInstructions(task, { dialect: 'mcp' }), beforeCompiles: true });
+    const record = this.board.record(task.id);
+    if (record) record.eventId = queued.id;
   }
 
   // -------------------------------------------------------------------------
@@ -850,6 +967,7 @@ export class AgentBridge extends EventEmitter {
       notifications: this.notifications.map(copy),
       log: this.logEntries.map(copy),
       pendingEvents: this.queue.length,
+      tasks: this.tasks(),
     };
   }
 
@@ -884,7 +1002,14 @@ export class AgentBridge extends EventEmitter {
     return { id: newId('ev'), type, createdAt: nowIso(), instructions };
   }
 
-  /** Hand queued events to live waiters, oldest first on both sides. */
+  /** Take the oldest queued event, or while a background task builds a compile the oldest that is not a `compile` event. */
+  private takeNext(): AgentEvent | undefined {
+    const held = this.board.openCompileTask() !== undefined;
+    const i = held ? this.queue.findIndex((e) => e.type !== 'compile') : 0;
+    return i < 0 || i >= this.queue.length ? undefined : this.queue.splice(i, 1)[0];
+  }
+
+  /** Hand queued events to live waiters, oldest first on both sides (the waiter is checked first: none is taken for a dead one). */
   private dispatch(): void {
     while (this.queue.length && this.waiters.length) {
       const waiter = this.waiters[0];
@@ -892,7 +1017,9 @@ export class AgentBridge extends EventEmitter {
         this.removeWaiter(waiter);
         continue;
       }
-      this.finishWaiter(waiter, this.queue.shift()!);
+      const next = this.takeNext();
+      if (!next) return;
+      this.finishWaiter(waiter, next);
     }
   }
 
@@ -906,7 +1033,7 @@ export class AgentBridge extends EventEmitter {
    * *(compile updates)* A wait hands `event` over: a `compile` event ties the agent's lines to its compile (a
    * `cancel` event does not: that compile has ended, the acknowledgement is an ordinary line).
    * *(agent compiles)* For `consumer` it is the last event now: a `message` opens its turn, an `answer` to a dialog of a
-   * turn reopens that turn, a `compile` event is the compile it works on; anything else leaves neither.
+   * turn (*(background tasks)* a `task` event of a task of a turn) reopens that turn, a `compile` event is the compile it works on; anything else leaves neither.
    */
   private delivered(event: AgentEvent, consumer: string): void {
     if (event.type === 'compile') this.agentCompile = { id: event.compileId, fromEvent: event.id };
@@ -926,8 +1053,8 @@ export class AgentBridge extends EventEmitter {
         while (this.turns.size > MAX_TURNS) this.turns.delete(this.turns.keys().next().value as string);
       }
       c.turn = { id: event.id, fromEvent: event.id };
-    } else if (event.type === 'answer') {
-      const turnId = this.dialogs.get(event.dialogId)?.turnId;
+    } else if (event.type === 'answer' || event.type === 'task') {
+      const turnId = event.type === 'answer' ? this.dialogs.get(event.dialogId)?.turnId : this.board.record(event.taskId)?.turnId;
       if (turnId !== undefined && this.turns.has(turnId)) c.turn = { id: turnId, fromEvent: event.id };
     }
   }

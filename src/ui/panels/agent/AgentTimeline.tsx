@@ -5,6 +5,8 @@
  *
  * *(compile updates, spec §7.5)* A compile's lines are one compile card (`CompileCard`); a live card is the
  * last item (above messages still sending), so its newest update is where the timeline follows new entries.
+ * *(background tasks, spec §6.6)* A task without a compile is one task card (`TaskCard`); open ones stand above the live
+ * compile cards.
  * "N new" counts the items and the lines of live cards (`timelineEntryIds`).
  */
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -18,6 +20,7 @@ import type { DialogEntry, LogEntry, NotificationEntry } from '../../../shared/t
 import { LevelIcon } from '../../notifications/LevelIcon';
 import { dialogKind } from '../../state/selectors';
 import { CompileCard, levelColor, Time } from './CompileCard';
+import { TaskCard } from './TaskCard';
 import { countNewEntries, timelineEntryIds, type TimelineItem } from './timeline';
 
 export interface PendingMessage {
@@ -282,6 +285,8 @@ export function AgentTimeline({ items, pending, problems = NO_PROBLEMS }: { item
             <NotificationItem key={item.id} entry={item.entry} at={item.at} />
           ) : item.kind === 'compile' ? (
             <CompileCard key={item.id} item={item} problems={problems.get(item.compileId) ?? 0} />
+          ) : item.kind === 'task' ? (
+            <TaskCard key={item.id} item={item} />
           ) : (
             <DialogItem key={item.id} dialog={item.dialog} at={item.at} />
           ),

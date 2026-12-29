@@ -354,7 +354,7 @@ halugraph knows has §1–§12.
 |---|---|---|
 | 1. Startup — do this now | d40f3a4 | `hello` with each agent's name; memory, status, notify, the loop; MCP tools → §13 |
 | 2. THE LOOP | d40f3a4 | the loop: 600000 ms, `--timeout 100`, Codex `--timeout 280`; never end it; re-read after compaction; wait failures; a `wait` / `wait_for_event` that comes back unfinished is still the one wait (poll it, or end the turn and take its task notification as the event; never a second) |
-| 3. Events | d40f3a4 | one row per event type (§6.2); peek with `events`, stop on a queued `cancel` |
+| 3. Events | d40f3a4 | one row per event type (§6.2); peek with `events`, stop on a queued `cancel`; *(discussion first)* background tasks: `task start`, back to `wait` (§6.6) |
 | 4. Talking to the user | d40f3a4 | status discipline; the `ask` outcomes `answered`, `pending` and `cancelled` |
 | 5. Handling a `message` | d40f3a4 | one line per kind of request; never `git commit` / `git push` / `git reset` |
 | 6. Problems, decisions and questions | d40f3a4 | report with `error`; decide and record in `plan.md`; `ask` rarely |
@@ -373,9 +373,9 @@ halugraph knows has §1–§12.
 |---|---|---|
 | `AGENTS.md` | the preamble with the index, §1–§13 | every agent natively (Claude Code through `CLAUDE.md`) |
 | `process/client.md` | every client command with its flags (the table §8 held before the split); what you need → which command, with examples | on demand: the index, §1, §4 and §8 point to it |
-| `process/agent-claude-code.md` | Claude Code's notes: the Bash tool's millisecond timeout; `mcp__halugraph__…`; what a call "moved to the background" says about `.claude/settings.json`; Windows | the second line of `CLAUDE.md`, `@process/agent-claude-code.md` |
-| `process/agent-opencode.md` | OpenCode's notes: the `bash` tool's timeout; `halugraph_…`; permission questions; subagents in the foreground | `opencode.json`: `"instructions": ["process/agent-opencode.md"]` (§6.5) |
-| `process/agent-codex.md` | Codex's notes: why 280 s; the sandbox and trust; `mcp__halugraph`; no subagents | not loaded by Codex, which has no import and no instruction list; §12 names it |
+| `process/agent-claude-code.md` | Claude Code's notes: the Bash tool's millisecond timeout; `mcp__halugraph__…`; what a call "moved to the background" says about `.claude/settings.json`; background work (the Agent tool, the Workflow tool); Windows | the second line of `CLAUDE.md`, `@process/agent-claude-code.md` |
+| `process/agent-opencode.md` | OpenCode's notes: the `bash` tool's timeout; `halugraph_…`; permission questions; subagents in the foreground, so no background work | `opencode.json`: `"instructions": ["process/agent-opencode.md"]` (§6.5) |
+| `process/agent-codex.md` | Codex's notes: why 280 s; the sandbox and trust; `mcp__halugraph`; no subagents, so no background work | not loaded by Codex, which has no import and no instruction list; §12 names it |
 
 The index row for the notes says where they come from: "Claude Code, OpenCode: loaded for you (not in your
 context? read it); Codex: §12; others: none". That covers an agent that is not in the table, and a Claude Code
@@ -428,7 +428,8 @@ re-read line says "Re-read `AGENTS.md` (and your notes)".
   Otherwise Claude Code would inline the file, Antigravity would rewrite or inline it, and Codex and OpenCode would
   show the raw text. Loaders live in each agent's own file (`CLAUDE.md`, `opencode.json`, a rule file).
 * **Budgets**, in UTF-8 bytes, all in `templates/agentsMdBudget.ts`:
-  * `AGENTS.md` < 15500. It is 15015 at the split; before it, 19569 against a budget of 19700. Both are under
+  * `AGENTS.md` < 15500. It is 15015 at the split, 15488 with background tasks (§6.6: the next addition needs a cut
+    or a higher budget); before the split, 19569 against a budget of 19700. All are under
     Codex's 32 KiB and the 24,000-byte cut of the planned Antigravity support.
   * Each `process/agent-*.md` < 1600.
   * `process/client.md` < 4000.
@@ -1251,6 +1252,8 @@ contract left open are given here.
 | `POST /api/agent/notify` | agent | toast + notification history → `{notification}` |
 | `POST /api/agent/status`, `DELETE /api/agent/status/:key` | agent | upsert → `{status}` / remove → `{removed}` (200 also for an unknown key) |
 | `POST /api/agent/log` | agent | append to the agent log → `{entry}`; *(compile updates)* while the agent works on a compile the entry carries `compileId` (§6.4) |
+| `POST /api/agent/tasks`, `GET /api/agent/tasks`, `GET /api/agent/tasks/<id>`, `POST /api/agent/tasks/<id>` | agent | *(discussion first)* background tasks: open one, list them, a worker's brief, a worker's report (§6.6) → `{task, instructions?}` / `{tasks}` |
+| `POST /api/agent/tasks/<id>/cancel` | UI | *(discussion first)* the user cancels a task (§6.6) → `{task, cancelled}` |
 | `GET/POST/DELETE /api/diagnostics`, `DELETE /api/diagnostics/:id` | agent/UI | errors window entries reported by the agent: list / add → `{diagnostics}`; `DELETE [?compileId=]` → `{removed: n, diagnostics: remaining}`; dismiss one → `{removed}` (200 also for an unknown id) |
 | `GET /api/dialogs` | any | `{dialogs}` — the open dialogs |
 | `POST /api/dialogs`, `GET /api/dialogs/:id?wait=`, `DELETE /api/dialogs/:id` | agent | dialogs (§6.3) → `{dialog}` |
@@ -1509,11 +1512,13 @@ State machine (unknown / malformed id → 404; a transition not listed → 409 w
   one command-line agent; two would share a turn). A consumer's *turn* is the `message` event a wait last handed
   to it, when the artist typed it (no `origin`, §5.4). The turn ends when that consumer begins a wait (a poll
   too), says `hello`, or the event is put back (`requeue`). A dialog the consumer opens during its turn belongs to
-  the turn; that dialog's later `answer` event (§6.3) reopens it, with the same count. A request is allowed during
-  a turn. A subagent acts inside its parent's turn. Otherwise 409:
+  the turn; that dialog's later `answer` event (§6.3) reopens it, with the same count. *(Discussion
+  first)* So does the `task` event of a background task without a compile that was started during the turn (§6.6). A
+  request is allowed during a turn. A subagent acts inside its parent's turn. Otherwise 409:
   * working on a compile (the consumer's last event was a `compile` event, or it called `compile start` /
     `compile progress` since its last wait — the bookkeeping of `agentCompile`, §6.4, kept per consumer —
-    `compile done` or a cancel does not end it, the consumer's last event is still that compile):
+    `compile done` or a cancel does not end it, the consumer's last event is still that compile; *(discussion first)*
+    never for a compile with an open background task, §6.6):
     `you are working on compile <id>; a compile cannot start another compile`, hint
     `Finish this compile. If the artist wants another one, tell them to press Compile (F5).`;
   * a generated message: `this message was generated by halugraph (<Problems › Ask agent to fix | Inspector ›
@@ -1724,6 +1729,7 @@ dropped connection exits 3. *(M4)* `HALUGRAPH_PYTHON` names the interpreter the 
 | `errors list` · `errors clear [--compile ID]` | GET/DELETE /api/diagnostics | |
 | `log TEXT [--level debug\|info\|warning\|error]` | POST /api/agent/log | during a compile: a compile update (§6.4) |
 | `compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` · `compile request [--graph G] [--reason R]` | /api/compile/* | *(agent compiles)* `request` (POST /api/compile/request): only while you handle the artist's `message` that asks for a compile (§5.6); prints `{compile, instructions, replaced?}`; socket timeout 100 s; a refusal exits 2 |
+| `task start TITLE [--compile ID] [--kind worker\|workflow]` · `task update ID TEXT [--progress P] [--state running\|blocked\|done\|failed\|cancelled]` · `task show [ID]` | /api/agent/tasks | *(discussion first)* background tasks (§6.6); prints `{task, instructions?}`, `task show` without ID `{tasks}` |
 | `info` / `project` | GET /api/project | |
 | `graphs` · `nodes` | GET /api/graphs, /api/nodes | |
 | `graph NAME [--resolved] [--compile ID]` | GET /api/graph or /api/resolved | `--compile` implies `--resolved` |
@@ -1732,14 +1738,15 @@ dropped connection exits 3. *(M4)* `HALUGRAPH_PYTHON` names the interpreter the 
 | `events` | GET /api/agent/events | |
 | `ping [--wait S]` | GET /api/project | prints `{"ok":true,"url","root","via"}` (`via`: `unix` or `tcp`). `--wait S` retries (pauses 0.2 s doubling to 1 s) until halugraph answers or S seconds pass, adds `"waited"` (seconds); not running / a request timeout is retried, an HTTP error exits 2 at once; at the deadline exit 3 naming the last reason. AGENTS.md uses `ping --wait 540` instead of sleeping |
 
-Client rules beyond the table: `--root` works before or after the command; `errors` and `compile` need a
-subcommand; free-text positionals (QUESTION, MESSAGE, TEXT) may be several words (joined with spaces) and
-must not be blank; `--timeout` must be finite and ≥ 0 and is capped at 3600 (the server's limit);
-`--progress` must be in 0..1, `--line` ≥ 1, ids / keys / names / choices / titles / reasons non-empty (an empty
-`--compile ""` is a usage error, never “all compiles”); command-line bytes that are not UTF-8 are sent with
+Client rules beyond the table: `--root` works before or after the command; `errors`, `compile` and `task` need a
+subcommand; free-text positionals (QUESTION, MESSAGE, TEXT, TITLE) may be several words (joined with spaces) and
+must not be blank; `--timeout` must be finite and ≥ 0 and is capped at 3600 (the server's limit); `--progress`
+must be in 0..1, `--line` ≥ 1, ids / keys / names / choices / titles / reasons non-empty (an empty
+`--compile ""` is a usage error, never “all compiles” or “no compile”); command-line bytes that are not UTF-8 are sent with
 U+FFFD; `--version` prints the client version. *(agent compiles)* The version names what a project's copy can
-do: `0.2.0` adds `compile request`; halugraph reads it from the project's copy (§6.2). The agent-facing reference
-is `templates/project/tools/doc/halugraph-client.md` (seeded as `tools/doc/halugraph-client.md`).
+do: `0.2.0` adds `compile request`, *(discussion first)* `0.3.0` adds `task`; halugraph reads it from the
+project's copy (§6.2). The agent-facing reference is `templates/project/tools/doc/halugraph-client.md` (seeded
+as `tools/doc/halugraph-client.md`).
 
 *(M3)* The client gained no command for attachments: `graph NAME --resolved [--compile ID]` lists each
 node's `attachments` (role, mime, description, size, dimensions, duration; §12), and the agent reads the
@@ -1788,7 +1795,8 @@ it (§6.2).
 
 ### 6.2 Events delivered by `wait`
 
-`wait` blocks until an event is queued, then returns (and removes) the oldest one. Events are delivered
+`wait` blocks until an event is queued, then returns (and removes) the oldest one *(discussion first)*
+(while a background task builds a compile: the oldest that is not a `compile` event, §6.6). Events are delivered
 exactly once to a live waiter: if the waiting HTTP connection closes before delivery (e.g. the agent's
 shell killed the client), the waiter is dropped and the event stays queued (an event resolved into a
 connection that just died is put back at the front). Multiple concurrent waiters are served FIFO. On
@@ -1805,6 +1813,7 @@ is clamped to [0, 3600]; `timeout: 0` answers `timeout` at once when nothing is 
 | `message` | UI Agent panel; *(agent compiles)* with `origin` `problems` / `review` when halugraph generated the text (Problems › Ask agent to fix, the Inspector's review) | the user's instruction (with optional graph/node context): do it (editing graphs/nodes YAML is allowed when asked — the UI reloads); *(agent compiles)* when the artist typed it and it asks for a compile or a build, request one with `compile request` after `validate` (the `compile` event follows at a later `wait`); reply with `notify`/`dialog`, then `wait` again |
 | `answer` | user answered a dialog after the agent's blocking call timed out | continue the task that needed the answer, then `wait` again; *(Agent says)* `kind: "say"` (the user read a message): continue only a task that waited for that, else just `wait` again |
 | `cancel` | UI cancel | stop working on that compile immediately (already marked cancelled; a still-queued `compile` event was withdrawn), then `wait` again |
+| `task` | *(discussion first)* a background task (§6.6) is blocked, done or failed, or the user cancelled it | the text says what to do with the result, the question or the running worker, then `wait` again |
 | `timeout` | nothing happened | call `wait` again immediately |
 | `shutdown` | server stopping | stop the loop; tell the user in the terminal that halugraph stopped |
 
@@ -1956,6 +1965,12 @@ halugraph has already shown the user the request.` **The answer to a request** (
 The `compile`, `hello`, `answer`, `cancel`, `timeout` and `shutdown` texts and the MCP server `instructions` are
 byte for byte what they were (`instructions.test.ts` keeps the pinned digests).
 
+*(Discussion first)* **Background tasks** (§6.6 *Texts* has every word). The `compile` and `message` texts each gain one
+line that offers to hand the work to a background task, only for an agent that has the commands (CLI: `CLIENT_VERSION` ≥
+0.3.0, read like the 0.2.0 above; MCP: always). `cancel` gains a line when the compile had a task, `hello` one while
+tasks are open. New are the `task` event's texts and the answers of `task start` and `task show`. Without tasks, and for
+a client below 0.3.0, every text is byte for byte what it was.
+
 ### 6.3 Dialogs
 
 `POST /api/dialogs {title, markdown?, actions?, input?, kind?, wait?}` creates an open dialog (source agent) and
@@ -2002,7 +2017,9 @@ either transport (an agent resuming after a restart); `compile done` of X and a 
 `cancel` event sets nothing) — the agent's lines after its compile ended are ordinary lines, shown below the
 card rather than hidden inside the ended one. An agent line (`POST /api/agent/log`, the MCP `log`
 tool) gets that id; the agent cannot set the field (a `compileId` in the request is ignored); the server's
-lines about a compile carry it (§5.6); `user` lines never do. These lines are **compile updates**, stored like
+lines about a compile carry it (§5.6); `user` lines never do. *(Discussion first)* `LogEntry.taskId` ties a line to a
+background task: a line written by `task update` carries its task's ids (§6.6) — `taskId`, and `compileId` when the task
+builds a compile —, set by the server too. These lines are **compile updates**, stored like
 every log line — text unchanged, nothing dropped or merged, the newest 500 kept, shared with the rest of the
 timeline — so they survive a page reload but not a server restart (nor a hosted workspace that stopped,
 §13.4); `plan.md`, the summary and `compile.json` stay the compile's lasting record. The cadence is the
@@ -2248,6 +2265,7 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
 | `report_error {message, severity?, code?, graph?, node?, port?, side?, node_type?, file?, line?, compile_id?}` · `list_errors` · `clear_errors {compile_id?}` | `error`, `errors list`, `errors clear` (`port: "#N"` = index N, a name is resolved from the graph on disk, as for HTTP) |
 | `log {text, level?}` | `log` (during a compile: a compile update, §6.4) |
 | `compile_start {id}` · `compile_progress {id, text, progress?}` · `compile_done {id, failed?, summary?}` · `list_compiles` · `compile_request {graph?, reason?}` | `compile …` (the `compile` status and the done notification as for HTTP); *(agent compiles)* `compile_request` = `compile request`: `AgentOps.requestCompile` with this session as the consumer (§5.6) (`mcp:<n>`, forgotten when the session ends), the same refusals (`isError`, with `status`, `error`, `hint`) and answer — it does not block; the `compile` event comes from a later `wait_for_event` |
+| `task_start {title, compile_id?, kind?}` · `task_update {id, text, progress?, state?}` · `task_show {id?}` | `task …` (§6.6) |
 | `project_info` · `list_graphs` · `list_nodes` | `info`, `graphs`, `nodes` |
 | `get_graph {name, resolved?, compile_id?}` · `get_node {name}` · `validate {graph?}` | `graph` (`compile_id` implies resolved), `node`, `validate` |
 | `get_attachment {file, compile_id?}` | *(MCP only)* an attachment (§12) as MCP **image content** when it is a PNG / JPEG / GIF / WebP image (by its sniffed type) up to 4 MB, so the agent sees it directly; otherwise its facts and its project-relative path (`shown:false` with the reason). `file` is `assets/<hash16>-<name>` or the bare name; anything that is not an asset path is refused (400) without touching the disk. Only regular files the asset index lists are opened (a link or a folder posing as an asset → 404), without following a link, and the open handle decides: a listed file that has since been swapped for a folder, grown past 4 MB or vanished is described (`shown:false`, “the file changed while it was read”). With `compile_id`: the copy in that compile's snapshot (`agents/compiles/<id>/input/assets/`) |
@@ -2833,6 +2851,213 @@ failures — a race in the relay watchdog test's own check (fixed in the test) a
 | Playwright (whole suite, 38 spec files) | 256 passed (6 workers, the config's default, 4.8 min) | 254 passed, 2 skipped (Linux-only sound-server check; POSIX-only SIGTERM case of `mcp-fake-agent.spec.ts`; `--workers=2`, 16.2 min) |
 | opt-in real CLIs (`templates/mcp-template.test.ts`) | 33 passed (again in the docs check) | 32 passed, 1 skipped (POSIX-only executable bit) |
 
+### 6.6 Background tasks *(discussion first)*
+
+The agent the artist talks to (the **lead**) hands long work to an agent or workflow that runs in the background, and
+goes back to `wait`, so it can always answer. A **task** is the server's record of that work. The lead opens it with
+`task start`; the worker reads its brief with `task show <id>` and reports with `task update <id>`; an end, a question
+or the user's cancel reaches the lead as a `task` event. Only the lead waits, asks and writes `agents/memory.md`: one
+queue has one reader. The server cannot tell lead and worker apart (they may share an MCP connection, and always share
+the `cli` consumer), so that rule is in the texts, not in a check.
+
+Tasks live in memory (`src/server/tasks.ts`, owned by the AgentBridge). *Open* = `running` or `blocked`; *ended* = the
+other three. At most 8 are open. `ServerState.tasks` holds every open task and the 20 that ended last, oldest first by
+`startedAt`. An older ended task is unknown.
+
+#### States
+
+| from | `task update` by an agent | the user cancels the task | its compile ends |
+|---|---|---|---|
+| running | `running` (default), `blocked`; without a compile also `done`, `failed`, `cancelled` | cancelled | done / failed / cancelled |
+| blocked | the same; `running` resumes it | cancelled | the same |
+| ended | the same state: 200, nothing changes; another one: 409 | 200, `cancelled: false` | nothing |
+
+* **A task with a compile ends with its compile and in no other way:** `compile done` (→ `done`, or `failed` with
+  `--failed`; its text is the summary) or the user's cancel of the compile (→ `cancelled`). `task update --state
+  done|failed|cancelled` on it, while open, and the task cancel route answer 409. So an open compile task always means
+  an unfinished compile, and a missing build (400 of `compile done`) leaves both open.
+* `blocked` is a pause: the same task goes on after the answer. The same question again changes nothing and queues no
+  second event; a new question replaces a queued one.
+* `text` is trimmed and cut at 2000 characters with `…`; `title` goes through `shortLine` (120). Nothing is refused for
+  its length.
+* An update never comes too often, and there is no timeout: the server cannot tell a slow worker from a dead one.
+* Each transition is one synchronous step: change the state, withdraw this task's queued event, queue the new event,
+  hand out events. So the first end wins and gives exactly one event.
+
+#### Calls
+
+| client | HTTP | MCP tool | answer |
+|---|---|---|---|
+| `task start TITLE [--compile ID] [--kind worker\|workflow]` | `POST /api/agent/tasks` `{title, compileId?, kind?}` | `task_start` | `{task, instructions}` |
+| `task update ID TEXT [--progress P] [--state S]` | `POST /api/agent/tasks/<id>` `{text, progress?, state?}` | `task_update` | `{task}` |
+| `task show ID` | `GET /api/agent/tasks/<id>` | `task_show` with `id` | `{task, instructions}` |
+| `task show` | `GET /api/agent/tasks` | `task_show` without `id` | `{tasks}`, as in `ServerState` |
+| none (the UI) | `POST /api/agent/tasks/<id>/cancel` | none | `{task, cancelled}` |
+
+No call blocks, so none supersedes a `wait_for_event` on its connection, and the frozen relay carries them unchanged.
+They count as agent activity (§13.4). `instructions` are in the caller's dialect.
+
+`task start --compile` includes `compile start`. In order: the checks of the table below; the task is added (so a second
+start finds it); `compiles.start`. If that fails, the task is removed without an event and its error is returned. If the
+compile was cancelled meanwhile, the answer is the 409 *was cancelled*. On success the server forgets that any consumer
+"works on" that compile (§5.6) and that the agent's log lines belong to it (§6.4).
+
+| case | status and error | hint |
+|---|---|---|
+| blank title | 400 `"title" must be a non-empty string` | `Say in a few words what the task does, e.g. "Compile main".` |
+| blank text | 400 `"text" must be a non-empty string` | `One plain line: what you did and what comes next; for blocked: the question.` |
+| bad kind, state | 400, the text of `oneOf` | `Use one of: …` |
+| bad progress | 400 `"progress" must be a number between 0 and 1` | `Pass progress as a fraction, e.g. 0.5.` |
+| unknown task | 404 `unknown task "<id>"` | `halugraph forgets its tasks when it restarts. For a compile: go on and finish it with compile done. Otherwise a background worker ends its turn with its result; the lead goes on with its loop.` |
+| any change after the user's cancel | 409 `task <id> was cancelled` | `Stop working on it now. A background worker ends its turn; the lead goes on with its loop.` |
+| `task start --compile` when the compile is cancelled during the start | 409 `task <id> was cancelled` | `Start no agent for it. Wait for the next event: it is the cancel.` |
+| another state after any other end | 409 `task <id> has already ended (<state>)` | `Nothing more to do. A background worker ends its turn; the lead goes on with its loop.` |
+| an open compile task → `done`, `failed`, `cancelled` | 409 `task <id> builds compile <c>` | `Finish it with compile done for <c> (failed when it cannot be built); the task ends with it.` |
+| the cancel route on an open compile task | 409 `task <id> builds compile <c>` | `Cancel compile <c> instead.` |
+| 8 tasks open | 409 `8 tasks are already open` | `Wait until one ends, or do this work yourself.` |
+| a compile task is already open | 409 `task <t> already builds compile <c>` | `Compiles run one at a time. If its agent no longer runs, start another one for the same task.` |
+| the compile is `queued` and its event was not handed over | 409 `the compile event of <c> has not reached you yet` | `Wait for the next event: it hands you the compile.` |
+| unknown, cancelled, finished or deleted compile | the 404 / 409 of `compile start` | its own |
+
+The cancelled row also answers an update that finds its compile `cancelled` while the cancel is still being written.
+
+#### Events
+
+| cause | event to the lead |
+|---|---|
+| `blocked`, `done`, `failed` (also through `compile done`) | `task` with that state |
+| the user cancels a task without a compile | `task`, `cancelled` |
+| the user cancels a compile that has an open task | today's `cancel`, with one more line; no `task` event |
+| `running` updates, `task start`, an agent's own `cancelled` | none |
+
+* A `task` event, and the `cancel` of a compile that had an open task, is placed **before the first queued `compile`
+  event** (else at the end). So the lead always learns that the old worker is finished, or must stop, before it gets
+  the next compile.
+* At most one undelivered `task` event exists per task. Every later transition withdraws it. A `task` event that did not
+  reach the agent goes back to the front only while it is still that task's newest event, else it is dropped.
+* **The hold.** While a task with a compile is open, `wait` hands out the first queued event that is not a `compile`
+  event. Events are skipped, never moved: `events` and `pendingEvents` still count them, a cancel or a newer request
+  still withdraws them. When the task ends, blocked waits are served at once. Without such a task the queue is plain
+  FIFO.
+* **The turn (§5.6).** A task without a compile that was started during a turn belongs to it, like a dialog. Its `task`
+  event reopens that turn with the same count, so "add a reverb and compile" still works when a worker made the reverb.
+  A task with a compile belongs to no turn: a compile never leads to another compile.
+
+#### Updates and the compile card
+
+A `running` or `blocked` update that changes the task appends one agent log line with the task's `taskId` and
+`compileId` (level `info`; `warning` for `blocked`). The server takes both ids from the task, never from the request, so
+the line lands on the right card although the lead waits or chats. A `running` update of a compile task also sets the
+compile's progress (text, and the last known value). End texts are not logged: the card shows them. While a compile has
+an open task, `compile start` and `compile progress` for it do not tie the caller to the compile.
+
+#### When something ends or breaks
+
+| what happens | tasks |
+|---|---|
+| the user cancels | ended at once; the worker's next update gets 409; the lead gets the event and stops the worker |
+| the server restarts | all are gone. Compiles are marked interrupted as today. A worker that survives gets 404 and can still end its compile with `compile done` |
+| the agent disconnects | nothing: a worker may still run. Held compiles stay held. The next `hello` lists the open tasks. The user can always cancel |
+| a worker dies silently | its CLI tells the lead when the current `wait` returns (540 s at most). The lead starts another agent for the task or closes it |
+| `shutdown` | no `task` event; waits get `shutdown` as today |
+
+*Not in this version:* `steps` of a workflow (a phase is an update line), tasks on disk, a silence alarm, parallel
+compiles, the agent cancelling a compile (it can end one with `compile done --failed`), `--task` on `log`.
+
+#### Texts (`src/server/instructions.ts`)
+
+Every quoted string is exact; `<name>` stands for a value or for a word of the first table.
+
+The words, CLI / MCP (`<C>` = `tools/cmd/halugraph-client`):
+
+| word | cli | mcp |
+|---|---|---|
+| taskStart(t) | `<C> task start "<t>"` | `task_start {"title":"<t>"}` |
+| taskStart(t, c) | `<C> task start "<t>" --compile <c>` | `task_start {"title":"<t>","compile_id":"<c>"}` |
+| taskShow(id) | `<C> task show <id>` | `task_show {"id":"<id>"}` |
+| taskUpdate(id) | `<C> task update <id> "<what you did>; <what comes next>" --progress <0..1>` | `task_update {"id":"<id>","text":"<what you did>; <what comes next>","progress":0.5}` |
+| taskBlocked(id) | `<C> task update <id> "<the question, with the choices>" --state blocked` | `task_update {"id":"<id>","text":"<the question, with the choices>","state":"blocked"}` |
+| taskResume(id) | `<C> task update <id> "Going on: <the decision>"` | `task_update {"id":"<id>","text":"Going on: <the decision>"}` |
+| taskEnd(id, s) | `<C> task update <id> "<the result in one line>" --state <s>` | `task_update {"id":"<id>","text":"<the result in one line>","state":"<s>"}` |
+| askLater | `<C> ask "<question>" --timeout 0` | `ask_user {"question":"<question>","timeout_s":0}` |
+
+**The worker prompt** `prompt(id)`: `You are the background worker of halugraph task <id>. Skip AGENTS.md's startup and
+wait loop. First run <taskShow(id)> and do what its "instructions" say.` (MCP: `First call the halugraph tool <taskShow(id)>`.)
+
+**The hand-over line (only with `tasks: true`: a client of 0.3.0 or later, and MCP)**
+
+`compile`, one line after the header (after `MCP_PROCESS_NOTE` over MCP):
+> `Can you start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot)? Then do not do the steps below yourself: <taskStart("Compile <graph>", id)>, do what it answers, and you are free for the artist again. Otherwise do them yourself:`
+
+`message`, one line after step 2:
+> `   Work of more than about two minutes, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): <taskStart("<what it does>")>, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`
+
+**Answer of `task start` (to the lead)**
+
+> `Task <id> is open. Start one agent in the background now with this prompt:`
+> `<prompt(id)>`
+> *(no compile)* `Add to the prompt: what to do, which files it may write (no file another task writes) and what the result must be. A workflow: give every phase this prompt; only the last one ends the task.`
+> `Then: <status Ready idle>, and call <wait> at once — do not wait for the agent. Its result or its question comes as a task event.` *(no compile: `Then: <notify> (what you started), <status Ready idle>, …`)*
+> `Could not start it? Do the work yourself as <taskShow(id)> says, but you stay the lead: talk to the user yourself, and where it says to end your turn, update agents/memory.md and call <wait> again.`
+
+**Answer of `task show <id>` (the worker's brief)**
+
+An ended task: `Task <id> has ended (<state>). Nothing more to do: a background worker ends its turn; the lead goes on with its loop.` Otherwise:
+
+> `You are the background worker of task <id> "<title>". Its last report (<state>): <text>` *(second sentence only with a text)*
+> `Never call hello, wait, events, ask, dialog, notify, status, compile request or task start (or their MCP tools), and do not write agents/memory.md: the lead does that.`
+> `Report with <taskUpdate(id)> — one plain line per step, before a command that may take a minute or more, and at least every 10 tool calls.`
+> `A decision only the user can make: <taskBlocked(id)>, then end your turn. Someone goes on from your files.`
+> `A call refused because the task or the compile was cancelled: stop at once and end your turn.`
+
+without a compile:
+> `Write only the files you were given. When you are finished: <taskEnd(id, "done")> (or "failed", with the reason), then end your turn.`
+
+with a compile: `If <paths.plan> or <paths.app>/ already hold an earlier worker's work on this compile, go on from it.`, then
+`compileInstructions(fields, { ...textCtx, dialect, worker: id })`. When the server no longer has the fields (after a
+restart): `Build compile <c> of graph "<graph>": follow process/compile.md, its paragraph "In the background" included.`
+
+**`compileInstructions` with `worker`** is the normal text with these changes and nothing else:
+
+| normal | worker |
+|---|---|
+| the header line | `Build compile <id> of graph "<graph>". Follow process/compile.md step by step; the essentials:` |
+| the hand-over line | absent |
+| step 1 (`compile start`, status) | `1. The compile is already started; the status lines are the lead's.` |
+| `update` in the rule line of step 1 | `taskUpdate(worker)` |
+| step 3 `ask the user (<ask>)` | `ask with <taskBlocked(worker)> and end your turn` |
+| step 4, first fan-out line | `   Big or heavy work that splits cleanly (process/compile.md Step 4): use subagents only if agents/memory.md (User preferences) says in parallel and you can start them. Otherwise write the modules one by one, and if a split would have helped, say so in the summary.` |
+| step 4, `and peek at <events> (on a cancel, stop them first)` | `(when an update is refused, stop them first)` |
+| step 6 `Report progress as you go: …` | absent (the update carries `progress`) |
+| step 10 | `10. Do not write agents/memory.md: put what the next compile should know into <paths.plan>. After <compileDoneName> the task has ended too: end your turn.` |
+| the last line (`If <events> shows a cancel …`) | `If a call is refused because the compile was cancelled, stop immediately and do not call <compileDoneName>.` |
+
+**`task` events (`taskInstructions`)**
+
+* **blocked**
+  > `Task <id> "<title>" needs a decision: <text>`
+  > `1. If the graph, the conversation or agents/memory.md already answers it, decide. Otherwise <askLater> (add choices), then call <wait>: the answer comes as an answer event.`
+  > `2. With the decision: <taskResume(id)>, then let its agent go on, or start another one in the background with this prompt: <prompt(id)>` *(no compile, on the same line)* `Add to the prompt again: what to do, which files it may write, what the result must be and what is already done.`
+  > `3. Call <wait> again.`
+* **done / failed, no compile**
+  > `Task <id> "<title>" is done: <text>` / `Task <id> "<title>" failed: <text>`
+  > done: `Check the result, tell the user in one or two sentences (<notifyName> or <dialogName>) and update agents/memory.md. If the user's message also asked for a compile, request it now.`
+  > failed: `Tell the user what failed and what they can do, or start a new task if you can fix the cause.`
+  > `If you closed it yourself there is nothing to do. Then call <wait> again.`
+* **done / failed, with a compile**
+  > `Compile <c> is finished (task <id>, <state>): <text>`
+  > `halugraph has already told the user: do not repeat it. Note in agents/memory.md what should hold next time (agents/compiles/<c>/plan.md has the details), then call <wait> again.`
+* **cancelled**
+  > `The user cancelled task <id> "<title>". Stop the agent that works on it now, if it still runs. Leave its files as they are. Then call <wait> again.`
+
+Without a text the part from the colon on is a full stop.
+
+**Changed texts**
+
+* `cancel`, only with a task, a line after the first: `It was being built in the background (task <id>): stop that agent first.`
+* `hello`, only with open tasks, a line before the MCP note: `Still open in the background: <id> "<title>" (<state>[, compile <c>]); …. If the agent of one no longer runs, start another one with this prompt (its id in place of <id>): <prompt("<id>")> — or close the task: <taskEnd("<id>", "failed")>, for a compile <compileFailed("<its id>")>. Later compile events wait while a compile task is open.` With an open task without a compile, before `Later`: `For a task without a compile add to the prompt again what to do, which files it may write, what the result must be and what is already done; close it if you no longer know that.`
+* Everything else is byte for byte what it was (`instructions.test.ts`: the pinned digests, and the filter of added lines).
+
 ## 7. Web UI
 
 React 19 + MUI 9 + dockview-react + @xyflow/react + zustand, dark VS-Code-like theme (light theme toggle).
@@ -3013,6 +3238,11 @@ show while any status is `busy` or a compile is queued/running. They never block
 * Every URL the server sends that becomes a link, a frame or a new tab (preview URLs, the GitHub
   authorization, the dashboard, sign-in) must be http(s) — sign-in and dashboard links on the page's own
   origin — because in the cloud it passes through the user's workspace (`safeHttpUrl`, `sameOriginHref`).
+
+*(Discussion first)* **Background tasks in the status bar** (§6.6): `status-tasks`, *1 task* / *<n> tasks* with a
+spinner — the open tasks without a compile (the `compile` status shows the others). While one is blocked and none runs
+there is no spinner. The tooltip lists the titles, a blocked one with `(needs an answer)`, and the accessible name says how many need one; a click opens the Agent panel. `isBusy` (the busy indicator above)
+counts running tasks. Nothing is shown without such a task, or without `ServerState.tasks` (an older server).
 
 *(M6)* **How the agent is connected** (`AgentPresence.transport`, §6.4) is shown only while an agent is
 connected; an absent value (an older server) or one outside `mcp` / `cli` shows nothing and keeps the M5
@@ -3549,6 +3779,28 @@ per-node upload rows with cancel.
   update that was there when the panel mounted or that the first server state brought (a reload), and an update
   held for the end of the window is dropped when its card ends. The status bar, the Compiles panel and the
   Preview's building banner are unchanged.
+  *(Discussion first)* **Background tasks** (§6.6) in this panel:
+  * **A task with a compile:** no second card. The compile card shows a chip after its id: `Background`, or `Needs an answer`
+    (warning colour) while blocked; test id `compile-task`, tooltip `<title> · worker` / `· workflow`. The updates arrive by
+    `compileId` as today. The progress text is left out when it equals the newest update shown (the bar stays). Cancel
+    stays where it is: the Compiles panel, `Run → Cancel compile`.
+  * **Other tasks:** `TaskCard`, made from `server.tasks`: `data-testid="timeline-task"`, `data-task-id`, `data-state`,
+    `role="group"`, `aria-label="<title>, <state label>"`, `aria-live="off"`. State labels: `Running`, `Needs an answer`,
+    `Done`, `Failed`, `Cancelled`.
+    * Open: title, a kind chip (`Worker` / `Workflow`), the state, the start time, a bar when there is a progress, the latest
+      three updates; without one `Started, no update yet`; **Cancel**. Blocked: the question in the warning colour. No
+      agent connected: `The agent is not connected, so this may have stopped.`
+    * Ended: anchored at `finishedAt`, collapsed to its result, **Show details (N)**. No Cancel.
+    * Order: every ended or ordinary item; then open tasks by `startedAt`; then live compile cards, as today.
+    * Its lines are the log lines with its `taskId` and no `compileId`. Lines of a task the server dropped are ordinary
+      lines.
+  * **Cancel** asks first, like the Compiles panel: title `Cancel “<title>”?`, text `The agent stops working on it. What it
+    already wrote stays.`, actions `Keep going`, `Cancel task`. Then the route; `cancelled: false` → info toast `“<title>”
+    already ended — nothing to cancel.`; an error → error toast `Could not cancel the task` with the hint. The button is
+    disabled while the call runs.
+  * **Presence card:** ready and tasks open → `Ready to talk — <n> task(s) running in the background.` (compile tasks
+    included; `1 task`, `2 tasks`); with a blocked one `Ready to talk — <n> task(s) in the background, <m> need(s) an answer.`
+  * **Empty states:** no `tasks` field or an empty list → nothing new is shown anywhere. The status bar: §7.1.
 * **Preview**: build selector (**Latest build** = the build `/preview/latest/` serves: the succeeded compile
   that FINISHED last; or a specific succeeded compile), device menu (Responsive / Phone 390×844 / Tablet
   820×1180 / Desktop 1440×900, a scaled frame; switching keeps the running app), reload, open in new tab,

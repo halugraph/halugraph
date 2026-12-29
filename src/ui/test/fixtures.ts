@@ -5,6 +5,7 @@
 import type { AllResponse, GitOperation, GitRemoteInfo, WsMessage } from '../../shared/api';
 import type { CloudMeResponse } from '../../shared/cloudApi';
 import type {
+  AgentTask,
   CompileRecord,
   DialogEntry,
   GraphDoc,
@@ -128,6 +129,11 @@ export function makeStatus(key: string, patch: Partial<StatusEntry> = {}): Statu
 
 export function makeCompile(id: string, patch: Partial<CompileRecord> = {}): CompileRecord {
   return { id, graph: 'main', state: 'queued', requestedAt: T0, ...patch };
+}
+
+/** *(background tasks, spec §6.6)* A running worker task without a compile, unless patched. */
+export function makeTask(id: string, patch: Partial<AgentTask> = {}): AgentTask {
+  return { id, kind: 'worker', title: `Task ${id}`, state: 'running', startedAt: T0, updatedAt: T0, ...patch };
 }
 
 export function makeDialog(id: string, patch: Partial<DialogEntry> = {}): DialogEntry {

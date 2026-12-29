@@ -1,5 +1,5 @@
 import type { CompileRecord, LogEntry } from '../../../shared/types';
-import { makeCompile } from '../../test/fixtures';
+import { makeCompile, makeTask } from '../../test/fixtures';
 import { preparingText } from '../compiles/model';
 import { compileGroupView, problemsLabel, WAITING_TEXT } from './compileGroup';
 import { buildTimeline, type CompileItem } from './timeline';
@@ -200,5 +200,23 @@ describe('compileGroupView — details', () => {
   it('keeps the level of each line (warning / error updates stay coloured)', () => {
     const v = compileGroupView(item([line('u1', 2, { level: 'warning' }), line('u2', 3, { level: 'error' })], rec('running')), { now: 0, problems: 0 });
     expect(v.latest.map((r) => r.level)).toEqual(['warning', 'error']);
+  });
+});
+
+describe('compileGroupView — a compile built in the background (spec §6.6)', () => {
+  const progress = { text: 'Wrote the slider', value: 0.5 };
+  const lines = [line('u1', 2, { text: 'Read main' }), line('u2', 3, { text: 'Wrote the slider' })];
+  const view = (entries: LogEntry[], task?: ReturnType<typeof makeTask>) =>
+    compileGroupView({ ...item(entries, rec('running', { progress })), ...(task ? { task } : {}) }, { now: ms(9), problems: 0 });
+  const task = makeTask('t', { compileId: ID });
+
+  it('leaves the progress text out when a shown update says the same; the bar stays', () => {
+    expect(view(lines, task).progress).toEqual({ value: 50 });
+    expect(view([...lines, line('q', 4, { text: 'Which colour?', level: 'warning' })], { ...task, state: 'blocked' }).progress).toEqual({ value: 50 });
+  });
+
+  it('keeps it when no shown update says it, and always without a task', () => {
+    expect(view([lines[0]], task).progress).toEqual({ ...progress, value: 50 });
+    expect(view(lines).progress).toEqual({ ...progress, value: 50 });
   });
 });

@@ -41,7 +41,8 @@ repeat forever:
 * **Never run two `wait_for_event` calls at the same time**, and never start one in the background.
   halugraph serves one waiting call per connection: a new `wait_for_event` — or an `ask_user`,
   `show_dialog` or `dialog_wait` that waits — ends the call still waiting as if its time was up (a
-  `timeout`, `pending`, the dialog still `open`).
+  `timeout`, `pending`, the dialog still `open`). The other tools do not: a background worker may report with
+  `task_update` while you wait.
 * Events are never lost: an event that arrives while no call waits is queued for the next one, and a call
   that is cancelled (Esc in Claude Code), whose agent goes away or that a new call ends puts its event back
   in the queue. Codex never cancels a call it gives up on: your next call takes over from it, but an event
@@ -78,6 +79,9 @@ client command, call the matching tool — except in shell pipelines (`… | nod
 | `compile_done` | `{id, failed?, summary?}` | `compile done` | a compile ends (`failed: true` = `--failed`) |
 | `list_compiles` | — | `compile list` | the compiles |
 | `compile_request` | `{graph?, reason?}` | `compile request` | only while you handle a `message` the user typed that asks for a compile: queues it and returns at once; the `compile` event comes from a later `wait_for_event`. An error with `status` 400: fix the call; -32000: do not request again (the new connection has no turn) — check `list_compiles`, and if no compile the agent requested is queued or running, tell the user to press Compile (F5); 409 / 429 / 507: tell the user |
+| `task_start` | `{title, compile_id?, kind?}` | `task start` | opens a background task before you hand long work to an agent that runs in the background (AGENTS.md §3); with `compile_id` (= `--compile`) it also starts that compile. Its `instructions` hold the agent's prompt and what you do next |
+| `task_update` | `{id, text, progress?, state?}` | `task update` | the background worker's report; `state`: `running` (default) / `blocked` (a question) / `done` / `failed` / `cancelled`. A compile's task ends with `compile_done` |
+| `task_show` | `{id?}` | `task show` | with `id`: a task and its worker's instructions; without: every open task and the ones that ended last |
 | `project_info` | — | `info` | project info, URLs |
 | `list_graphs` | — | `graphs` | the graphs |
 | `list_nodes` | — | `nodes` | the node types |

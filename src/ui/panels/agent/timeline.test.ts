@@ -1,5 +1,5 @@
 import type { CompileRecord, DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
-import { makeCompile, makeDialog } from '../../test/fixtures';
+import { makeCompile, makeDialog, makeTask } from '../../test/fixtures';
 import { buildTimeline, countNewEntries, quickPrompts, timelineEntryIds, type ClosedDialog, type TimelineItem } from './timeline';
 
 const at = (s: number) => new Date(Date.UTC(2026, 8, 28, 12, 0, s)).toISOString();
@@ -296,5 +296,69 @@ describe('quickPrompts', () => {
     expect(p[3].text).toContain('`synth`');
     expect(quickPrompts({ activeGraph: null, main: 'app' })[2].text).toContain('`app`');
     expect(quickPrompts({ activeGraph: null, main: undefined })[2].text).toContain('`main`');
+  });
+});
+
+describe('buildTimeline — background tasks (spec §6.6 / §7.5)', () => {
+  const C = '20260928-120000';
+  const line = (id: string, s: number, taskId: string, patch: Partial<LogEntry> = {}) => log(id, s, { taskId, ...patch });
+  const ids = (items: TimelineItem[]) => items.map((i) => i.id);
+
+  it('no tasks (an older server) or an empty list: the same items as before', () => {
+    const lines = [log('a', 1), line('b', 2, 'gone')];
+    const before = buildTimeline(lines, [note('n', 3)], [], []);
+    expect(ids(before)).toEqual(['log:a', 'log:b', 'notification:n']);
+    expect(buildTimeline(lines, [note('n', 3)], [], [], [])).toEqual(before);
+  });
+
+  it('order: ordinary and ended items, then open tasks by their start, then live compile cards', () => {
+    const items = buildTimeline(
+      [log('c', 1, { compileId: C, source: 'server' }), line('u', 2, 'late'), log('new', 50)],
+      [],
+      [],
+      [makeCompile(C, { state: 'running', startedAt: at(1) })],
+      [
+        makeTask('late', { startedAt: at(20), updatedAt: at(20) }),
+        makeTask('early', { startedAt: at(10), updatedAt: at(40), state: 'blocked', text: 'Which one?' }),
+        makeTask('ended', { startedAt: at(1), updatedAt: at(30), finishedAt: at(30), state: 'done' }),
+      ],
+    );
+    expect(ids(items)).toEqual(['task:ended', 'log:new', 'task:early', 'task:late', `compile:${C}`]);
+  });
+
+  it('a task’s own lines go into its card; an ended card sits at its end, after items of the same time', () => {
+    const items = buildTimeline(
+      [line('u1', 1, 't'), log('x', 5), line('u2', 6, 't'), log('same', 9), log('after', 12)],
+      [],
+      [],
+      [],
+      [makeTask('t', { startedAt: at(0), updatedAt: at(9), finishedAt: at(9), state: 'failed', text: 'no' })],
+    );
+    expect(ids(items)).toEqual(['log:x', 'log:same', 'task:t', 'log:after']);
+    const card = items[2];
+    expect(card.kind === 'task' && card.entries.map((e) => e.id)).toEqual(['u1', 'u2']);
+  });
+
+  it('lines of a task the server dropped are ordinary lines, and so is a user line', () => {
+    const items = buildTimeline([line('old', 1, 'dropped'), line('mine', 2, 't', { source: 'user' })], [], [], [], [makeTask('t')]);
+    expect(ids(items)).toEqual(['log:old', 'log:mine', 'task:t']);
+  });
+
+  it('a task with a compile gets no second card: its lines are the compile card’s, which carries the open task', () => {
+    const lines = [line('u', 2, 't', { compileId: C })];
+    const open = makeTask('t', { compileId: C });
+    const [card, ...rest] = buildTimeline(lines, [], [], [makeCompile(C, { state: 'running', startedAt: at(1) })], [open]);
+    expect(rest).toEqual([]);
+    expect(card.kind === 'compile' && card.task).toEqual(open);
+    const [ended] = buildTimeline(lines, [], [], [makeCompile(C, { state: 'succeeded', finishedAt: at(3) })], [makeTask('t', { compileId: C, state: 'done', finishedAt: at(3) })]);
+    expect(ended.kind === 'compile' && ended.task).toBeUndefined();
+    // the compile was deleted: still no task card
+    expect(ids(buildTimeline(lines, [], [], [], [makeTask('t', { compileId: C, state: 'cancelled', finishedAt: at(3) })]))).toEqual([`compile:${C}`]);
+  });
+
+  it('a new line of an open card is new; one of an ended card is not', () => {
+    const lines = [line('u', 2, 't')];
+    expect(timelineEntryIds(buildTimeline(lines, [], [], [], [makeTask('t')]))).toEqual(['task:t', 'task:t/u']);
+    expect(timelineEntryIds(buildTimeline(lines, [], [], [], [makeTask('t', { state: 'done', finishedAt: at(3) })]))).toEqual(['task:t']);
   });
 });

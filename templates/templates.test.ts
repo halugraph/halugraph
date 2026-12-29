@@ -185,6 +185,7 @@ const CLIENT_COMMANDS: Record<string, string[]> = {
   errors: ['--compile'],
   log: ['--level'],
   compile: ['--progress', '--failed', '--summary', '--graph', '--reason'], // (agent compiles) `compile request [--graph G] [--reason R]`
+  task: ['--compile', '--kind', '--progress', '--state'], // (discussion first) `task start|update|show`
   info: [],
   project: [],
   graphs: [],
@@ -1275,13 +1276,14 @@ describe('agent documentation', () => {
     }
     expect(tools).toContain('`errors list|clear`');
     expect(tools).toContain('`compile start|progress|done|list|request`');
+    expect(tools).toContain('`task start|update|show`');
     expect(tools).toContain('`info` (`project`)');
     const client = readOrEmpty('process/client.md');
     for (const cmd of Object.keys(CLIENT_COMMANDS)) {
       expect(client, cmd).toMatch(new RegExp(`halugraph-client ${cmd}(\\s|\`|$)`, 'm'));
     }
     // a sub-command in its own form: `tools/cmd/halugraph-client compile start ID` · `compile done ID …` (one table row)
-    for (const sub of ['compile start', 'compile progress', 'compile done', 'compile list', 'compile request', 'errors list', 'errors clear', 'dialog-wait', 'dialog-cancel']) {
+    for (const sub of ['compile start', 'compile progress', 'compile done', 'compile list', 'compile request', 'task start', 'task update', 'task show', 'errors list', 'errors clear', 'dialog-wait', 'dialog-cancel']) {
       expect(client, sub).toMatch(new RegExp(`(\`|halugraph-client )${sub}\\b`));
     }
   });
@@ -1321,7 +1323,7 @@ describe('agent documentation', () => {
     ]) {
       expect(agents, needle).toContain(needle);
     }
-    for (const event of ['compile', 'message', 'answer', 'cancel', 'timeout', 'shutdown']) {
+    for (const event of ['compile', 'message', 'answer', 'cancel', 'task', 'timeout', 'shutdown']) {
       expect(agents, event).toMatch(new RegExp(`\\|\\s*\`${event}\``));
     }
     expect(agents).toMatch(/never end the loop/i);

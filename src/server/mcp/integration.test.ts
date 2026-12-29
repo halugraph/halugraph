@@ -58,8 +58,11 @@ const SPEC_TOOLS = [
   'validate',
   'get_attachment',
   'compile_request', // *(agent compiles)*
+  'task_start', // *(background tasks)*
+  'task_update',
+  'task_show',
 ];
-const READ_ONLY = ['list_events', 'dialog_wait', 'list_errors', 'list_compiles', 'project_info', 'list_graphs', 'list_nodes', 'get_graph', 'get_node', 'validate', 'get_attachment'];
+const READ_ONLY = ['list_events', 'dialog_wait', 'list_errors', 'list_compiles', 'project_info', 'list_graphs', 'list_nodes', 'get_graph', 'get_node', 'validate', 'get_attachment', 'task_show'];
 
 const tmpDirs: string[] = [];
 const savedHome = process.env.HALUGRAPH_HOME;
@@ -660,6 +663,46 @@ describe('compile updates over MCP (spec §6.4): log lines carry the compile the
     for (const id of [a, b]) await ok(client, 'compile_done', { id, failed: true, summary: 'test over' });
     await drain(client);
     expect(await update(client)).toBeUndefined();
+  });
+});
+
+describe('(background tasks) task_* over a real session (spec §6.6; own server)', () => {
+  it('a worker reports on the lead’s connection while the lead’s wait_for_event blocks: neither ends nor supersedes it; blocked wakes it', async () => {
+    const s = await startOn(path.join(base, 'tasks ✨'));
+    const { client } = await connect({ name: 'claude-code', version: '2' }, { target: agentTarget(s) });
+    await ui('POST', '/api/compile', {}, s);
+    const event = await ok(client, 'wait_for_event', { timeout_s: 10 });
+    expect(event.type).toBe('compile');
+    const id = event.compileId as string;
+    expect(event.instructions).toContain(`task_start {"title":"Compile main","compile_id":"${id}"}`);
+    const started = await ok(client, 'task_start', { title: 'Compile main', compile_id: id });
+    expect(started.task).toMatchObject({ compileId: id, state: 'running', kind: 'worker' });
+    noClientCommands(started.instructions);
+    const taskId = started.task.id as string;
+
+    let ended = false;
+    const waiting = ok(client, 'wait_for_event', { timeout_s: 20 }).finally(() => (ended = true));
+    await waitFor(() => s.bridge.waiting === 1, 5000, 'the lead’s wait');
+    const brief = await ok(client, 'task_show', { id: taskId });
+    expect(brief.instructions).toContain(`Build compile ${id} of graph "main".`);
+    noClientCommands(brief.instructions);
+    expect((await ok(client, 'task_update', { id: taskId, text: 'Read main; planning next', progress: 0.1 })).task).toMatchObject({ text: 'Read main; planning next', progress: 0.1 });
+    expect((await ok(client, 'task_show')).tasks).toHaveLength(1);
+    expect(s.bridge.waiting).toBe(1);
+    expect(ended).toBe(false);
+    expect(s.compiles.get(id)!.progress).toEqual({ text: 'Read main; planning next', value: 0.1 });
+
+    await ok(client, 'task_update', { id: taskId, text: 'Pink or green?', state: 'blocked' });
+    const blocked = await waiting;
+    expect(blocked).toMatchObject({ type: 'task', taskId, state: 'blocked', text: 'Pink or green?', compileId: id });
+    noClientCommands(blocked.instructions);
+
+    // refusals in MCP terms
+    const refused = await call(client, 'task_update', { id: taskId, text: 'x', state: 'done' });
+    expect(refused).toMatchObject({ isError: true, structuredContent: { status: 409, error: `task ${taskId} builds compile ${id}`, hint: `Finish it with compile_done for ${id} (failed when it cannot be built); the task ends with it.` } });
+    await ok(client, 'compile_done', { id, failed: true, summary: 'no build' });
+    expect(await ok(client, 'wait_for_event', { timeout_s: 5 })).toMatchObject({ type: 'task', taskId, state: 'failed', text: 'no build' });
+    await client.close();
   });
 });
 

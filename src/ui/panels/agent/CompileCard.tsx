@@ -9,7 +9,10 @@
  * read out by the polite timeline (`CompileUpdatesAnnouncer` speaks updates, throttled); the ticking duration is
  * hidden from screen readers. The view model is `compileGroup.ts`.
  *
- * Also home of `Time`, the timeline's HH:MM `<time>` (shared with `AgentTimeline`).
+ * *(background tasks, spec §6.6)* While an open task builds the compile, a chip after the id says **Background**, or
+ * **Needs an answer** while the task is blocked (`compile-task`).
+ *
+ * Also home of `Time`, the timeline's HH:MM `<time>` (shared with `AgentTimeline`), and of `UpdateRow` (shared with `TaskCard`).
  */
 import { useId } from 'react';
 import { Box, Button, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material';
@@ -20,9 +23,11 @@ import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined';
 import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
 import DnsOutlined from '@mui/icons-material/DnsOutlined';
 import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
+import HelpOutlined from '@mui/icons-material/HelpOutlined';
+import MoveDownOutlined from '@mui/icons-material/MoveDownOutlined';
 import ReadMoreOutlined from '@mui/icons-material/ReadMoreOutlined';
 import ReportProblemOutlined from '@mui/icons-material/ReportProblemOutlined';
-import type { LogLevel } from '../../../shared/types';
+import type { AgentTask, LogLevel } from '../../../shared/types';
 import { workbench } from '../../state/workbench';
 import { monoFont } from '../../theme';
 import { AgentChip } from '../compiles/AgentChip';
@@ -69,13 +74,55 @@ function accentOf(t: Theme, state: string): string {
   return color === 'default' ? t.palette.text.disabled : t.palette[color].main;
 }
 
+/** *(background tasks)* The chip of a compile a background task builds; focusable, so the keyboard reaches its tooltip. */
+function TaskChip({ task }: { task: AgentTask }) {
+  const blocked = task.state === 'blocked';
+  const Icon = blocked ? HelpOutlined : MoveDownOutlined;
+  return (
+    <Tooltip describeChild title={`${task.title} · ${task.kind}`}>
+      <Box
+        component="span"
+        data-testid="compile-task"
+        data-state={task.state}
+        tabIndex={0}
+        sx={(t) => {
+          const c = blocked ? t.palette.warning : t.palette.info;
+          const dark = t.palette.mode === 'dark';
+          return {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 0.375,
+            flexShrink: 0,
+            height: 18,
+            pl: 0.5,
+            pr: 0.75,
+            borderRadius: 9,
+            fontSize: 11,
+            fontWeight: 600,
+            lineHeight: 1,
+            whiteSpace: 'nowrap',
+            color: dark ? c.main : c.dark,
+            bgcolor: alpha(c.main, dark ? 0.14 : 0.1),
+            border: `1px solid ${alpha(c.main, dark ? 0.35 : 0.3)}`,
+            cursor: 'default',
+            '&:focus-visible': { outline: `2px solid ${c.main}`, outlineOffset: 1 },
+          };
+        }}
+      >
+        <Icon aria-hidden="true" sx={{ fontSize: 12 }} />
+        {blocked ? 'Needs an answer' : 'Background'}
+      </Box>
+    </Tooltip>
+  );
+}
+
 /** One agent update: its time, then the text (clamped to four lines while the card is collapsed). */
-function UpdateRow({ r, latest, clamp }: { r: CompileRow; latest: boolean; clamp: boolean }) {
+export function UpdateRow({ r, latest, clamp, testId = 'compile-update' }: { r: CompileRow; latest: boolean; clamp: boolean; testId?: string }) {
   const warn = r.level === 'error' || r.level === 'warning';
   return (
     <Box
       component="li"
-      data-testid="compile-update"
+      data-testid={testId}
       data-level={r.level}
       data-latest={latest ? 'true' : undefined}
       aria-current={latest ? 'step' : undefined}
@@ -217,6 +264,7 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
           </Box>
         </Tooltip>
         {item.record && <AgentChip rec={item.record} />}
+        {item.task && <TaskChip task={item.task} />}
         <Box sx={{ flex: 1 }} />
         <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, flexWrap: 'nowrap' }}>
           {v.state === 'deleted' ? (
@@ -257,9 +305,11 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
       )}
       {v.progress && (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
-          <Typography variant="body2" noWrap title={v.progress.text} sx={{ fontSize: 12, color: 'text.secondary', minWidth: 0, flexShrink: 1 }}>
-            {v.progress.text}
-          </Typography>
+          {v.progress.text !== undefined && (
+            <Typography variant="body2" noWrap title={v.progress.text} sx={{ fontSize: 12, color: 'text.secondary', minWidth: 0, flexShrink: 1 }}>
+              {v.progress.text}
+            </Typography>
+          )}
           <LinearProgress
             variant={v.progress.value === null ? 'indeterminate' : 'determinate'}
             {...(v.progress.value === null ? {} : { value: v.progress.value })}

@@ -70,11 +70,29 @@ down (or you tell it to stop in its terminal).
 | **message** | you wrote to it in the Agent panel | does what you asked, answers with a notification or a dialog |
 | **answer** | you answered a question after it stopped waiting for you | continues the task that needed the answer |
 | **cancel** | you cancelled a compile | stops working on it right away |
+| **task** | work it handed to a background agent is finished, failed or has a question, or you cancelled it | tells you the result, or asks you ([Background work](#background-work)) |
 | **timeout** | nothing happened for a while | waits again |
 | **shutdown** | halugraph is stopping | leaves the loop and tells you in its terminal |
 
 Events queue up while the agent is busy — you can press Compile twice or send three messages; they
 are handled one after the other. The Agent panel shows how many are waiting.
+
+### Background work
+
+**Claude Code** can hand long work — a compile, or anything over about two minutes — to a second agent that runs in the
+background. The agent you talk to is then free again: it answers your messages while the compile runs, and the Agent
+panel says *Ready to talk — 1 task running in the background.* You need to set nothing up.
+
+* Compiles still run one at a time: a second `F5` waits until the first compile has ended. Your messages do not wait.
+* When the background agent needs a decision, the agent you talk to asks you, and the work goes on after your answer.
+* You can cancel at any time: a compile where you always cancel it (the Compiles panel, **Run → Cancel compile**), any
+  other task on its card. What it already wrote stays.
+* halugraph cannot see whether a background agent still runs. If a card shows no news for a long time, ask the agent, or
+  cancel.
+
+**Codex** and **OpenCode** cannot start agents in the background. They do one thing after the other: a message you send
+during a compile waits until the agent has finished it. A project created with an older halugraph keeps its older
+`AGENTS.md` and command-line tool, so an agent on that tool also works one thing after the other there.
 
 ## Is it connected?
 
@@ -166,7 +184,7 @@ Everything between you and the agent in one place:
 * its **statuses** with progress bars;
 * **open questions** — the ones you postponed with *Later*; click **Answer** to bring one back;
 * the **timeline** — its log entries, its notifications, your messages and the questions you answered;
-* a **compile card** in the timeline for each compile — see below;
+* a **compile card** in the timeline for each compile, and a **task card** for other background work — see below;
 * the **message box** at the bottom, with **quick prompts** — chips that fill in the box:
   *Plan it with me* (it asks what you want, then suggests graphs and subgraphs), *Check before I compile* (a review of the main graph, without changing files), *Explain this graph*
   and *Suggest improvements* — and the **context chip**.
@@ -195,6 +213,13 @@ prepared, cancelled) — with their times; **Show in Compiles** jumps to the com
 "Build … ready" notification still pops up as a toast and stays in the bell, but the timeline shows it only
 once, in the card. What the agent writes after the compile ended (or after you cancelled it) is an ordinary
 line below the card.
+
+**Task cards.** [Background work](#background-work) that is not a compile has its own card: the title, *Worker* or
+*Workflow*, its state (*Running*, *Needs an answer*, *Done*, *Failed*, *Cancelled*), when it started and its latest three
+updates. **Cancel** asks first, then stops it. When it ends, the card folds up to its result; **Show details** lists
+every update. A compile that runs in the background has no second card: its compile card shows *Background*, or *Needs an
+answer* while the work waits for a decision. The status bar counts the other tasks (*2 tasks*). Tasks are gone after
+halugraph restarts.
 
 The updates live in halugraph's memory, like the rest of the timeline: they are still there when you
 reload the page, but not after halugraph restarts — and a hosted workspace that stopped restarts it too. The

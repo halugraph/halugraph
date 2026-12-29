@@ -2,6 +2,7 @@
  * Agent panel side column: presence (connected / waiting / none, name, last seen, queued requests,
  * *(M6)* how it is connected — via MCP or the command-line client, `transport.tsx`), how to connect, the
  * agent's statuses with progress, and questions postponed with "Later" (*(Agent says)* and messages to read).
+ * *(background tasks, spec §6.6)* A ready agent with open tasks reads *Ready to talk — 2 tasks running in the background.*
  */
 import { Box, Button, CircularProgress, LinearProgress, Tooltip, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
@@ -10,10 +11,10 @@ import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined';
 import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
 import InboxOutlined from '@mui/icons-material/InboxOutlined';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
-import type { AgentPresence, DialogEntry, StatusEntry } from '../../../shared/types';
+import type { AgentPresence, AgentTask, DialogEntry, StatusEntry } from '../../../shared/types';
 import { timeAgo } from '../../components/time';
 import { AgentTerminalButton } from '../../launcher/AgentLauncher';
-import { dialogKind, presenceOf, waitingDialogs } from '../../state/selectors';
+import { dialogKind, presenceOf, tasksLine, waitingDialogs } from '../../state/selectors';
 import { useUi } from '../../state/ui';
 import { monoFont } from '../../theme';
 import { TransportNote, shownTransport } from './transport';
@@ -27,7 +28,7 @@ function SectionTitle({ children, id }: { children: string; id?: string }) {
 }
 
 /** Presence header: colored dot + who + what it is doing + last seen + queued requests. */
-export function PresenceCard({ agent, pendingEvents, now, onToggleHelp, helpOpen }: { agent: AgentPresence | null | undefined; pendingEvents: number; now: number; onToggleHelp?: () => void; helpOpen?: boolean }) {
+export function PresenceCard({ agent, pendingEvents, openTasks = [], now, onToggleHelp, helpOpen }: { agent: AgentPresence | null | undefined; pendingEvents: number; openTasks?: readonly AgentTask[]; now: number; onToggleHelp?: () => void; helpOpen?: boolean }) {
   const kind = presenceOf(agent);
   const name = agent?.name?.trim() || 'Agent';
   const title = kind === 'none' ? 'No agent connected' : kind === 'waiting' ? `${name} is ready` : `${name} is working`;
@@ -35,7 +36,9 @@ export function PresenceCard({ agent, pendingEvents, now, onToggleHelp, helpOpen
     kind === 'none'
       ? 'Start one below to compile and chat.'
       : kind === 'waiting'
-        ? 'Waiting for work — compile or send a message.'
+        ? openTasks.length > 0
+          ? `Ready to talk — ${tasksLine(openTasks, openTasks.some((t) => t.state === 'blocked') ? ' in the background' : ' running in the background')}.`
+          : 'Waiting for work — compile or send a message.'
         : 'Busy with a request; new ones wait in the queue.';
   const color = kind === 'waiting' ? 'success.main' : kind === 'connected' ? 'info.main' : 'text.disabled';
   const seen = agent?.lastSeen ? timeAgo(agent.lastSeen, now) : '';

@@ -3,7 +3,7 @@
  * Pure functions over store data — use them inside `useStore(selector)` with care: selectors that
  * build new arrays should be wrapped with `useShallow` or computed with useMemo.
  */
-import type { AgentPresence, CompileRecord, Diagnostic, DialogEntry, DialogKind, ServerState, StatusEntry } from '../../shared/types';
+import type { AgentPresence, AgentTask, CompileRecord, Diagnostic, DialogEntry, DialogKind, ServerState, StatusEntry } from '../../shared/types';
 import { safeHttpUrl } from './safeUrl';
 
 export { safeHttpUrl };
@@ -29,9 +29,25 @@ export function currentCompile(server: ServerState | null): CompileRecord | null
   return active.find((c) => c.state === 'running') ?? active[0] ?? null;
 }
 
-/** Any busy status or a queued/running compile → show the busy indicators. */
+/** *(background tasks, spec §6.6)* The tasks still open: running, or blocked by a question (oldest first; [] from an older server). */
+export function openTasks(server: Pick<ServerState, 'tasks'> | null): AgentTask[] {
+  return (server?.tasks ?? []).filter((t) => t.state === 'running' || t.state === 'blocked');
+}
+
+/** "1 task", "2 tasks". */
+export function tasksLabel(n: number): string {
+  return `${n} ${n === 1 ? 'task' : 'tasks'}`;
+}
+
+/** "2 tasks", and with blocked ones "2 tasks, 1 needs an answer". */
+export function tasksLine(tasks: readonly { state: string }[], where = ''): string {
+  const blocked = tasks.filter((t) => t.state === 'blocked').length;
+  return `${tasksLabel(tasks.length)}${where}${blocked ? `, ${blocked} ${blocked === 1 ? 'needs' : 'need'} an answer` : ''}`;
+}
+
+/** Any busy status, a queued/running compile or a running background task → show the busy indicators. */
 export function isBusy(server: ServerState | null): boolean {
-  return busyStatuses(server).length > 0 || activeCompiles(server).length > 0;
+  return busyStatuses(server).length > 0 || activeCompiles(server).length > 0 || openTasks(server).some((t) => t.state === 'running');
 }
 
 /** UI validation ∪ server/agent diagnostics, de-duplicated by id (first wins). */

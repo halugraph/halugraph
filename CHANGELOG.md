@@ -12,6 +12,17 @@
   a new quick prompt, *Plan it with me*. A press on a row of a scrolled Library no longer jumps to the top of the list
   (the press landed on another node type), and a narrow graph toolbar shortens *Compile this graph* to *Compile*. Layouts saved in a browser are kept as they are: **View → Reset layout** gives
   the new one.
+- **Background tasks: the agent stays free to talk while work runs** (the same request: "the discussion agent should be
+  always avaiuable for new input from the user. side agents for work, and workflows for deep work sahl be used"; step 2
+  of `docs/discussion-first.md`). Spec §6.6 (new), §2.3, §5.4, §5.6, §6.1, §6.2, §6.4, §6.5, §7.1, §7.5; docs/user
+  *agent*. An agent that can start agents in the background (Claude Code) opens a task (`task start`, MCP `task_start`),
+  hands the work over and waits for the next event again; the worker reads its brief with `task show` and reports with
+  `task update`; an end, a question or the user's cancel comes back as a `task` event. While a task builds a compile,
+  later compiles stay queued and every other event passes them. The Agent panel shows a card per task, or a
+  *Background* chip on the compile's card. Codex and OpenCode, and projects with a client older than 0.3.0 on the
+  command line, work as before. The python client is 0.3.0; `AGENTS.md`, `process/` and `tools/doc/` of new projects
+  explain it (an existing project keeps its files). Tasks live in memory: a restart of halugraph forgets them, and a
+  compile can still be finished.
 
 ### Follow-ups after the first deployment
 

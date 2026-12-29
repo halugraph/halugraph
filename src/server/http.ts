@@ -54,6 +54,13 @@
  * (`bridge.noteUserCompile`). `POST /api/agent/message` answers 403 off TCP (the agent socket / pipe: messages come from
  * the halugraph window), takes `origin` (`problems` / `review`) into the event, and writes the `message` text for the
  * project's own client and AGENTS.md (projectManual.ts).
+ *
+ * *(background tasks, spec §6.6)* `AgentOps.taskStart` / `taskUpdate` / `taskShow` / `taskCancel` join the bridge's tasks
+ * with the compiles: starting a compile task starts its compile and unties the lead from it; a running update sets the
+ * compile's progress; `compileDone` and the user's cancel of the compile end the task as their last step, so a compile
+ * event held for it comes after the lead learned of the end. A worker never reads the compile's own refusals (their hints
+ * say "wait"): `taskUpdate` answers the task's. What each compile event was written from is kept while its compile is
+ * queued or running: `task show` writes the worker's brief from it.
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -82,11 +89,14 @@ import {
   type ShutdownResponse,
   type StatusDeleteResponse,
   type StatusRequest,
+  type TaskCancelResponse,
+  type TaskListResponse,
+  type TaskResponse,
   TERMINAL_TOKEN_META,
 } from '../shared/api';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
-import type { AgentEvent, CompileEvent, CompileRecord, Diagnostic, DiagnosticInput, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
+import type { AgentEvent, AgentTask, CompileRecord, Diagnostic, DiagnosticInput, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
 import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
 import { AgentActivity, isAgentActivityRequest } from './activity';
@@ -98,7 +108,7 @@ import { GitRemoteService, gitRouter } from './gitRoutes';
 import { htmlPage, injectMeta } from './html';
 import { dependencyReport } from './desktop/deps';
 import { installInfo } from './desktop/install';
-import { cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, type Dialect } from './instructions';
+import { cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, taskShowInstructions, taskStartedInstructions, type CompileTextFields, type Dialect, type InstructionContext } from './instructions';
 import { DISK_FULL_HINT, StoreError, assertEntityName, entityFile, isDiskFullError, isStoreError } from './paths';
 import { AGENT_PROMPT, userShell } from './platform';
 import { projectAgentFacts } from './projectManual';
@@ -106,6 +116,7 @@ import { BODY_LIMIT_BYTES, isTcpRequest, isUnixSocketRequest, jsonBody, parseHos
 import { HeadTracker, buildServerState } from './state';
 import { isCanonicalRequest } from './staticGuard';
 import type { ProjectStore } from './store';
+import { isOpenTask, taskCancelledError, taskEndedError } from './tasks';
 import { terminalApi, type TerminalAccess, type TerminalRoutePlugin } from './terminal/routes';
 import { compareCompileIds } from './timestamp';
 
@@ -235,9 +246,21 @@ export interface AgentOps {
    * *(agent compiles, spec §5.6)* An event a wait handed over that never reached the agent (`POST /api/agent/wait` on
    * a dead connection, an MCP call cancelled / closed / superseded): back to the front of the queue (`bridge.requeue`)
    * — a `compile` event only while its compile is still `queued` (one cancelled after the hand-over is dropped, what its
-   * delivery set undone: no stale compile event ahead of its cancel); `timeout` / `shutdown` events are not kept.
+   * delivery set undone: no stale compile event ahead of its cancel), *(background tasks)* a `task` event only while it
+   * is still its task's newest event; `timeout` / `shutdown` events are not kept.
    */
   requeueUndelivered(event: AgentEvent): void;
+  /**
+   * *(background tasks, spec §6.6)* Open a task `{title, kind?, compileId?}`; with a compile, start it too. `instructions`:
+   * what the lead does now.
+   */
+  taskStart(input: unknown, opts?: { consumer?: string; dialect?: Dialect }): Promise<TaskResponse>;
+  /** An agent's update `{text, state?, progress?}`; a running one of a compile task is the compile's progress too. */
+  taskUpdate(id: string, input: unknown): Promise<TaskResponse>;
+  /** The task with its worker's brief. */
+  taskShow(id: string, dialect?: Dialect): TaskResponse;
+  /** The user cancels a task without a compile (`cancelled: false`: it had ended). */
+  taskCancel(id: string): TaskCancelResponse;
   /** The graph resolved from the project, or from compile `compile`'s snapshot. */
   resolvedGraph(name: string, compile?: string): Promise<ResolvedGraph>;
   /** Agent diagnostics (port names resolved to indexes from the graphs on disk). */
@@ -298,6 +321,15 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
       bridge.removeStatus(COMPILE_STATUS_KEY);
     }
   };
+  /** *(background tasks)* What the event text of each queued or running compile was written from (for `task show`). */
+  const compileTexts = new Map<string, { fields: CompileTextFields; ctx: InstructionContext }>();
+  const keepCompileText = (fields: CompileTextFields, textCtx: InstructionContext): void => {
+    for (const id of compileTexts.keys()) {
+      const state = compiles.get(id)?.state;
+      if (state !== 'queued' && state !== 'running') compileTexts.delete(id);
+    }
+    compileTexts.set(fields.compileId, { fields, ctx: textCtx });
+  };
   /**
    * Queue the agent's `compile` event once the compile is prepared (seeded app/ copied, spec §5.6) — only for a compile
    * that is still `queued` (*(agent compiles)* one cancelled or replaced meanwhile gets none). Waits for `ready` unless
@@ -326,7 +358,7 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
         bridge.log({ source: 'server', text: `Compile ${record.id} prepared: app copied from ${prep.seededFrom}`, compileId: record.id });
       }
       const info = ctx.info();
-      const fields: Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'seededFrom' | 'previewUrl'> = {
+      const fields: CompileTextFields = {
         compileId: record.id,
         graph: record.graph,
         paths: result.paths,
@@ -338,7 +370,11 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
       // *(M7)* hosted: the agent tests the build at the preview listener inside the workspace (spec §13.7 Preview access),
       // with the image's Playwright when it has one (Agent texts)
       const textCtx = { url: info.url, previewBaseUrl: info.previewBaseUrl, localPreviewBaseUrl: info.hosted?.localPreviewBaseUrl, playwrightVersion: info.hosted?.playwrightVersion, root: ctx.root, attachments: result.attachments };
-      bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, textCtx) }, { mcpInstructions: compileInstructions(fields, { ...textCtx, dialect: 'mcp' }) });
+      keepCompileText(fields, textCtx);
+      bridge.enqueue(
+        { type: 'compile', ...fields, instructions: compileInstructions(fields, { ...textCtx, tasks: projectAgentFacts(ctx.root).clientHasTasks }) },
+        { mcpInstructions: compileInstructions(fields, { ...textCtx, dialect: 'mcp', tasks: true }) },
+      );
       syncCompileStatus();
     };
     if (result.preparing) {
@@ -383,6 +419,23 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
       bridge.log({ source: 'server', text: `Compile ${id} replaced by ${record.id}`, compileId: id });
     }
     return replaced;
+  };
+
+  /**
+   * *(background tasks)* The task's own 409 when its compile has ended and the task is about to (the write of the cancel or
+   * of the result still runs).
+   */
+  const assertTaskCompile = (task: AgentTask): void => {
+    const state = task.compileId === undefined ? undefined : compiles.get(task.compileId)?.state;
+    if (state === 'cancelled') throw taskCancelledError(task.id);
+    if (state === 'succeeded' || state === 'failed') throw taskEndedError(task.id, state === 'succeeded' ? 'done' : 'failed');
+  };
+
+  /** *(background tasks)* The compile succeeded or failed: so did the open task that builds it (one `task` event). */
+  const endCompileTask = (record: CompileRecord | undefined): void => {
+    const task = record && bridge.openTaskOf(record.id);
+    if (!task || (record.state !== 'succeeded' && record.state !== 'failed')) return;
+    bridge.endTask(task.id, record.state === 'succeeded' ? 'done' : 'failed', record.summary, { event: true });
   };
 
   /** *(agent compiles)* `requestCompile` for the agent (see the module header). */
@@ -449,6 +502,7 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
         project,
         pendingEvents: bridge.pendingEvents,
         openDialogs: bridge.openDialogs().length,
+        openTasks: bridge.tasks().filter(isOpenTask),
         agentName: bridge.presence().name,
         dialect: transport === 'mcp' ? 'mcp' : 'cli',
       });
@@ -457,13 +511,14 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
     syncCompileStatus,
     async compileStart(id, consumer) {
       const record = await compiles.start(id);
-      bridge.setAgentCompile(record.id, consumer); // *(compile updates)* the agent's lines belong to it now
+      // *(compile updates)* the agent's lines belong to it now — *(background tasks)* not when a worker builds it
+      if (!bridge.openTaskOf(record.id)) bridge.setAgentCompile(record.id, consumer);
       syncCompileStatus();
       return record;
     },
     async compileProgress(id, text, progress, consumer) {
       const record = await compiles.progress(id, text, progress);
-      bridge.setAgentCompile(record.id, consumer);
+      if (!bridge.openTaskOf(record.id)) bridge.setAgentCompile(record.id, consumer);
       syncCompileStatus();
       return record;
     },
@@ -491,22 +546,81 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
     },
     requeueUndelivered(event) {
       if (event.type === 'timeout' || event.type === 'shutdown') return;
-      const stale = event.type === 'compile' && compiles.get(event.compileId)?.state !== 'queued';
+      const stale = event.type === 'compile' ? compiles.get(event.compileId)?.state !== 'queued' : event.type === 'task' && !bridge.isCurrentTaskEvent(event);
       bridge.requeue(event, { drop: stale });
     },
     async compileDone(id, status, summary) {
       const before = compiles.get(id);
-      const record = await compiles.done(id, status, summary);
-      bridge.compileEnded(record.id); // *(compile updates)* the agent's lines after it are ordinary lines
-      if (before && (before.state !== record.state || before.finishedAt !== record.finishedAt)) announceDone(bridge, record);
-      // *(plugins, spec §5 compile/done)* the build loads something from another site: warnings in Problems (once)
-      const loads = compiles.takeBuildWarnings(record.id);
-      if (loads.length) {
-        bridge.addDiagnostics(loads, 'server');
-        bridge.log({ source: 'server', level: 'warning', text: externalLoadLogText(record.id, loads), compileId: record.id });
-      }
-      syncCompileStatus();
+      const finish = (record: CompileRecord): void => {
+        bridge.compileEnded(record.id); // *(compile updates)* the agent's lines after it are ordinary lines
+        if (before && (before.state !== record.state || before.finishedAt !== record.finishedAt)) announceDone(bridge, record);
+        // *(plugins, spec §5 compile/done)* the build loads something from another site: warnings in Problems (once)
+        const loads = compiles.takeBuildWarnings(record.id);
+        if (loads.length) {
+          bridge.addDiagnostics(loads, 'server');
+          bridge.log({ source: 'server', level: 'warning', text: externalLoadLogText(record.id, loads), compileId: record.id });
+        }
+        syncCompileStatus();
+        // *(background tasks)* last: this hands out the compile events held for the task (a cancelled compile: its route)
+        endCompileTask(record);
+      };
+      const record = await compiles.done(id, status, summary).catch((err: unknown) => {
+        // only the write failed: the compile has ended all the same, so the user hears of it and later compiles go on
+        const ended = compiles.get(id);
+        if (ended && before && ended.state !== before.state && (ended.state === 'succeeded' || ended.state === 'failed')) finish(ended);
+        throw err;
+      });
+      finish(record);
       return record;
+    },
+    async taskStart(input, opts = {}) {
+      const task = bridge.startTask(isPlainObject(input) ? input : {}, { consumer: opts.consumer });
+      const { compileId } = task;
+      if (compileId !== undefined) {
+        try {
+          if (compiles.get(compileId)?.state === 'queued' && !bridge.compileDelivered(compileId)) {
+            throw new StoreError(409, `the compile event of ${compileId} has not reached you yet`, 'Wait for the next event: it hands you the compile.');
+          }
+          await compiles.start(compileId);
+        } catch (err) {
+          bridge.dropTask(task.id);
+          throw err;
+        }
+        // cancelled during the write: the cancel route ends the task and tells the lead
+        if (compiles.get(compileId)?.state === 'cancelled') throw new StoreError(409, `task ${task.id} was cancelled`, 'Start no agent for it. Wait for the next event: it is the cancel.');
+        bridge.releaseCompile(compileId);
+        syncCompileStatus();
+      }
+      return { task: bridge.task(task.id), instructions: taskStartedInstructions(task, { dialect: opts.dialect }) };
+    },
+    async taskUpdate(id, input) {
+      const update = isPlainObject(input) ? input : {};
+      const change = bridge.checkTaskUpdate(id, update);
+      const task = bridge.task(id);
+      const building = isOpenTask(task) && task.compileId !== undefined;
+      if (building) assertTaskCompile(task);
+      // the task first, in the order of arrival: the write below may take long, and a newer update must not be undone by it
+      const updated = bridge.updateTask(id, update);
+      if (building && change.state === 'running') {
+        try {
+          await compiles.progress(task.compileId!, change.text, updated.progress);
+        } catch (err) {
+          assertTaskCompile(task);
+          throw err;
+        }
+        assertTaskCompile(task);
+      }
+      if (updated.compileId !== undefined) syncCompileStatus();
+      return { task: updated };
+    },
+    taskShow(id, dialect) {
+      const task = bridge.task(id);
+      const compile = task.compileId === undefined ? undefined : { graph: compiles.get(task.compileId)?.graph ?? '', text: compileTexts.get(task.compileId) };
+      return { task, instructions: taskShowInstructions(task, { dialect, compile }) };
+    },
+    taskCancel(id) {
+      const cancelled = bridge.cancelTask(id);
+      return { task: bridge.task(id), cancelled };
     },
     async resolvedGraph(name, compile) {
       assertEntityName('graph', name);
@@ -813,13 +927,27 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const id = requiredString(bodyOf(req), 'id', ID_HINT);
     // the agent never saw this compile if its event is still queued: withdraw it — *(agent compiles)* in the same step
     // as the state change, so a wait arriving during the compile.json write gets no event of it
-    const cancelled = await compiles.cancel(id, { onCancelled: () => void bridge.removeEvents((e) => e.type === 'compile' && e.compileId === id) });
-    if (cancelled) {
+    const withdraw = (): void => void bridge.removeEvents((e) => e.type === 'compile' && e.compileId === id);
+    const finish = (): void => {
+      const task = bridge.openTaskOf(id); // *(background tasks)* its worker must stop
       bridge.compileEnded(id); // *(compile updates)* the agent's lines from now on are ordinary lines
-      bridge.enqueue({ type: 'cancel', compileId: id, instructions: cancelInstructions(id) }, { mcpInstructions: cancelInstructions(id, { dialect: 'mcp' }) });
+      bridge.enqueue(
+        { type: 'cancel', compileId: id, instructions: cancelInstructions(id, { task: task?.id }) },
+        { mcpInstructions: cancelInstructions(id, { task: task?.id, dialect: 'mcp' }), beforeCompiles: task !== undefined },
+      );
+      if (task) bridge.endTask(task.id, 'cancelled', undefined, { event: false });
       bridge.log({ source: 'server', text: `Compile ${id} cancelled by the user`, compileId: id });
       syncCompileStatus();
+    };
+    let cancelled: boolean;
+    try {
+      cancelled = await compiles.cancel(id, { onCancelled: withdraw });
+    } catch (err) {
+      // *(background tasks)* only the write failed: a task left open would hold every later compile event
+      if (compiles.get(id)?.state === 'cancelled' && bridge.openTaskOf(id)) finish();
+      throw err;
     }
+    if (cancelled) finish();
     res.json({ compile: compiles.get(id)!, cancelled } satisfies CompileCancelResponse);
   });
 
@@ -882,7 +1010,8 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     if (context?.graph && isValidEntityName(context.graph)) files.graph = entityFile(ctx.root, 'graph', context.graph).rel;
     if (context?.nodeType && isValidEntityName(context.nodeType)) files.nodeType = entityFile(ctx.root, 'node', context.nodeType).rel;
     // *(agent compiles)* step 4 of the text follows the project's own client and AGENTS.md (projectManual.ts)
-    const textCtx = { files, root: ctx.root, url: ctx.info().url, ...projectAgentFacts(ctx.root) };
+    const facts = projectAgentFacts(ctx.root);
+    const textCtx = { files, root: ctx.root, url: ctx.info().url, clientCanRequest: facts.clientCanRequest, manualKnowsRequests: facts.manualKnowsRequests, tasks: facts.clientHasTasks };
     const e = { text, context, origin };
     const event = bridge.enqueue(
       {
@@ -892,7 +1021,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         ...(origin ? { origin } : {}),
         instructions: messageInstructions(e, textCtx),
       },
-      { mcpInstructions: messageInstructions(e, { ...textCtx, dialect: 'mcp' }) },
+      { mcpInstructions: messageInstructions(e, { ...textCtx, dialect: 'mcp', tasks: true }) },
     ) as MessageEvent;
     bridge.log({ source: 'user', text });
     res.json({ event } satisfies AgentMessageResponse);
@@ -915,6 +1044,27 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   api.post('/agent/log', (req, res) => {
     const body = bodyOf(req);
     res.json({ entry: bridge.log({ text: body.text as string, level: body.level as never, source: 'agent' }) } satisfies LogResponse);
+  });
+
+  // *(background tasks, spec §6.6)* start / update / show: the agent; cancel: the UI
+  api.post('/agent/tasks', async (req, res) => {
+    res.json(await ops.taskStart(bodyOf(req), { consumer: CLI_CONSUMER, dialect: 'cli' }));
+  });
+
+  api.get('/agent/tasks', (_req, res) => {
+    res.json({ tasks: bridge.tasks() } satisfies TaskListResponse);
+  });
+
+  api.get('/agent/tasks/:id', (req, res) => {
+    res.json(ops.taskShow(String(req.params.id), 'cli'));
+  });
+
+  api.post('/agent/tasks/:id', async (req, res) => {
+    res.json(await ops.taskUpdate(String(req.params.id), bodyOf(req)));
+  });
+
+  api.post('/agent/tasks/:id/cancel', (req, res) => {
+    res.json(ops.taskCancel(String(req.params.id)));
   });
 
   // ---- diagnostics ------------------------------------------------------------

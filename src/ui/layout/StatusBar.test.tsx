@@ -1,11 +1,11 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
-import type { AgentCli, Diagnostic } from '../../shared/types';
+import type { AgentCli, AgentTask, Diagnostic } from '../../shared/types';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
-import { makeCompile, makeDialog, makeProject, makeServerState, makeStatus } from '../test/fixtures';
+import { makeCompile, makeDialog, makeProject, makeServerState, makeStatus, makeTask } from '../test/fixtures';
 import { onUiEvent, type UiEvents } from '../state/events';
 import { AI_STOPPED_TITLE, HALUGRAPH_AI_CHOOSE_FIRST, HALUGRAPH_AI_NOT_OFFERED, HALUGRAPH_AI_STATUS_LABEL, loadChoice, saveAiChoice } from '../launcher/model';
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../launcher/state';
@@ -99,6 +99,44 @@ describe('StatusBar', () => {
     const item = screen.getByTestId('status-agent');
     expect(item).toHaveTextContent(glyph);
     expect(item).toHaveTextContent(text);
+  });
+
+  describe('(background tasks) status-tasks', () => {
+    const show = (tasks?: AgentTask[]) => {
+      useStore.setState({ server: makeServerState(tasks ? { tasks } : {}) });
+      return renderBar();
+    };
+
+    it('nothing without tasks, with none open, or with only a compile’s task', () => {
+      for (const tasks of [undefined, [], [makeTask('a', { state: 'done' })], [makeTask('b', { compileId: 'c1' })]]) {
+        const { unmount } = show(tasks);
+        expect(screen.queryByTestId('status-tasks')).toBeNull();
+        unmount();
+      }
+    });
+
+    it('counts the open ones, names them in the tooltip, spins, and opens the Agent panel', async () => {
+      const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+      const user = userEvent.setup();
+      show([makeTask('a', { title: 'Make a reverb' }), makeTask('b', { title: 'Draw icons', state: 'blocked' }), makeTask('c', { state: 'failed' })]);
+      const item = screen.getByTestId('status-tasks');
+      expect(item).toHaveTextContent(/^2 tasks$/);
+      expect(within(item).getByRole('progressbar')).toBeInTheDocument();
+      expect(bar()).toHaveAttribute('data-busy', 'true');
+      await user.hover(item);
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Make a reverb, Draw icons (needs an answer)');
+      expect(item).toHaveAccessibleName('2 tasks, 1 needs an answer');
+      await user.click(item);
+      expect(showPanel).toHaveBeenCalledWith('agent');
+    });
+
+    it('only a blocked one: no spinner, not busy', () => {
+      show([makeTask('a', { state: 'blocked' })]);
+      const item = screen.getByTestId('status-tasks');
+      expect(item).toHaveTextContent(/^1 task$/);
+      expect(within(item).queryByRole('progressbar')).toBeNull();
+      expect(bar()).toHaveAttribute('data-busy', 'false');
+    });
   });
 
   describe('(M6) how the agent is connected', () => {

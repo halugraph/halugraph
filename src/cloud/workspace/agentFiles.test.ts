@@ -255,7 +255,7 @@ describe.skipIf(!LINUX)('agentFiles (cloud mode is Linux-only, spec §13)', () =
       expect(await agentFilesCheck(root, { paths: ['AGENTS.md'] })).toEqual({ changed: [], count: 0 });
       await fsp.writeFile(file, [...lines.slice(0, 2), '**Project:** a — b', 'c', ...lines.slice(3)].join('\n'));
       expect((await agentFilesCheck(root, { paths: ['AGENTS.md'] })).changed).toEqual(['AGENTS.md']);
-      await fsp.writeFile(file, text.replace('You are the **compiler**', 'You are the **builder**'));
+      await fsp.writeFile(file, text.replace('You are the **discussion agent**', 'You are the **builder**'));
       expect((await agentFilesCheck(root, { paths: ['AGENTS.md'] })).changed).toEqual(['AGENTS.md']);
       await fsp.writeFile(file, text.replace(/\n/g, '\r\n'));
       expect((await agentFilesCheck(root, { paths: ['AGENTS.md'] })).changed).toEqual(['AGENTS.md']);

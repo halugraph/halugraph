@@ -19,6 +19,9 @@
  * (signed out, access removed, workspace stopped) one item says so — click shows the dialog again — and Start agent
  * and `↑N` are gone (both would only fail).
  *
+ * *(background tasks, spec §6.6)* After the statuses, `status-tasks`: the open tasks without a compile ("2 tasks", their
+ * titles in the tooltip; a spinner while one runs); a click opens the Agent panel. A compile's task shows as its `compile` status.
+ *
  * *(Publishing, spec §13.13)* After the preview link, `status-site`: "Published" with a globe while this project is
  * published and served — a new-tab link to the site (`safeHttpUrl`), its build in the tooltip. From the gateway's
  * `me.publish` (`cloud/publish.ts`), never from the workspace's `HostedInfo`.
@@ -44,6 +47,7 @@ import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined';
 import LockOutlined from '@mui/icons-material/LockOutlined';
 import CommitOutlined from '@mui/icons-material/CommitOutlined';
 import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
+import HelpOutlined from '@mui/icons-material/HelpOutlined';
 import OpenInNew from '@mui/icons-material/OpenInNew';
 import PublicOutlined from '@mui/icons-material/PublicOutlined';
 import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
@@ -71,7 +75,7 @@ import { useTerminalShell } from '../state/terminalShell';
 import { aheadItem } from '../git/model';
 import { useGit } from '../git/state';
 import { shownTransport, transportSentence } from '../panels/agent/transport';
-import { allProblems, isBusy, latestPreviewUrl, presenceLabel, presenceOf, problemCounts, splitDialogs, visibleStatuses, waitingDialogs } from '../state/selectors';
+import { allProblems, isBusy, latestPreviewUrl, openTasks, presenceLabel, presenceOf, problemCounts, splitDialogs, tasksLabel, tasksLine, visibleStatuses, waitingDialogs } from '../state/selectors';
 import { safeHttpUrl } from '../state/safeUrl';
 import { useStore } from '../state/store';
 import { notify, useUi } from '../state/ui';
@@ -408,6 +412,7 @@ export function StatusBar() {
   // *(Agent says)* postponed questions and messages to read, counted apart ("1 question · 1 message")
   const waiting = waitingDialogs(splitDialogs(server, hiddenIds).hidden);
   const statuses = visibleStatuses(server);
+  const tasks = openTasks(server).filter((t) => !t.compileId);
   const presence = presenceOf(server?.agent);
   const transport = shownTransport(server?.agent);
   const preview = latestPreviewUrl(server);
@@ -509,6 +514,12 @@ export function StatusBar() {
       {statuses.map((s) => (
         <StatusItem key={s.key} status={s} />
       ))}
+      {tasks.length > 0 && (
+        <Item testId="status-tasks" onClick={() => workbench.showPanel('agent')} tooltip={tasks.map((t) => (t.state === 'blocked' ? `${t.title} (needs an answer)` : t.title)).join(', ')} ariaLabel={tasksLine(tasks)}>
+          {tasks.some((t) => t.state === 'running') ? <CircularProgress size={11} thickness={5} color="inherit" /> : <HelpOutlined />}
+          {tasksLabel(tasks.length)}
+        </Item>
+      )}
 
       <Box sx={{ flex: 1 }} />
 

@@ -6,7 +6,7 @@ import { api } from '../../api/client';
 import { useStore } from '../../state/store';
 import { resetUiForTests, useUi } from '../../state/ui';
 import { resetWorkbenchForTests, workbench } from '../../state/workbench';
-import { flushPromises, makeCompile, makeDialog, makeGraph, makeServerState, makeStatus } from '../../test/fixtures';
+import { flushPromises, makeCompile, makeDialog, makeGraph, makeServerState, makeStatus, makeTask } from '../../test/fixtures';
 import { resetCompileFocusForTests, useCompileFocus } from '../compiles/focus';
 import { resetCompileGroupsForTests } from './compileGroupState';
 import { createAppTheme } from '../../theme';
@@ -85,6 +85,35 @@ describe('AgentPanel — presence', () => {
     expect(p).toHaveTextContent('2 min ago');
     expect(screen.queryByTestId('agent-connect-card')).toBeNull();
     expect(p).toHaveAttribute('data-presence', 'waiting');
+  });
+
+  it('(background tasks) ready with open tasks: says how many run, compile tasks included; otherwise the usual line', () => {
+    const agent = { connected: true, waiting: true };
+    const one = [makeTask('a'), makeTask('old', { state: 'done' })];
+    setServer({ agent, tasks: one });
+    renderPanel();
+    const p = screen.getByTestId('agent-presence');
+    expect(p).toHaveTextContent('Ready to talk — 1 task running in the background.');
+    act(() => setServer({ agent, tasks: [...one, makeTask('b', { compileId: 'c1' })] }));
+    expect(p).toHaveTextContent('Ready to talk — 2 tasks running in the background.');
+    act(() => setServer({ agent, tasks: [...one, makeTask('q', { state: 'blocked' })] }));
+    expect(p).toHaveTextContent('Ready to talk — 2 tasks in the background, 1 needs an answer.');
+    act(() => setServer({ agent, tasks: [] }));
+    expect(p).toHaveTextContent('Waiting for work — compile or send a message.');
+    act(() => setServer({ agent: { connected: true, waiting: false }, tasks: one }));
+    expect(p).toHaveTextContent('Busy with a request');
+  });
+
+  it('(background tasks) a task card stands in the timeline with its lines, not beside them', () => {
+    setServer({
+      tasks: [makeTask('t', { title: 'Make a reverb' })],
+      log: [log('u', 1, { taskId: 't', text: 'Wrote the impulse' }), log('x', 2, { text: 'Hello' })],
+    });
+    renderPanel();
+    const card = within(timeline()).getByTestId('timeline-task');
+    expect(card).toHaveTextContent('Wrote the impulse');
+    expect(within(timeline()).getAllByText('Wrote the impulse')).toHaveLength(1);
+    expect(within(timeline()).getAllByTestId('timeline-agent')).toHaveLength(1);
   });
 
   it('an agent that dropped (not connected, but seen and named before): no agent, never "working"', () => {

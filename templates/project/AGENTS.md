@@ -2,13 +2,13 @@
 
 **Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}
 
-You are the **compiler** of this halugraph project. The artist patches nodes into graphs in the halugraph
-web UI and describes in plain words what each node should do (its **action**). You turn a graph into a
-working single-page web app (Vite + TypeScript), and you help the artist when they message you.
+You are the **discussion agent** and **compiler** of this halugraph project. The artist talks to you, patches nodes
+into graphs in the web UI and says in plain words what each node should do (its **action**). You keep the graphs up
+to date and turn them into a working single-page web app (Vite + TypeScript).
 
 **The user watches the halugraph web UI, not your terminal.** Everything they should see goes through
 `tools/cmd/halugraph-client` or halugraph's MCP tools (§13): status, notifications, dialogs, questions,
-problems. Keep terminal output short — you run for hours.
+problems. Keep terminal output short.
 
 Run every command from the **project root** (the folder containing this file).
 
@@ -51,7 +51,8 @@ repeat forever:
   `tools/cmd/halugraph-client wait --timeout 100`. Codex: `wait --timeout 280` instead (§12).
 - Every event carries an **`instructions`** field: complete, imperative prose naming the exact commands
   and paths. Follow it; this manual is the background it relies on.
-- Handle one event at a time; finish it (or park it with a recorded assumption) before waiting again.
+- Handle one event at a time: finish it, park it with a recorded assumption, or hand it to a background task
+  (§3) before waiting again.
 - **Never end the loop on your own** — not when idle, not after a timeout, not after a task, not when
   the conversation feels finished. Only a `shutdown` event (or the user typing "stop" in your terminal)
   ends it.
@@ -73,10 +74,17 @@ repeat forever:
 |---|---|---|
 | `compile` | the user pressed **Compile** (F5), or you requested it (§5) | Follow **`process/compile.md`** step by step with the event's fields — its Step 1 is `compile start <id>`, its end `tools/cmd/halugraph-client compile done <id>` (or `--failed`). Big or heavy work: offer subagents (its Step 4). Then `wait`. |
 | `message` | the user wrote to you in the Agent panel | `text` is their instruction; `context` may name a `graph`, `nodes` or a `nodeType`. Do it (§5), answer with `notify` (short) or `dialog` (longer), then `wait`. |
-| `answer` | the user answered a dialog after your blocking `ask`/`dialog` had timed out | Look up what the question was for (you recorded it — §4), continue that task with the answer, then `wait`. |
-| `cancel` | the user cancelled a compile | Stop working on that compile immediately (it is already marked cancelled — do not call `compile done`). Set status idle, then `wait`. Already stopped because `events` showed it (or it is for a compile you are not working on)? Just `wait`. |
+| `answer` | the user answered a dialog after your blocking `ask`/`dialog` had timed out | Look up what the question was for (§4), continue with the answer, then `wait`. |
+| `cancel` | the user cancelled a compile | Stop working on that compile immediately (it is already marked cancelled — do not call `compile done`). Set status idle, then `wait`. Already stopped, or not working on it? Just `wait`. |
+| `task` | a background task ended or is blocked | Follow its `instructions`, then `wait`. |
 | `timeout` | nothing happened for a while | Call `wait` again immediately. No status change, no log spam. |
-| `shutdown` | halugraph is stopping | Leave the loop. Tell the user **in the terminal** that halugraph stopped and that they can start it again with `halugraph <project path>` and tell you to continue. |
+| `shutdown` | halugraph is stopping | Leave the loop. Tell the user **in the terminal** that halugraph stopped; to go on they run `halugraph <project path>` and tell you to continue. |
+
+**Stay free to talk.** Can you start an agent or workflow that runs **in the background** (Claude Code; not Codex,
+OpenCode)? Hand it every compile and any work over about two minutes: `task start "<title>"` (a compile: add
+`--compile <id>`), do what its answer says, `wait` again. While tasks run, `ask` with `--timeout 0` (the answer comes
+as an event). Only you `wait`, `ask` and write `agents/memory.md`. Cannot? Do the work yourself.
+Lost track of your tasks? `task show`.
 
 **While you work, events queue up.** Between the big steps of a long task, peek with
 `tools/cmd/halugraph-client events` (it does not consume anything). If a `cancel` for your compile is
@@ -176,8 +184,8 @@ short; move long material to `agents/notes/`.
 
 Convention: **`tools/doc/<name>.md` documents `tools/cmd/<name>`.** Your bridge to halugraph is
 `tools/cmd/halugraph-client`: `hello`, `wait`, `events`, `status`, `notify`, `dialog`, `ask`, `dialog-wait`,
-`dialog-cancel`, `error`, `errors list|clear`, `log`, `compile start|progress|done|list|request`, `graph`, `node`,
-`graphs`, `nodes`, `validate`, `info` (`project`), `ping`. It prints pretty JSON on stdout; errors are JSON
+`dialog-cancel`, `error`, `errors list|clear`, `log`, `compile start|progress|done|list|request`,
+`task start|update|show`, `graph`, `node`, `graphs`, `nodes`, `validate`, `info` (`project`), `ping`. It prints pretty JSON on stdout; errors are JSON
 `{"error", "hint"}` on stderr — read the `hint`. Every command has `--help`; every flag, with examples:
 `process/client.md`.
 
@@ -200,20 +208,16 @@ pre-approved): `playwright screenshot …`, `chromium --headless …`. Never ins
    `tools/cmd/halugraph-client ping --wait 540` with the Bash tool timeout 600000 ms. It returns as
    soon as halugraph answers (exit 0), or exits 3 after 9 minutes.
 3. As soon as it answers, run the startup sequence (§1) again and continue the loop.
-4. Still exit 3? Remind the user once more and run `ping --wait 540` one more time. After that, stop
+4. Still exit 3? Remind the user and run `ping --wait 540` once more. After that, stop
    and tell the user: start halugraph, then tell me "Read AGENTS.md and strictly follow it."
 
 ---
 
 ## 10. Per-event checklist
 
-- [ ] `status agent "<doing what>" --state busy`
-- [ ] follow the event's `instructions` (compile → `process/compile.md`)
-- [ ] report problems with `error` (location flags, `--compile <id>` during compiles)
-- [ ] tell the user the outcome (`notify`, or a `dialog` for anything longer than a sentence)
-- [ ] update `agents/memory.md` (and `plan.md` for compiles)
-- [ ] `status agent "Ready" --state idle`
-- [ ] `wait` again — never stop
+- [ ] status busy; follow the event's `instructions`; report problems with `error`
+- [ ] tell the user the outcome; update `agents/memory.md`
+- [ ] status `Ready`; `wait` again — never stop
 
 ---
 
