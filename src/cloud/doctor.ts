@@ -716,6 +716,7 @@ add('CapEff is 0',/^0+$/.test(f('CapEff')||'x'),f('CapEff'));add('NoNewPrivs is 
 add('runs as its own uid',String(process.getuid())===process.env.HLG_EXPECT_UID,process.getuid());
 let ro=false;try{fs.writeFileSync('/usr/.hlg-probe','x')}catch(e){ro=e.code==='EROFS'||e.code==='EACCES'}add('/usr is read-only',ro);
 const fails=c=>{try{cp.execFileSync(c[0],c.slice(1),{stdio:'ignore',timeout:5000});return false}catch{return true}};
+let ex='';try{fs.writeFileSync('/tmp/.hlg-exec','#!/bin/sh\necho ran\n',{mode:0o700});ex=cp.execFileSync('/tmp/.hlg-exec',{timeout:5000}).toString().trim()}catch(e){ex=e.code||'failed'}add('programs run from /tmp',ex==='ran',ex);
 add('mount fails',fails(['mount','-t','tmpfs','none','/tmp']));add('unshare -U fails',fails(['unshare','-U','true']));
 process.stdout.write(JSON.stringify({probe:out})+'\n')})();
 `;

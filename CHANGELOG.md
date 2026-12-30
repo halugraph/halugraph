@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### halugraph AI
+
+- **OpenCode with halugraph AI starts in a workspace again.** Docker mounted `/tmp` so that nothing there may run, and the
+  launcher ended with "Permission denied". Spec §13.4 says `exec` now, and `doctor`'s probe workspace runs a program from
+  `/tmp`. A workspace gets it at its next restart.
+
 ### Assistants
 
 - **Connect your own assistant** ("switch them on i want to test them"). Spec §13.19 *The page*, *In the account*, docs/user *cloud*: Your own assistant. The page at `/_/connect` says who asks, as whom,

@@ -233,7 +233,9 @@ export function workspaceContainerSpec(i: WorkspaceContainerInput): ContainerSpe
       Dns: [...i.dns],
       ReadonlyRootfs: true,
       Tmpfs: {
-        '/tmp': `rw,nosuid,nodev,size=${i.tmpBytes},mode=1777`,
+        // exec said out loud: Docker mounts a tmpfs noexec otherwise, and halugraph AI's launcher and OpenCode's own
+        // libraries run from /tmp (the home volume allows it anyway)
+        '/tmp': `rw,nosuid,nodev,exec,size=${i.tmpBytes},mode=1777`,
         '/run': 'rw,nosuid,nodev,noexec,size=16m,mode=0755',
       },
       Mounts: [
