@@ -225,7 +225,8 @@ test('the artist journey: patch → save → compile → preview → talk with t
   const hello = await hlg.client(['hello', '--name', 'Journey agent']);
   expect(hello.code, hello.stderr).toBe(0);
   const statusbar = page.locator('[data-tour="statusbar"]');
-  await expect(statusbar).toContainText('Journey agent');
+  await expect(statusbar).toContainText(/Agent (connected|waiting)/);
+  await expect(statusbar).not.toContainText('Journey agent'); // the page never names the program
   const waiting = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
   await expect(statusbar).toHaveAttribute('data-busy', 'false');
   await page.keyboard.press('F5');

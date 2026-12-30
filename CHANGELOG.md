@@ -12,6 +12,10 @@
   MCP client, or by the agent terminal a command came from, and only then by the name in `hello`. Spec §6.4 *The name*, §6.5. New projects' manual says `hello` without
   a name over MCP. Existing projects keep their manual; there a copied name still counts for an agent on the command-line client in a terminal of your own.
 
+### Release signing
+
+- **`sign-release` turns the echo off before it asks for the passphrase**, not just after: an answer typed or pasted at once could show on the screen.
+
 ### The terminal
 
 - **A button shows and hides the terminal** (asked for: "the terminal also needs to have a visible hide button, like graph and preview

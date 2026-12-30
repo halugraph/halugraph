@@ -307,8 +307,8 @@ function openTerminal() {
             else if (ch >= ' ') typed += ch;
           }
         };
+        input.setRawMode(true); // before the prompt: whoever answers it at once is not echoed either
         output.write(prompt);
-        input.setRawMode(true);
         input.on('data', onData);
         input.resume();
       }),

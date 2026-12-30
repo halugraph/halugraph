@@ -445,7 +445,8 @@ test('attachments journey: screenshot → sketch → embedded sound → save →
   const hello = await hlg.client(['hello', '--name', 'Attachments agent']);
   expect(hello.code, hello.stderr).toBe(0);
   const statusbar = page.locator('[data-tour="statusbar"]');
-  await expect(statusbar).toContainText('Attachments agent');
+  await expect(statusbar).toContainText(/Agent (connected|waiting)/);
+  await expect(statusbar).not.toContainText('Attachments agent'); // the page never names the program
   const waiting = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
   await expect(statusbar).toHaveAttribute('data-busy', 'false');
   await page.keyboard.press('F5');
