@@ -3,6 +3,7 @@
  * Pure functions over store data — use them inside `useStore(selector)` with care: selectors that
  * build new arrays should be wrapped with `useShallow` or computed with useMemo.
  */
+import { NO_AGENT_TITLE } from '../../shared/types';
 import type { AgentPresence, AgentTask, CompileRecord, Diagnostic, DialogEntry, DialogKind, ServerState, StatusEntry } from '../../shared/types';
 import { safeHttpUrl } from './safeUrl';
 
@@ -169,9 +170,19 @@ export function presenceOf(agent: AgentPresence | null | undefined): PresenceKin
   return 'none';
 }
 
-/** Human label for the agent presence ("Agent waiting", "claude connected", "No agent"). */
-export function presenceLabel(agent: AgentPresence | null | undefined): string {
-  const kind = presenceOf(agent);
-  if (kind === 'none') return 'No agent';
-  return `${agent?.name?.trim() || 'Agent'} ${kind}`;
-}
+/**
+ * What the UI says about the connected agent (spec §7.1): always "agent", never the name of the program. The user may have
+ * chosen halugraph AI, and the name an agent gives can be wrong. `AgentPresence.name` is for diagnosis and the instructions.
+ */
+export const AGENT_CONNECTED = 'Agent connected';
+/** An agent in a terminal halugraph does not know, once it counts as gone (never that it is gone). */
+export const NOTHING_HEARD = 'Nothing heard from the agent for a while';
+
+const PRESENCE_LABEL: Readonly<Record<PresenceKind, string>> = { waiting: 'Agent waiting', connected: AGENT_CONNECTED, none: 'No agent' };
+const PRESENCE_TITLE: Readonly<Record<PresenceKind, string>> = { waiting: 'Agent is ready', connected: 'Agent is working', none: NO_AGENT_TITLE };
+
+/** The short label of the agent presence: the menu bar's chip, the status bar. */
+export const presenceLabel = (agent: AgentPresence | null | undefined): string => PRESENCE_LABEL[presenceOf(agent)];
+
+/** The agent presence as a title: the Agent panel, Welcome, the line below the plain chat. */
+export const presenceTitle = (agent: AgentPresence | null | undefined): string => PRESENCE_TITLE[presenceOf(agent)];

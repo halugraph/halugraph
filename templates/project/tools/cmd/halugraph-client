@@ -1230,7 +1230,7 @@ def build_parser(out=None):
             'POST /api/agent/hello. Marks the agent as connected in the UI and prints the project info, '
             'the protocol reminder and the number of pending events.',
             ['hello', 'hello --name "Claude Code"', 'hello --name Codex'])
-    p.add_argument('--name', help='agent name shown in the UI')
+    p.add_argument('--name', help='which program you are: "Claude Code", Codex or OpenCode')
     p.set_defaults(plan=plan_hello)
 
     p = add(sub, 'wait', 'block until the next event (compile, message, answer, cancel, task, timeout, shutdown)',

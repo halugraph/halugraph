@@ -29,7 +29,7 @@ describe.skipIf(skip)('what an assistant sets in motion', () => {
 
   it('ws_send: asks for the brief, then sends like the window with the mark of the assistant; audited without the text', async () => {
     const r = await call('ws_send', { project: 'Space Jump', text: '  Make the jump higher ' });
-    expect(r).toMatchObject({ isError: false, speech: 'Sent to Claude Code in space-jump. Ask me in a moment how it goes.', data: { project: 'space-jump', message: 'ev-m1', state: 'working', agent: 'waiting' } });
+    expect(r).toMatchObject({ isError: false, speech: 'Sent to the agent in space-jump. Ask me in a moment how it goes.', data: { project: 'space-jump', message: 'ev-m1', state: 'working', agent: 'waiting' } });
     expect(p.state.asked).toEqual(['GET /brief', 'POST /agent/message {"text":"Make the jump higher","view":"chat"}']);
     expect(p.state.headers[1]).toMatchObject({ 'x-halugraph-via': 'Claude', host: k.h.host });
     expect(p.state.headers[1]).not.toHaveProperty('x-halugraph-client');
@@ -70,7 +70,7 @@ describe.skipIf(skip)('what an assistant sets in motion', () => {
     p.state.answer = (_m, path, res) => path === '/terminals' && (res.writeHead(200, { 'content-type': 'application/json' }).end('{"terminals":[{"kind":"agent","running":true}]}'), true);
     expect((await call('ws_send', { project: 'garden', text: '2' })).speech).toContain('waiting for you in its terminal');
     p.state.brief = quietBrief({ agent: { state: 'quiet', name: 'Codex', quietMinutes: 7 }, pageOpen: true });
-    expect((await call('ws_send', { project: 'garden', text: '3' })).speech).toBe('Sent to Codex in garden. It has shown no sign for 7 minutes, so it may be waiting for you in its terminal. What you have not saved in the open window yet is not part of it.');
+    expect((await call('ws_send', { project: 'garden', text: '3' })).speech).toBe('Sent to the agent in garden. It has shown no sign for 7 minutes, so it may be waiting for you in its terminal. What you have not saved in the open window yet is not part of it.');
   });
 
   it('an older workspace gets nothing at all', async () => {
@@ -169,7 +169,7 @@ describe.skipIf(skip)('what an assistant sets in motion', () => {
 
   it('ws_send: an agent with an open question says so', async () => {
     p.state.brief = quietBrief({ agent: { state: 'working', name: 'Codex' }, questions: [{ id: 'dlg-1', text: 'Sure?', choices: ['Yes'], pageOnly: false }] });
-    expect((await call('ws_send', { project: 'garden', text: 'x' })).speech).toBe('Sent to Codex in garden. It has a question for you first.');
+    expect((await call('ws_send', { project: 'garden', text: 'x' })).speech).toBe('Sent to the agent in garden. It has a question for you first.');
   });
 
   it('six messages and answers a minute, a hundred a day', async () => {

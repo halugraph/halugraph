@@ -16,7 +16,8 @@
  * Claude Code waits with its Bash tool timeout at 600000 ms; Codex waits with `wait --timeout 280` and keeps
  * polling a command Codex reports as still running (AGENTS.md §12) — a 10-minute tool call is not how Codex
  * works. An agent with another (or no) name gets both rules, each named for its agent (hello), or is told
- * to wait the same way as before (timeout events).
+ * to wait the same way as before (timeout events). The bridge's name is the program's own where halugraph knows it (the MCP
+ * client's, or the agent terminal's), so a name copied from an example does not choose the wrong rules.
  *
  * *(OpenCode, spec §6.2)* OpenCode says `hello --name OpenCode` (AGENTS.md §1) and waits like Claude Code: its shell
  * tool is called `bash` and takes `timeout` in milliseconds with no maximum, so its hello step 2 and its timeout text

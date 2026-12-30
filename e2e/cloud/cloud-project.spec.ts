@@ -414,9 +414,9 @@ test.describe('the agent launcher', () => {
     const agentTerminal = await page.evaluate(() => window.__halugraph!.store.getState().server!.terminals!.find((t) => t.kind === 'agent')!.id);
     await expect(screenOf(page, agentTerminal)).toContainText('fake claude: started with: Read AGENTS.md and strictly follow it.', SLOW);
     await expect.poll(() => cloud.fakeAgentLaunches(), SLOW).toEqual([{ agent: 'claude', args: ['Read AGENTS.md and strictly follow it.'], cwd: dir }]);
-    await expect(page.getByTestId('status-agent')).toContainText('Fake Claude Code', SLOW);
+    await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
     await showPanel(page, 'agent');
-    await expect(page.locator('[data-tour="agent"]').getByTestId('agent-presence')).toContainText('Fake Claude Code is ready', SLOW);
+    await expect(page.locator('[data-tour="agent"]').getByTestId('agent-presence')).toContainText('Agent is ready', SLOW);
     await expect(page.getByTestId('status-start-agent')).toHaveCount(0);
   });
 
@@ -472,7 +472,7 @@ test('a compile over MCP; the build in the Preview on the project’s own origin
     await agent.waitFor(isCalled('hello'), { timeoutMs: 30_000 });
     await showPanel(page, 'agent');
     const presence = page.locator('[data-tour="agent"]').getByTestId('agent-presence');
-    await expect(presence).toContainText(AGENT_NAME, SLOW);
+    await expect(presence).toContainText('Agent is', SLOW);
     await expect(presence).toHaveAttribute('data-transport', 'mcp');
 
     // F5 → the compile event reaches the agent → it builds → compile_done → the Preview shows the build

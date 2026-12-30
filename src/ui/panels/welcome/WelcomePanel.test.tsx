@@ -305,7 +305,7 @@ describe('WelcomePanel — agent & compiles', () => {
     const user = userEvent.setup();
     renderPanel();
     expect(screen.queryByTestId('agent-connect-card')).toBeNull();
-    expect(screen.getByTestId('welcome-agent')).toHaveTextContent('Claude is ready');
+    expect(screen.getByTestId('welcome-agent')).toHaveTextContent('Agent is ready');
     await user.click(within(screen.getByTestId('welcome-agent')).getByRole('button', { name: 'Open the Agent panel' }));
     expect(showPanel).toHaveBeenCalledWith('agent');
   });
@@ -324,7 +324,7 @@ describe('WelcomePanel — agent & compiles', () => {
   it('(M6) no transport line from an older server (no transport field)', () => {
     useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: false, name: 'Claude Code' } }) });
     renderPanel();
-    expect(screen.getByTestId('welcome-agent')).toHaveTextContent('Claude Code is working');
+    expect(screen.getByTestId('welcome-agent')).toHaveTextContent('Agent is working');
     expect(screen.queryByTestId('agent-transport')).toBeNull();
   });
 
@@ -332,7 +332,7 @@ describe('WelcomePanel — agent & compiles', () => {
     useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: false, name: 'Claude' } }) });
     renderPanel();
     const box = screen.getByTestId('welcome-agent');
-    expect(box).toHaveTextContent('Claude is working');
+    expect(box).toHaveTextContent('Agent is working');
     expect(box).toHaveTextContent('Your requests wait in its queue.');
   });
 

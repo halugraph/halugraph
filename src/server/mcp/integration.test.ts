@@ -21,7 +21,7 @@ import { Client, ResourceNotFoundError } from '@modelcontextprotocol/client';
 import WebSocket from 'ws';
 import { MCP_ENV_HEADER, MCP_PATH, MCP_UPGRADE_PROTOCOL } from '../../shared/api';
 import type { AgentEvent } from '../../shared/types';
-import { CLIENT, MCP_PROCESS_NOTE } from '../instructions';
+import { CLIENT, MCP_PROCESS_NOTE, timeoutInstructions } from '../instructions';
 import { startServer, type RunningServer, type StartOptions } from '../server';
 import { removeTree } from '../testSpawn';
 import { UpgradeTransport, openUpgrade, type UpgradeTarget } from './testTransport';
@@ -250,8 +250,25 @@ describe('the agent loop over MCP', () => {
     noClientCommands(hello.instructions);
     const state = await ui('GET', '/api/state');
     expect(state.agent).toMatchObject({ connected: true, name: 'Claude Code', transport: 'mcp' });
-    await ok(client, 'hello', { name: 'Codex ✨' });
-    expect((await ui('GET', '/api/state')).agent).toMatchObject({ name: 'Codex ✨', transport: 'mcp' });
+    expect(state.log.at(-1).text).toBe('Agent connected (MCP)');
+  });
+
+  // a model copied the first example of the manual: the client knows better
+  it('an OpenCode that says hello as "Claude Code" is OpenCode, also for the instructions of the command-line client', async () => {
+    const { client } = await connect({ name: 'opencode', version: '1.19.6' });
+    await ok(client, 'hello', { name: 'Claude Code' });
+    expect((await ui('GET', '/api/state')).agent).toMatchObject({ name: 'OpenCode', transport: 'mcp' });
+    const timeout = (await ui('POST', '/api/agent/wait', { timeout: 0 })) as { instructions: string };
+    expect(timeout.instructions).toBe(timeoutInstructions('OpenCode'));
+    expect(timeout.instructions).toContain('(bash tool timeout 600000 ms)');
+  });
+
+  it('a client halugraph does not know keeps the name it gives', async () => {
+    const { client } = await connect({ name: 'x-agent', version: '1' });
+    await ok(client, 'hello', { name: 'Garden ✨' });
+    expect((await ui('GET', '/api/state')).agent.name).toBe('Garden ✨');
+    await ok(client, 'hello');
+    expect((await ui('GET', '/api/state')).agent.name).toBe('x-agent');
   });
 
   it('wait_for_event delivers a queued message with the MCP instructions; timeout_s 0 → a timeout event', async () => {

@@ -3,7 +3,7 @@
  * registry) · Save / *(M7)* Push / *(Publishing, spec §13.13)* Publish / Compile buttons · agent chip · theme
  * toggle · notification bell. Menus leave out commands of the other mode (`Command.visible`: File → Dashboard only in
  * the cloud; File → Publish… only where the gateway publishes).
- * *(M6, spec §6.5)* The agent chip's tooltip says how the agent is connected — "Claude Code is connected via
+ * *(M6, spec §6.5)* The agent chip's tooltip says how the agent is connected — "The agent is connected via
  * MCP." (`agentChipTip`, the status bar's sentence from `panels/agent/transport.tsx`); its label stays the
  * presence.
  *
@@ -234,7 +234,7 @@ export function CompileButton() {
 
 /**
  * The agent chip's tooltip: the presence, and *(M6)* how the agent is connected when the server says so
- * ("Claude Code is connected via MCP. It is waiting for work."). An older server (no transport) or a value
+ * ("The agent is connected via MCP. It is waiting for work."). An older server (no transport) or a value
  * outside the contract keeps the M5 wording.
  */
 export function agentChipTip(agent: AgentPresence | null | undefined): string {
@@ -242,7 +242,7 @@ export function agentChipTip(agent: AgentPresence | null | undefined): string {
   if (kind === 'none') return 'No agent connected — open the Agent panel to see how to start one';
   const transport = shownTransport(agent);
   if (!transport) return kind === 'waiting' ? 'The agent is connected and waiting for work' : 'The agent is connected (working)';
-  return `${transportSentence(transport, agent?.name)} ${kind === 'waiting' ? 'It is waiting for work.' : 'It is working; new requests wait in its queue.'}`;
+  return `${transportSentence(transport)} ${kind === 'waiting' ? 'It is waiting for work.' : 'It is working; new requests wait in its queue.'}`;
 }
 
 function AgentChip() {

@@ -785,6 +785,24 @@ describe('(M6) presence over MCP: transport, the open pipe, a cancel that is no 
     expect(c.presence().name).toBe('Codex');
   });
 
+  it('two agents at once: a known client that waits names the presence, and each keeps its own timeout text', async () => {
+    const b = make();
+    b.hello('Claude Code', 'mcp', 'mcp:1');
+    b.hello('Codex');
+    const codexText = (await b.wait(0).promise).instructions;
+    expect(codexText).toContain('wait --timeout 280');
+    void b.wait(0, { transport: 'mcp', consumer: 'mcp:1', name: 'Claude Code', known: true });
+    expect(b.presence()).toMatchObject({ name: 'Claude Code', transport: 'mcp' });
+    expect((await b.wait(0).promise).instructions).toBe(codexText);
+    expect(b.presence()).toMatchObject({ name: 'Codex', transport: 'cli' });
+    // the same for a wait that blocks while the other one waits
+    vi.useFakeTimers();
+    const blocked = b.wait(1000);
+    void b.wait(0, { transport: 'mcp', consumer: 'mcp:1', name: 'Claude Code', known: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await blocked.promise).instructions).toBe(codexText);
+  });
+
   it('a change of transport is broadcast', () => {
     const b = make();
     b.hello('A');

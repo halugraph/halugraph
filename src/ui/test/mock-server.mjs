@@ -69,7 +69,7 @@ const updates =
   scenario === 'compile-updates'
     ? {
         log: [
-          srv(95, 'Agent connected: Claude Code (MCP)'),
+          srv(95, 'Agent connected (MCP)'),
           srv(90, `Compile ${C_OK} of main requested`, { compileId: C_OK }),
           line(89.5, 'Read main: 9 nodes and a sketch of the page; reviewing it next', { compileId: C_OK }),
           line(88.8, 'Reviewed it: one warning, the filter has no cutoff; planning next', { compileId: C_OK }),

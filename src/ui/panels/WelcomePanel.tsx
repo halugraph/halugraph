@@ -32,7 +32,7 @@ import { timeAgo } from '../components/time';
 import { openShortcuts } from '../help/ShortcutsDialog';
 import { AgentLauncher, AgentTerminalButton } from '../launcher/AgentLauncher';
 import { useLauncher } from '../launcher/state';
-import { presenceOf } from '../state/selectors';
+import { presenceOf, presenceTitle } from '../state/selectors';
 import { useStore } from '../state/store';
 import { workbench } from '../state/workbench';
 import { monoFont } from '../theme';
@@ -173,7 +173,6 @@ function ExampleCard({ name, title, description, nodeCount, isApp, graph, nodeTy
 function AgentBox() {
   const agent = useStore((s) => s.server?.agent);
   const kind = presenceOf(agent);
-  const name = agent?.name?.trim() || 'Agent';
   const launching = useLauncher((s) => s.pending !== null);
   if (kind === 'none' || launching) return <AgentLauncher />;
   return (
@@ -191,7 +190,7 @@ function AgentBox() {
     >
       <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: kind === 'waiting' ? 'success.main' : 'info.main', flexShrink: 0 }} />
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography variant="subtitle1">{kind === 'waiting' ? `${name} is ready` : `${name} is working`}</Typography>
+        <Typography variant="subtitle1">{presenceTitle(agent)}</Typography>
         <Typography variant="body2" sx={{ color: 'text.secondary' }}>
           {kind === 'waiting' ? 'Press F5 to compile, or send it a message.' : 'Your requests wait in its queue.'}
         </Typography>

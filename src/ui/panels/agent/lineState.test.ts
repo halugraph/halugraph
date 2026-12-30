@@ -21,7 +21,7 @@ describe('agentLine', () => {
 
   it('ready, also while tasks run; working with the newest busy status', () => {
     const ready = { connected: true, waiting: true, name: 'Claude Code' };
-    expect(line({ agent: ready })).toEqual({ state: 'waiting', text: 'Claude Code is ready' });
+    expect(line({ agent: ready })).toEqual({ state: 'waiting', text: 'Agent is ready' });
     expect(line({ agent: ready, openTasks: [makeTask('a')] }).text).toBe('Ready to talk — 1 task running in the background.');
     expect(line({ agent: ready, openTasks: [makeTask('a', { state: 'blocked' })] }).text).toBe('Ready to talk — 1 task in the background, 1 needs an answer.');
     const statuses = [
@@ -29,7 +29,7 @@ describe('agentLine', () => {
       makeStatus('b', { state: 'busy', text: 'new', updatedAt: seen(1000) }),
       makeStatus('c', { state: 'done', text: 'done', updatedAt: seen(0) }),
     ];
-    expect(line({ agent: { ...ready, waiting: false }, statuses })).toEqual({ state: 'working', text: 'Claude Code is working', detail: 'new' });
+    expect(line({ agent: { ...ready, waiting: false }, statuses })).toEqual({ state: 'working', text: 'Agent is working', detail: 'new' });
   });
 
   it.each([
@@ -39,7 +39,7 @@ describe('agentLine', () => {
     const agent = { connected, waiting: false, name: 'Claude Code', lastSeen: seen(ago) };
     expect(line({ agent, terminalName: 'Claude Code', place: 'terminal' })).toEqual({
       state: 'quiet',
-      text: 'Claude Code has been quiet for a while. It may be asking something in its terminal.',
+      text: 'The agent has been quiet for a while. It may be asking something in its terminal.',
       action: 'terminal',
     });
   });
@@ -60,21 +60,21 @@ describe('agentLine', () => {
     expect(line(starting)).toEqual(expected);
     // another agent was heard before that terminal was opened
     expect(line({ ...starting, agent: { connected: false, waiting: false, name: 'Codex', lastSeen: seen(500_000) } })).toEqual(expected);
-    expect(line({ ...starting, agent: { connected: true, waiting: true, name: 'Codex', lastSeen: seen(0) } }).text).toBe('Codex is ready');
+    expect(line({ ...starting, agent: { connected: true, waiting: true, name: 'Codex', lastSeen: seen(0) } }).text).toBe('Agent is ready');
   });
 
   it('*(auto start)* halugraph AI on its way: a moment, not a question in a terminal', () => {
     const auto = { autoStarting: 'halugraph AI' };
     expect(line(auto)).toEqual({ state: 'launching', text: 'Starting halugraph AI…' });
     expect(line({ ...auto, terminalName: 'OpenCode', place: 'starting' })).toEqual({ state: 'launching', text: 'Starting halugraph AI…', action: 'terminal' });
-    expect(line({ ...auto, terminalName: 'OpenCode', place: 'terminal', agent: { connected: true, waiting: true, name: 'OpenCode', lastSeen: seen(0) } }).text).toBe('OpenCode is ready');
+    expect(line({ ...auto, terminalName: 'OpenCode', place: 'terminal', agent: { connected: true, waiting: true, name: 'OpenCode', lastSeen: seen(0) } }).text).toBe('Agent is ready');
   });
 
   it('an agent without a terminal of halugraph is not called gone', () => {
     const agent = { connected: false, waiting: false, name: 'Codex', lastSeen: seen(QUIET_AFTER_MS) };
     expect(line({ agent, place: 'own' })).toEqual({
       state: 'quiet',
-      text: 'Nothing heard from Codex for a while. If it still runs in your own terminal, look there; otherwise start it again.',
+      text: 'Nothing heard from the agent for a while. If it still runs in your own terminal, look there; otherwise start it again.',
       action: 'again',
     });
     expect(line({ agent: { ...agent, lastSeen: seen(QUIET_AFTER_MS - 1) }, place: 'own' }).state).toBe('none');

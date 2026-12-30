@@ -60,7 +60,7 @@
  * minute's end, at most 60 refusal lines a minute in all. The audit events (`ai-refused` ≤ 1 a minute per user plus an
  * aggregate, `ai-upstream-failed` ≤ 1 per 10 minutes) go to the usage store's outbox; the gateway writes them.
  *
- * **`lastError`** (for the editor's "OpenCode stopped" notice, spec §13.17 The launcher): per user the latest refusal
+ * **`lastError`** (for the editor's "Agent stopped" notice, spec §13.17 The launcher): per user the latest refusal
  * that stops OpenCode (not retried), or a retried one after six in a row within 3 minutes; kept 24 h, answered with
  * `user`.
  *

@@ -526,7 +526,8 @@ describe('tools/doc/halugraph-mcp.md (the full reference)', () => {
   it('*(OpenCode)* names it where the agent looks: the intro, its tool names, its prompts, its late cancel, its setup check and its troubles', () => {
     expect(flat(doc)).toContain('OpenCode from `opencode.json`, each as `node tools/cmd/halugraph-mcp.mjs`');
     expect(flat(doc)).toContain('OpenCode as `halugraph_<tool>`');
-    expect(doc).toContain('OpenCode: {"name": "OpenCode"}');
+    expect(section('## The loop over MCP')).toMatch(/^hello \{\} +# once, when you start; no name: halugraph knows your client$/m);
+    expect(doc).not.toMatch(/hello \{"name"/); // the first example gets copied
     expect(flat(section('## The loop over MCP'))).toMatch(/OpenCode cancels a call when its own timeout ends it[^.]*\), and ~0\.3 s after every call it also sends a late cancel for it, which halugraph ignores/);
     expect(flat(section('## Resources and prompts'))).toContain('`/halugraph:compile` and `/halugraph:review` in OpenCode');
     expect(flat(section('## Resources and prompts'))).toContain('`list_mcp_resources` / `read_mcp_resource`');

@@ -437,7 +437,7 @@ export interface CloudAiInfo {
   problem?: { code: 'budget-user' | 'budget-total' | 'off'; text: string };
   /**
    * The latest refusal that stopped OpenCode (one it does not retry, or six retried ones in a row within 3 minutes;
-   * kept 24 h): the editor's "OpenCode stopped" notice (spec §13.17). `code` is an `AiRefusalCode`.
+   * kept 24 h): the editor's "Agent stopped" notice (spec §13.17). `code` is an `AiRefusalCode`.
    */
   lastError?: { code: string; text: string; at: string };
 }

@@ -6,7 +6,7 @@
  */
 import type { AgentPresence, AgentTask, StatusEntry } from '../../../shared/types';
 import type { AgentPlace, LaunchPhase } from '../../launcher/model';
-import { presenceOf, tasksLine } from '../../state/selectors';
+import { NOTHING_HEARD, presenceOf, presenceTitle, tasksLine } from '../../state/selectors';
 import { say } from '../../brand';
 
 /** No request of the agent for this long: it may be stuck in its terminal (ms). */
@@ -46,23 +46,22 @@ export function agentLine(s: AgentLineInput): AgentLineView {
   if (phase === 'exited') return { state: 'failed', text: `${launched} stopped before it connected`, action: 'terminal' };
   const kind = presenceOf(s.agent);
   if (s.autoStarting && kind === 'none') return { state: 'launching', text: `Starting ${s.autoStarting}…`, ...(s.place === 'starting' ? { action: 'terminal' as const } : {}) };
-  const name = s.agent?.name?.trim() || s.terminalName || 'The agent';
   const seen = Date.parse(s.agent?.lastSeen ?? '');
   if (s.place === 'starting' && kind === 'none') {
     return { state: 'launching', text: `${s.terminalName ?? 'The agent'} is starting. It may be asking something in its terminal.`, action: 'terminal' };
   }
   const quiet = s.now - seen >= QUIET_AFTER_MS;
   if (s.place === 'terminal' && kind !== 'waiting' && !s.openQuestion && quiet) {
-    return { state: 'quiet', text: `${name} has been quiet for a while. It may be asking something in its terminal.`, action: 'terminal' };
+    return { state: 'quiet', text: 'The agent has been quiet for a while. It may be asking something in its terminal.', action: 'terminal' };
   }
   if (s.place === 'own' && kind === 'none' && quiet) {
-    return { state: 'quiet', text: `Nothing heard from ${name} for a while. If it still runs in your own terminal, look there; otherwise start it again.`, action: 'again' };
+    return { state: 'quiet', text: `${NOTHING_HEARD}. If it still runs in your own terminal, look there; otherwise start it again.`, action: 'again' };
   }
   if (kind === 'none') return { state: 'none', text: 'No AI connected yet', action: 'choose' };
   if (kind === 'waiting') {
     const blocked = s.openTasks.some((t) => t.state === 'blocked');
-    return { state: 'waiting', text: s.openTasks.length > 0 ? `Ready to talk — ${tasksLine(s.openTasks, blocked ? ' in the background' : ' running in the background')}.` : `${name} is ready` };
+    return { state: 'waiting', text: s.openTasks.length > 0 ? `Ready to talk — ${tasksLine(s.openTasks, blocked ? ' in the background' : ' running in the background')}.` : presenceTitle(s.agent) };
   }
   const busy = s.statuses.filter((x) => x.state === 'busy').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-  return { state: 'working', text: `${name} is working`, ...(busy ? { detail: busy.text } : {}) };
+  return { state: 'working', text: presenceTitle(s.agent), ...(busy ? { detail: busy.text } : {}) };
 }

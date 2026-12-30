@@ -60,11 +60,14 @@ async function ready(page: Page, url: string) {
 }
 
 /** The Agent panel's presence card, the status bar item and the Welcome box agree: connected via MCP. */
-async function expectViaMcp(page: Page, name = AGENT_NAME) {
+async function expectViaMcp(page: Page, hlg: HlgProject, name = AGENT_NAME) {
   await showPanel(page, 'agent');
   const presence = page.locator('[data-tour="agent"]').getByTestId('agent-presence');
-  await expect(presence).toContainText(name, SLOW);
   await expect(presence).toHaveAttribute('data-presence', 'waiting', SLOW);
+  await expect(presence).toContainText('Agent is ready');
+  // the name is for diagnosis only: the page never says it
+  expect(((await hlg.api.get('/api/state')) as { agent: { name?: string } }).agent.name).toBe(name);
+  for (const id of ['agent-presence', 'status-agent', 'agent-chip']) await expect(page.getByTestId(id).first()).not.toContainText(name);
   await expect(presence.getByTestId('agent-transport')).toHaveText(/connected via MCP/i);
   await expect(presence).toHaveAttribute('data-transport', 'mcp');
   const item = page.getByTestId('status-agent');
@@ -73,7 +76,7 @@ async function expectViaMcp(page: Page, name = AGENT_NAME) {
   // the menu bar's agent chip: same label as before, the transport in its tooltip
   const chip = page.getByTestId('agent-chip');
   await expect(chip).toHaveAttribute('data-transport', 'mcp');
-  await expect(chip).toHaveText(`${name} waiting`);
+  await expect(chip).toHaveText('Agent waiting');
 }
 
 /**
@@ -121,7 +124,7 @@ test('F5 → the compile runs over MCP: reference picture, a question answered i
   const tools = (await agent.waitFor((s) => s.step === 'tools')).names as string[];
   expect(tools).toEqual(expect.arrayContaining(['hello', 'wait_for_event', 'ask_user', 'report_error', 'compile_start', 'compile_progress', 'compile_done', 'get_graph', 'get_attachment']));
   await agent.waitFor(isCalled('hello'), STEP);
-  await expectViaMcp(page);
+  await expectViaMcp(page, hlg);
   await expect(page.getByTestId('welcome-agent').getByTestId('agent-transport')).toHaveText(/connected via MCP/i);
 
   // F5 compiles the main graph; the event reaches the agent through wait_for_event
@@ -170,7 +173,7 @@ test('F5 → the compile runs over MCP: reference picture, a question answered i
   expect(compiles.find((c) => c.id === id)).toMatchObject({ state: 'succeeded', summary: 'built over MCP — Blue ✨' });
 
   // the agent goes back to waiting; then it stops: its stdin closes, it closes the relay, the pipe closes
-  await expect(page.getByTestId('status-agent')).toContainText(`${AGENT_NAME} waiting`, SLOW);
+  await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
   const closedAt = performance.now();
   agent.closeStdin();
   expect(await agent.exited()).toBe(0);
@@ -183,7 +186,7 @@ test('the server restarts mid-session: the wait ends with shutdown, the relay re
   await ready(page, hlg.url);
   const agent = startAgent(hlg);
   await agent.waitFor(isCalled('hello'), STEP);
-  await expectViaMcp(page);
+  await expectViaMcp(page, hlg);
   const pidBefore = await page.evaluate(() => window.__halugraph!.store.getState().server!.project.pid);
 
   // stop the server while the agent is blocked in wait_for_event: the wait answers `shutdown`
@@ -205,7 +208,7 @@ test('the server restarts mid-session: the wait ends with shutdown, the relay re
   expect(changed.tools).toEqual(expect.arrayContaining(['wait_for_event', 'hello']));
   // the page reconnected to the new server, which sees the agent waiting again — via MCP
   await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().server?.project.pid), SLOW).not.toBe(pidBefore);
-  await expectViaMcp(page);
+  await expectViaMcp(page, hlg);
 
   // the next wait works: a message typed in the Agent panel reaches the agent, its notify comes back
   const box = page.locator('[data-tour="agent"]').getByRole('textbox', { name: 'Message to the agent' });
@@ -237,7 +240,7 @@ test('an agent on the command-line client shows "via the command-line client" (n
     await expect(page.getByTestId('agent-chip')).toHaveAttribute('data-transport', 'cli');
     // the menu bar's chip says it in its tooltip (its label stays the presence)
     await page.getByTestId('agent-chip').hover();
-    const chipTip = page.getByRole('tooltip').filter({ hasText: 'Fake CLI agent ✨ is connected via the command-line client. It is waiting for work.' });
+    const chipTip = page.getByRole('tooltip').filter({ hasText: 'The agent is connected via the command-line client. It is waiting for work.' });
     await expect(chipTip).toBeVisible();
     // gone before the next hover (its leave transition outlived the move on real Windows: two tooltips)
     await page.mouse.move(5, 500);
@@ -250,6 +253,19 @@ test('an agent on the command-line client shows "via the command-line client" (n
     await hlg.api.post('/api/agent/message', { text: 'done' }).catch(() => undefined);
     await waiting;
   }
+});
+
+test('an OpenCode that says hello as "Claude Code" (copied from an example) is OpenCode for halugraph, and just "agent" on the page', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
+  const agent = startAgent(hlg, ['--name', 'Claude Code'], 'opencode');
+  expect((await agent.waitFor(isCalled('hello'), STEP)).arguments).toEqual({ name: 'Claude Code' });
+  await expectViaMcp(page, hlg, 'OpenCode');
+  await expect(page.getByTestId('welcome-agent')).toContainText('Agent is ready');
+  await page.getByTestId('agent-chip').hover();
+  await expect(page.getByRole('tooltip')).toHaveText('The agent is connected via MCP. It is waiting for work.');
+  const log = page.locator('[data-tour="agent"]').getByRole('log', { name: 'Agent timeline' });
+  await expect(log).toContainText('Agent connected (MCP)');
+  await expect(log).not.toContainText(/Claude|OpenCode/);
 });
 
 test('(OpenCode) the loop as OpenCode connects: named "OpenCode" via MCP from its clientInfo, placeholder prompts, late cancels — the compile finishes and a message arrives once', async ({ page, hlg }) => {
@@ -280,7 +296,7 @@ test('(OpenCode) the loop as OpenCode connects: named "OpenCode" via MCP from it
   // hello {} → the presence is named from clientInfo: "OpenCode", connected via MCP
   const hello = await agent.waitFor(isCalled('hello'), STEP);
   expect(hello.arguments).toEqual({});
-  await expectViaMcp(page, 'OpenCode');
+  await expectViaMcp(page, hlg, 'OpenCode');
 
   // F5 → the compile event → the build → done (late cancels after every call change nothing)
   await page.locator('[data-tour="welcome"]').click({ position: { x: 5, y: 5 } });
@@ -304,7 +320,7 @@ test('(OpenCode) the loop as OpenCode connects: named "OpenCode" via MCP from it
 
   // a message typed in the Agent panel reaches it exactly once: the late cancel of the wait that delivered it
   // re-queues nothing — so the next message is the next event, and nothing comes twice
-  await expect(page.getByTestId('status-agent')).toContainText('OpenCode waiting', SLOW);
+  await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
   await showPanel(page, 'agent');
   const box = page.locator('[data-tour="agent"]').getByRole('textbox', { name: 'Message to the agent' });
   const messages = () => agent.steps().filter((s) => s.step === 'event' && (s.event as { type?: string }).type === 'message').map((s) => (s.event as { text: string }).text);
@@ -317,7 +333,7 @@ test('(OpenCode) the loop as OpenCode connects: named "OpenCode" via MCP from it
     await expect(page.getByText(`fake MCP agent got: ${text}`).first()).toBeVisible(SLOW);
     // the wait that delivered it and the notify got their late cancels (sent, in that order); a new wait blocks
     await agent.waitFor((s) => s.step === 'late-cancel' && s.tool === 'notify', { ...STEP, from: agent.steps().indexOf(message), what: 'the late cancel after notify' });
-    await expect(page.getByTestId('status-agent')).toContainText('OpenCode waiting', SLOW);
+    await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
   }
   await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().server?.pendingEvents), SLOW).toBe(0);
   expect(messages()).toEqual(['Only once, OpenCode ✨', 'And the next one ✨']);

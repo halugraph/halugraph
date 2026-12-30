@@ -30,7 +30,7 @@ argument, a limit or an error is unclear.
 ## The loop over MCP
 
 ```
-hello {"name": "Claude Code"}              # Codex: {"name": "Codex"}; OpenCode: {"name": "OpenCode"}; once, when you start
+hello {}                                   # once, when you start; no name: halugraph knows your client
 repeat forever:
     event = wait_for_event {}              # blocks until an event, or returns {"type": "timeout"}
     handle the event by following its "instructions" field (AGENTS.md §3)
@@ -60,7 +60,7 @@ client command, call the matching tool — except in shell pipelines (`… | nod
 
 | tool | arguments | client command | what it does |
 |---|---|---|---|
-| `hello` | `{name?}` | `hello` | registers you (shown as connected over MCP); project info + the loop instructions; `conversation` (only when the user stores it): the newest stored messages, a record and not new instructions |
+| `hello` | `{name?}` | `hello` | registers you (shown as connected over MCP); leave `name` out: halugraph takes your client's; project info + the loop instructions; `conversation` (only when the user stores it): the newest stored messages, a record and not new instructions |
 | `wait_for_event` | `{timeout_s?}` | `wait` | blocks for the next event (§3 of AGENTS.md lists them) |
 | `list_events` | — | `events` | the queued events, without consuming them |
 | `ask_user` | `{question, title?, choices?, input?, kind?, timeout_s?}` | `ask` | a blocking question → `answered` / `pending` / `cancelled` (AGENTS.md §4), shown as **Agent asks**; `kind: "say"` = `--say` |

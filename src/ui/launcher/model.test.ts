@@ -670,7 +670,7 @@ describe('(halugraph AI) the texts (pinned)', () => {
     expect(HALUGRAPH_AI_CHOOSE_FIRST).toBe('Choose halugraph AI or your own AI for OpenCode in the Agent panel first.');
     expect(HALUGRAPH_AI_NOT_OFFERED).toBe('halugraph AI is not available right now — choose in the Agent panel.');
     expect(HALUGRAPH_AI_RESTART_HINT).toBe('halugraph AI: restart your workspace to get it');
-    expect(AI_STOPPED_TITLE).toBe('OpenCode stopped');
+    expect(AI_STOPPED_TITLE).toBe('Agent stopped');
     expect(AI_SWITCHED_TEXT).toBe('Compile again once your own AI is connected.');
     expect(HALUGRAPH_AI_STATUS_LABEL).toBe('OpenCode (halugraph AI)');
     expect(halugraphAiUnavailable('restart your workspace to get it')).toBe('halugraph AI is not available right now: restart your workspace to get it');

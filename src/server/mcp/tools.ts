@@ -107,7 +107,7 @@ export interface ToolSession {
   waitCapSeconds(): number;
   /** The agent greeted (hello, wait_for_event) over this connection: hold its presence while it is open. */
   greeted(): void;
-  /** The client's `clientInfo` (initialize): names the agent when it gave no name (hello without one, a wait first). */
+  /** The client's `clientInfo` (initialize): names the agent: a known CLI always, another client when hello gave no name. */
   clientInfo(): { name?: string; title?: string } | undefined;
   /** The connection is still open. */
   isOpen(): boolean;
@@ -275,9 +275,9 @@ const IDEMPOTENT: ToolAnnotations = { ...WRITE, idempotentHint: true };
 // tools
 // ---------------------------------------------------------------------------
 
-/** Longest agent name taken from `clientInfo` (untrusted; it is shown in the UI and broadcast with the state). */
+/** Longest agent name taken from `clientInfo` (untrusted; it is broadcast with the state). */
 const MAX_CLIENT_NAME = 100;
-/** The agent CLIs' `clientInfo.name` (lower case) → the name the Agent panel shows (spec §6.5 Presence). */
+/** The agent CLIs' `clientInfo.name` (lower case) → the name of the agent (spec §6.5 Presence). */
 const KNOWN_CLIENTS: Readonly<Record<string, string>> = Object.assign(Object.create(null) as Record<string, string>, {
   'claude-code': 'Claude Code',
   'codex-mcp-client': 'Codex',
@@ -285,14 +285,19 @@ const KNOWN_CLIENTS: Readonly<Record<string, string>> = Object.assign(Object.cre
 });
 
 /**
- * The friendly agent name for a client that gave no name (`hello` without one, or a `wait_for_event` first):
- * the known agent CLIs by their `clientInfo.name` (any case) — `claude-code`, `codex-mcp-client`, *(OpenCode)*
- * `opencode` (it sends no `title`) —, else the client's `title`, else its `name`.
+ * The known agent CLI behind this `clientInfo.name` (any case): `claude-code`, `codex-mcp-client`, *(OpenCode)* `opencode`
+ * (it sends no `title`). It is the program's own word, so it goes before the name a `hello` gives: models copy that one
+ * from an example.
  */
+export function knownAgentName(info: { name?: string } | undefined): string | undefined {
+  return KNOWN_CLIENTS[(info?.name ?? '').trim().toLowerCase()];
+}
+
+/** The friendly agent name for a client that gave no name: a known agent CLI's, else the client's `title`, else its `name`. */
 export function agentNameFor(info: { name?: string; title?: string } | undefined): string | undefined {
-  const name = (info?.name ?? '').trim();
-  const known = KNOWN_CLIENTS[name.toLowerCase()];
+  const known = knownAgentName(info);
   if (known) return known;
+  const name = (info?.name ?? '').trim();
   const friendly = (info?.title ?? '').trim() || name;
   return friendly ? friendly.slice(0, MAX_CLIENT_NAME) : undefined;
 }
@@ -450,11 +455,12 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       title: 'Connect to halugraph',
       description:
         'Call once when you start: connects you to the halugraph project the artist has open and returns the project info and the event loop to run (instructions). The artist sees you as connected.',
-      inputSchema: input({ name: str('Your name as the artist should see it, e.g. "Claude Code" or "Codex" (default: your client\'s name).') }),
+      inputSchema: input({ name: str('Leave this out: halugraph knows your client. Only an agent whose client has no name of its own gives one.') }),
       outputSchema: output({ project: OBJ, instructions: STR, pendingEvents: NUM, conversation: { type: 'array', items: OBJ } }, ['project', 'instructions', 'pendingEvents']),
       annotations: IDEMPOTENT,
       async run(args) {
-        const name = optString(typeof args.name === 'string' ? args.name.trim() : undefined) ?? agentNameFor(session.clientInfo());
+        const client = session.clientInfo();
+        const name = knownAgentName(client) ?? optString(typeof args.name === 'string' ? args.name.trim() : undefined) ?? agentNameFor(client);
         const hello = ops.hello(name, 'mcp', consumer);
         session.greeted(); // before the answer: the call may wait a moment for the stored conversation
         return { ...(await hello) };
@@ -478,7 +484,8 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
         let offUsed: (() => void) | undefined;
         try {
           // an agent resuming without hello (the relay reconnected after a crash) is named after its client
-          const waiter = bridge.wait(ms, { alive: alive(ctx, slot), transport: 'mcp', name: agentNameFor(session.clientInfo()), consumer });
+          const client = session.clientInfo();
+          const waiter = bridge.wait(ms, { alive: alive(ctx, slot), transport: 'mcp', name: agentNameFor(client), known: knownAgentName(client) !== undefined, consumer });
           const end = Date.now() + asked;
           // (a clock that was set back never makes it longer than the cap)
           if (held) offUsed = services.onAutoUsed?.(() => waiter.endIn?.(Math.min(asked, Math.max(0, end - Date.now()))));

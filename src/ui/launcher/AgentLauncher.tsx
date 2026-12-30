@@ -67,6 +67,7 @@ import { CopyButton } from '../components/CopyButton';
 import { InlineCodeText } from '../components/InlineCodeText';
 import { useNow } from '../panels/compiles/CompileStateChip';
 import { emitUiEvent } from '../state/events';
+import { AGENT_CONNECTED } from '../state/selectors';
 import { useStore } from '../state/store';
 import { monoFont } from '../theme';
 import {
@@ -663,7 +664,7 @@ function headline(p: LaunchPhase, name: string): string {
       return `${name} stopped before it connected${typeof code === 'number' ? ` (exit code ${code})` : ''}`;
     }
     case 'connected':
-      return `${name} is connected`;
+      return AGENT_CONNECTED;
     default:
       return '';
   }
@@ -812,7 +813,6 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
   const running = useAgentTerminals().filter((t) => t.running);
   const refs = useRef<Partial<Record<LauncherChoice, HTMLButtonElement | null>>>({});
   const connected = !!presence?.connected;
-  const agentName = presence?.name?.trim() || 'An agent';
 
   const infoOf = (id: AgentCli) => agents?.find((a) => a.id === id);
   const { offer, shown, restart, nothing } = useOffer();
@@ -943,7 +943,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
       {connected && !pending && (
         <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-connected-warning">
           <span>
-            <b>{agentName} is already connected.</b> A second agent would compete with it for the same work.
+            <b>An agent is already connected.</b> A second agent would compete with it for the same work.
           </span>
         </Note>
       )}

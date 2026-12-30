@@ -89,7 +89,7 @@ export async function connectAgent(page: Page, cloud: Cloud, dir: string, args: 
   try {
     await agent.waitFor(isCalled('hello'), { timeoutMs: 30_000 });
     await showPanel(page, 'agent');
-    await expect(page.locator('[data-tour="agent"]').getByTestId('agent-presence')).toContainText(AGENT_NAME, SLOW);
+    await expect(page.locator('[data-tour="agent"]').getByTestId('agent-presence')).toContainText('Agent is', SLOW);
   } catch (e) {
     await agent.stop();
     throw e;

@@ -13,7 +13,7 @@
  * PATH) and — the config content names a model, so a model counts as set up — types `opencode --prompt "Read
  * AGENTS.md and strictly follow it."`. OpenCode's TUI (OpenTUI: alternate screen, any-event mouse tracking, kitty
  * keyboard query …) runs in xterm.js, submits the prompt, and the fake model makes it call `halugraph_hello` and
- * `halugraph_wait_for_event` over MCP through the project's relay: the Agent panel shows *OpenCode* connected via
+ * `halugraph_wait_for_event` over MCP through the project's relay: the Agent panel shows the agent connected via
  * MCP. Screenshots of the window in dark and light are attached to the test and kept in its output folder
  * (`opencode-tui-dark.png`, `-light.png`; OpenCode paints its own colours, read from the terminal when it starts); a Shift-drag selects text in its tab (OpenCode captures the mouse; xterm.js
  * forces a selection with Shift) and `Ctrl+Shift+C` copies it; closing the tab leaves no `opencode`, relay, `node` or
@@ -158,7 +158,8 @@ test('the real OpenCode, started by the launcher: its TUI in the tab, connected 
     const tab = page.locator(`[data-terminal-id="${id}"]`);
     // the TUI submitted the first prompt (it shows the message), the fake model made it greet and wait over MCP
     await expect(tab.locator('.xterm-rows')).toContainText('Read AGENTS.md', SLOW);
-    await expect(page.getByTestId('status-agent')).toContainText('OpenCode', SLOW);
+    await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
+    expect((await hlg.api.get('/api/state')).agent.name).toBe('OpenCode');
     await expect(page.getByTestId('status-agent')).toHaveAttribute('data-transport', 'mcp', SLOW);
     await expect.poll(() => model.requests.some((r) => r.tools.includes('halugraph_wait_for_event') && toolResults(r).some((t) => t.tool === 'halugraph_hello')), SLOW).toBe(true);
     // the first request with tools had the halugraph tools, AGENTS.md and halugraph's server instructions

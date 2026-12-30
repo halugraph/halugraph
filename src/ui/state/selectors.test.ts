@@ -177,11 +177,10 @@ describe('presence', () => {
     expect(presenceOf({ connected: true, waiting: false })).toBe('connected');
     expect(presenceOf({ connected: true, waiting: true })).toBe('waiting');
   });
-  it('labels presence with the agent name', () => {
+  it('labels presence without a name', () => {
     expect(presenceLabel(null)).toBe('No agent');
     expect(presenceLabel({ connected: true, waiting: true })).toBe('Agent waiting');
-    expect(presenceLabel({ connected: true, waiting: false, name: 'claude' })).toBe('claude connected');
-    expect(presenceLabel({ connected: true, waiting: false, name: '  ' })).toBe('Agent connected');
+    expect(presenceLabel({ connected: true, waiting: false, name: 'claude' })).toBe('Agent connected');
   });
 });
 

@@ -249,6 +249,8 @@ interface ConsumerState {
   greeted?: boolean;
   /** *(assistants)* It waited for events. */
   waited?: boolean;
+  /** The name it gave itself, for its own `timeout` texts: another agent at the same time may have renamed the presence. */
+  name?: string;
   /** *(assistants)* Its last sign (ms). */
   seenMs?: number;
   /** *(assistants)* The last message it took since its hello, and the one before. */
@@ -324,6 +326,8 @@ export interface WaitOptions {
   transport?: AgentTransport;
   /** *(M6)* The agent's name when it has none yet (an MCP client that waits without a hello: its clientInfo). */
   name?: string;
+  /** `name` is a known program's (its clientInfo): it also replaces the name the agent has. */
+  known?: boolean;
   /**
    * *(agent compiles)* Who waits: an MCP session's `mcp:<n>`; default `cli` (`mcp` for an MCP wait without a key). Its
    * turn ends when the wait begins; the event the wait hands over sets the next one. *(tracked prompts)* `waitDialog`: the
@@ -628,7 +632,11 @@ export class AgentBridge extends EventEmitter {
     // waiting for events is the agent loop: it counts like a hello (an agent resuming after a restart)
     this.greeted = true;
     this.transport = opts.transport ?? 'cli';
-    if (this.agentName === undefined && typeof opts.name === 'string' && opts.name.trim()) this.agentName = opts.name.trim();
+    const given = opts.name?.trim() || undefined;
+    const state = this.consumerState(consumer);
+    if (opts.known && given !== undefined) state.name = given;
+    // the presence is about the agent that waited last, its name like its transport
+    this.agentName = state.name ?? this.agentName ?? given;
     this.lastSeenMs = Date.now();
     this.gone = false;
     const next = this.takeNext();
@@ -640,12 +648,12 @@ export class AgentBridge extends EventEmitter {
     const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
     if (ms === 0) {
       this.presenceMaybeChanged(false);
-      return settled(this.systemEvent('timeout'));
+      return settled(this.systemEvent('timeout', consumer));
     }
     let resolve!: (e: AgentEvent) => void;
     const promise = new Promise<AgentEvent>((r) => (resolve = r));
     const waiter: PendingWaiter<AgentEvent> = { resolve, timer: null, alive: opts.alive ?? (() => true), done: false, consumer, terminal: opts.terminal };
-    waiter.timer = setTimeout(() => this.finishWaiter(waiter, this.systemEvent('timeout')), ms);
+    waiter.timer = setTimeout(() => this.finishWaiter(waiter, this.systemEvent('timeout', consumer)), ms);
     this.waiters.push(waiter);
     this.presenceMaybeChanged(true);
     return {
@@ -657,7 +665,7 @@ export class AgentBridge extends EventEmitter {
       endIn: (left) => {
         if (waiter.done) return;
         if (waiter.timer) clearTimeout(waiter.timer);
-        waiter.timer = setTimeout(() => this.finishWaiter(waiter, this.systemEvent('timeout')), left);
+        waiter.timer = setTimeout(() => this.finishWaiter(waiter, this.systemEvent('timeout', consumer)), left);
       },
     };
   }
@@ -680,6 +688,7 @@ export class AgentBridge extends EventEmitter {
     if (who !== CLI_CONSUMER) for (const m of this.sent.values()) if (m.holders.has(CLI_CONSUMER)) m.successor = true;
     this.hasMessage = false;
     const state = this.consumerState(who);
+    if (name?.trim()) state.name = name.trim();
     state.greeted = true;
     delete state.last;
     this.transport = transport;
@@ -1581,8 +1590,9 @@ export class AgentBridge extends EventEmitter {
   // internals
   // -------------------------------------------------------------------------
 
-  private systemEvent(type: 'timeout' | 'shutdown'): AgentEvent {
-    const instructions = type === 'timeout' ? timeoutInstructions(this.agentName) : shutdownInstructions({ root: this.root });
+  private systemEvent(type: 'timeout' | 'shutdown', consumer?: string): AgentEvent {
+    const name = (consumer === undefined ? undefined : this.consumers.get(consumer)?.name) ?? this.agentName;
+    const instructions = type === 'timeout' ? timeoutInstructions(name) : shutdownInstructions({ root: this.root });
     return { id: newId('ev'), type, createdAt: nowIso(), instructions };
   }
 

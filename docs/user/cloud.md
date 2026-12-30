@@ -441,7 +441,7 @@ OpenCode with a model provider of yours, as above.
 * **Pictures and PDFs** OpenCode reads are sent again with every later step, so a long session with many of them uses
   more of your budget. **Sound and video files are not heard or seen** through OpenCode.
 * **When the budget is used up**, OpenCode shows "Your halugraph AI budget for today is used up; it resets at 00:00
-  UTC. You can still use your own AI." and halugraph shows a notice ("OpenCode stopped: …") with **Use your own AI**.
+  UTC. You can still use your own AI." and halugraph shows a notice ("Agent stopped: …") with **Use your own AI**.
   If a compile was running: cancel it (the notice's **Cancel compile**), start your own AI, and compile again — or
   continue the session with your own AI through `opencode --continue`. If everyone's budget for the day is used up, it
   says "halugraph AI has used today's budget for everyone; it resets at 00:00 UTC." A single step that needs more than

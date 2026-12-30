@@ -418,8 +418,8 @@ export const HALUGRAPH_AI_READ_FIRST = `Read what ${BRAND.aiName} does with your
 export const HALUGRAPH_AI_SILENT = `The site does not answer, so ${BRAND.aiName} cannot start yet.`;
 /** Hosted, `me.ai` present, but this project server has no halugraph AI (started before `ai:`). */
 export const HALUGRAPH_AI_RESTART_HINT = say('halugraph AI: restart your workspace to get it');
-/** The toast's title and the notice's lead when halugraph AI stopped OpenCode. */
-export const AI_STOPPED_TITLE = `${AGENT_LABEL.opencode} stopped`;
+/** The toast's title and the notice's lead when halugraph AI stopped OpenCode; it is still connected, so no program's name (spec §7.1). */
+export const AI_STOPPED_TITLE = 'Agent stopped';
 /** The notice after **Use your own AI**. */
 export const AI_SWITCHED_TEXT = 'Compile again once your own AI is connected.';
 /** The status bar's OpenCode entry when one click would start halugraph AI. */

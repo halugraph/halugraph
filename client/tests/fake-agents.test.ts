@@ -240,12 +240,12 @@ describe('startProject({ fakeAgents }) with a real server', () => {
       const state = await until(
         async () => {
           const s = (await hlg.api.get('/api/state')) as ServerState;
-          return s.agent?.connected && s.agent.name === 'Fake Claude Code' ? s : undefined;
+          return s.agent?.connected && s.agent.name === 'Claude Code' ? s : undefined;
         },
         30_000,
         () => 'the fake agent to connect',
       );
-      expect(state.agent?.name).toBe('Fake Claude Code');
+      expect(state.agent?.name).toBe('Claude Code'); // of its terminal, not the one it gives
       // (the OpenCode counterpart is below: its launch line depends on the model check)
       // a message from the Agent panel reaches it; it answers with a notification
       await hlg.api.post('/api/agent/message', { text: 'hello fake ✨' });
@@ -257,6 +257,16 @@ describe('startProject({ fakeAgents }) with a real server', () => {
         30_000,
         () => 'the fake agent to answer the message',
       );
+      // the shell outlives the agent: another program in the same tab is believed, and told its own way to wait
+      if (process.platform !== 'win32') {
+        const tab = attachTerminal(hlg.url, token, body.terminal.id);
+        tab.type('\x03');
+        await until(async () => !((await hlg.api.get('/api/state')) as ServerState).agent?.waiting, 30_000, () => `the fake agent to stop\n${tab.text().slice(-1500)}`);
+        tab.type('tools/cmd/halugraph-client hello --name Codex\r');
+        await until(async () => ((await hlg.api.get('/api/state')) as ServerState).agent?.name === 'Codex', 30_000, () => `Codex to say hello\n${tab.text().slice(-1500)}`);
+        await until(() => tab.text().includes('wait --timeout 280'), 30_000, () => tab.text().slice(-1500));
+        tab.close();
+      }
     } finally {
       await hlg.dispose();
     }
@@ -329,7 +339,7 @@ describe('startProject({ fakeAgents }) with a real server', () => {
       plain.term.type(`${PROMPT}\r`);
       await until(() => plain.term.text().includes(`fake opencode: prompt typed: ${PROMPT}`) && plain.term.text().includes('fake opencode: connected to'), 30_000, () => plain.term.text().slice(-1500));
       const state = (await hlg.api.get('/api/state')) as ServerState;
-      expect(state.agent?.name).toBe('Fake OpenCode');
+      expect(state.agent?.name).toBe('OpenCode');
       expect((await fetch(`${hlg.url}api/terminals/${encodeURIComponent(plain.id)}`, { method: 'DELETE', headers })).status).toBe(200);
 
       // 2. a model set up meanwhile (`opencode auth login` writes OpenCode's auth.json into its data folder):
