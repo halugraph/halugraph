@@ -624,7 +624,7 @@ checked and linked, never installed.
   (MCP layer above); the transport of the last `hello` / `wait` is `AgentPresence.transport`. On one MCP
   connection a new waiting call (`wait_for_event`, or a waiting `ask_user` / `show_dialog` / `dialog_wait`)
   supersedes the call still blocked there: that call answers its time-is-up result and gives back what it
-  held, so a call a client abandoned without a cancel (Codex) never takes the next event (spec §6.5
+  held, so a call a client abandoned without a cancel (Codex up to 0.160) never takes the next event (spec §6.5
   "Superseded calls"); *(OpenCode)* a late `notifications/cancelled` for a call already answered (OpenCode
   sends one after every call) changes nothing. The relay in the project bounds its own buffers and ends with its agent (a 2 s
   watchdog: parent gone, a stalled stdout or halugraph, memory over 1 GiB).

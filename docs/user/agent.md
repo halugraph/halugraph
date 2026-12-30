@@ -725,8 +725,9 @@ global, Python and browser installs ([A command was denied](troubleshooting.md#a
 halugraph warns you in the Problems panel when an app still loads something from another site.
 
 Started from halugraph's terminals (the **Start agent** button, or `claude` typed in a terminal tab), Claude Code
-loads both plugins by itself; the very first time on a computer it fetches the two catalogues in the background
-and uses them from its second answer on. Codex and OpenCode have no plugins of this kind; they use halugraph's
+loads both plugins by itself once it has their two catalogues. The very first time on a computer it fetches them in the
+background; if the plugins are still missing in the next session, see
+[Troubleshooting](troubleshooting.md). Codex and OpenCode have no plugins of this kind; they use halugraph's
 skills.
 
 On halugraph.com both plugins are built into your workspace at a fixed version, and the other plugins kept in

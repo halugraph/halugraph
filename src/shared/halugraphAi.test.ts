@@ -76,11 +76,11 @@ const TABLE: Record<AiRefusalCode, [number, string, boolean, string]> = {
 const CODES = Object.keys(TABLE) as AiRefusalCode[];
 
 // ---------------------------------------------------------------------------------------------------------------
-// OpenCode 1.18.34's rules (tag v1.18.34), as fixtures copied BYTE FOR BYTE from its source (spec §13.17 Errors):
+// OpenCode 1.19.6's rules (tag v1.19.6), as fixtures copied BYTE FOR BYTE from its source (spec §13.17 Errors):
 //   packages/opencode/src/session/retry.ts:33-41 — RETRYABLE_MESSAGE_PATTERNS, matched against the message AND the raw
 //     response body (`retryable`, :85-100); plus the status rule: @ai-sdk/provider src/errors/api-call-error.ts:28-32
 //     `isRetryable` (408 | 409 | 429 | ≥ 500) or a status ≥ 500;
-//   packages/llm/src/provider-error.ts:4-32 — the context-overflow `patterns`, :34 `exclusions`, :36-38
+//   packages/llm/src/provider-error.ts:4-34 — the context-overflow `patterns`, :36 `exclusions`, :38-40
 //     `isContextOverflow` (with its "(no body)" rule), applied to the message (provider/error.ts:175, which also
 //     makes `statusCode === 413` an overflow) and to the raw body (llm/src/route/executor.ts:262).
 // ---------------------------------------------------------------------------------------------------------------
@@ -113,6 +113,8 @@ const OVERFLOW_PATTERNS: readonly RegExp[] = [
   /exceeded model token limit/i,
   /context[_ ]length[_ ]exceeded/i,
   /request entity too large/i,
+  /request body too large/i,
+  /multimodal data size is too large/i,
   /context length is only \d+ tokens/i,
   /input length.*exceeds.*context length/i,
   /prompt too long; exceeded (?:max )?context length/i,
@@ -219,7 +221,7 @@ describe('aiErrorBody (spec §13.17 Errors)', () => {
   });
 });
 
-describe("OpenCode 1.18.34's retry and overflow rules (spec §13.17 Errors)", () => {
+describe("OpenCode 1.19.6's retry and overflow rules (spec §13.17 Errors)", () => {
   it.each(CODES)('%s: retried by OpenCode exactly when the table says so', (code) => {
     expect(retriedByOpenCode(AI_REFUSALS[code].http, aiErrorBody(code))).toBe(TABLE[code][2]);
   });
@@ -271,6 +273,8 @@ describe("OpenCode 1.18.34's retry and overflow rules (spec §13.17 Errors)", ()
       'Socket hang up',
       'The input token count (1048577) exceeds the maximum number of tokens allowed (1048576).',
       'request_too_large',
+      'Request body too large.', // (this one and the next: since OpenCode 1.19)
+      'Multimodal data size is too large',
       'exceeds the limit of 7',
       'Please reduce the length of the messages.',
       'The prompt has 1,200,000 tokens, but the configured context size is 1,048,576 tokens.',

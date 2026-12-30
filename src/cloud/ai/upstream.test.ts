@@ -141,7 +141,7 @@ async function listener(): Promise<{ url: string; connections: number; requests:
   return s;
 }
 
-// OpenCode 1.18.34 retries a message matching this (session/retry.ts, the first RETRYABLE_MESSAGE_PATTERNS entry;
+// OpenCode 1.19.6 retries a message matching this (session/retry.ts, the first RETRYABLE_MESSAGE_PATTERNS entry;
 // the full fixture is in src/shared/halugraphAi.test.ts).
 const RETRY_DIGITS = /429|500|502|503|504|524/;
 
@@ -470,7 +470,7 @@ describe("classifyGoogleError (spec §13.17 Mapping Google's answers)", () => {
     expect(cleanGoogleMessage('')).toBe('');
   });
 
-  it("a 400 text OpenCode 1.18.34 would retry or compact on → the fixed text instead, Google's (cleaned) kept as googleMessage; every pattern of the pinned fixture", () => {
+  it("a 400 text OpenCode 1.19.6 would retry or compact on → the fixed text instead, Google's (cleaned) kept as googleMessage; every pattern of the pinned fixture", () => {
     /** Google-like 400 messages, each matching at least one of OpenCode's patterns after cleaning. */
     const samples = [
       // retry: the digit runs — cleaning turns them into #, but a lone surrogate before a digit escapes into one in the body
@@ -509,6 +509,8 @@ describe("classifyGoogleError (spec §13.17 Mapping Google's answers)", () => {
       'The request exceeded model token limit.',
       'context_length_exceeded',
       'Request entity too large for the tool schema.',
+      'Request body too large for this method.',
+      'The multimodal data size is too large.',
       'The context length is only 1048576 tokens.',
       'The input length 1048577 exceeds the context length.',
       'Prompt too long; exceeded max context length.',

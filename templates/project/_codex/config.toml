@@ -23,6 +23,11 @@ approval_policy = "on-request"
 [sandbox_workspace_write]
 network_access = false
 
+# Codex (0.180 and newer) lists skills by name only unless this is off. With it off Codex also reads what each of
+# halugraph's skills (.codex/skills/) is for. Older versions always do, and ignore the setting.
+[features]
+omit_skill_descriptions = false
+
 # halugraph's MCP server (.mcp.json is the same for Claude Code): the agent reaches halugraph through MCP tools
 # instead of the client (AGENTS.md §13). Codex starts it in the folder you started codex in, so start codex in
 # this project folder. It runs outside Codex's sandbox and talks only to halugraph on this computer.

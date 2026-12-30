@@ -31,7 +31,7 @@
  * Refusals are 400 `request` with one plain sentence that names the path (`halugraph AI does not take
  * "contents[].parts[].fileData".`). A sentence holds only fixed words and known field names — never a name the client
  * made up, never a digit — so OpenCode neither retries it nor takes it for a context overflow (spec §13.17 Errors;
- * `scan.test.ts` checks every sentence against OpenCode 1.18.34's patterns).
+ * `scan.test.ts` checks every sentence against OpenCode 1.19.6's patterns).
  *
  * `inputBound(scan, o)` is the sound upper bound of the input tokens (spec §13.17 The bound and admission), from the
  * counts the scan keeps.

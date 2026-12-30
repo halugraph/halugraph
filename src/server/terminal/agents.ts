@@ -97,10 +97,10 @@ export const AGENT_NAMES: Record<AgentCli, string> = { claude: 'Claude Code', co
 
 /**
  * *(OpenCode, spec §11.6)* The OpenCode versions the opt-in suite (`HALUGRAPH_TEST_OPENCODE`, spec §6.5) passed
- * with. A version is added only after a passing opt-in run with it; the workspace image's `OPENCODE_VERSION` must
+ * with (1.18.34 on Linux and Windows, 1.19.6 on Linux). A version is added only after a passing opt-in run with it; the workspace image's `OPENCODE_VERSION` must
  * be one of them (`src/cloud/wsd/workspaceImage.test.ts`).
  */
-export const OPENCODE_CHECKED_VERSIONS: readonly string[] = ['1.18.34'];
+export const OPENCODE_CHECKED_VERSIONS: readonly string[] = ['1.18.34', '1.19.6'];
 
 /**
  * Compare two versions `X.Y.Z[-pre][+build]` numerically (negative: `a` is older). A pre-release sorts before

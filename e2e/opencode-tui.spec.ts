@@ -58,8 +58,16 @@ function agentFolder(base: string, real: string): string {
   return dir;
 }
 
-/** Processes still running that carry the mark (Linux: /proc; macOS: ps -E) or, on Windows, descend from `rootPid`. */
+/** The repository's own esbuild service: the server runs from the sources (tsx) and keeps it while it lives. */
+const REPO_ESBUILD = /[\\/]esbuild(\.exe)?"? --service=/;
+
+/** Processes OpenCode left behind: everything `marked` finds but the server's own esbuild. */
 function survivors(mark: string, rootPid: number): string[] {
+  return marked(mark, rootPid).filter((p) => !REPO_ESBUILD.test(p));
+}
+
+/** Processes still running that carry the mark (Linux: /proc; macOS: ps -E) or, on Windows, descend from `rootPid`. */
+function marked(mark: string, rootPid: number): string[] {
   const wanted = /opencode|halugraph-mcp|node|npm|bun/i;
   if (process.platform === 'linux') {
     const out: string[] = [];

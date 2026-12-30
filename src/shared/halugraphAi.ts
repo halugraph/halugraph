@@ -7,7 +7,7 @@
  *
  * The product name is "halugraph AI", with a lower-case "halugraph" everywhere, also at the start of a sentence.
  *
- * Refusal texts follow spec §13.17 Errors, which `halugraphAi.test.ts` checks against OpenCode 1.18.34's own
+ * Refusal texts follow spec §13.17 Errors, which `halugraphAi.test.ts` checks against OpenCode 1.19.6's own
  * patterns: a text OpenCode must not retry matches none of its retry patterns (no 429 / 500 / 502 / 503 / 504 / 524,
  * "rate limit", "try again later", "resource exhausted" …) and none of its overflow patterns ("too large", "too many
  * tokens" …); only `too-big` is a 413 (OpenCode compacts, strips media and goes on); no text names an amount of money.
@@ -46,11 +46,11 @@ export function isAiModel(v: unknown): v is string {
 }
 
 // ---------------------------------------------------------------------------
-// OpenCode 1.18.34's retry and overflow rules (spec §13.17 Errors: the texts' rules)
+// OpenCode 1.19.6's retry and overflow rules (spec §13.17 Errors: the texts' rules)
 // ---------------------------------------------------------------------------
 
 /**
- * OpenCode 1.18.34's retry rule, byte for byte (packages/opencode/src/session/retry.ts:33-41
+ * OpenCode 1.19.6's retry rule, byte for byte (packages/opencode/src/session/retry.ts:33-41
  * `RETRYABLE_MESSAGE_PATTERNS`): a message or a raw response body matching one is retried even with a 4xx status.
  * `halugraphAi.test.ts` pins it against its own copy of the source.
  */
@@ -64,8 +64,9 @@ export const OPENCODE_RETRY_PATTERNS: readonly RegExp[] = [
   /\btry again (?:later|in\b)|\b(?:currently|temporarily) at capacity\b/i,
 ];
 /**
- * OpenCode 1.18.34's context-overflow rule, byte for byte (packages/llm/src/provider-error.ts:4-32 `patterns`): a
- * message or a raw body matching one makes it compact. Its exclusions (:34, rate-limit texts) are left out: the check
+ * OpenCode 1.19.6's context-overflow rule, byte for byte (packages/llm/src/provider-error.ts:4-34 `patterns`; 1.18.34 has all but the
+ * two "request body" and "multimodal data size" ones): a
+ * message or a raw body matching one makes it compact. Its exclusions (:36, rate-limit texts) are left out: the check
  * here is stricter, never laxer.
  */
 export const OPENCODE_OVERFLOW_PATTERNS: readonly RegExp[] = [
@@ -88,6 +89,8 @@ export const OPENCODE_OVERFLOW_PATTERNS: readonly RegExp[] = [
   /exceeded model token limit/i,
   /context[_ ]length[_ ]exceeded/i,
   /request entity too large/i,
+  /request body too large/i,
+  /multimodal data size is too large/i,
   /context length is only \d+ tokens/i,
   /input length.*exceeds.*context length/i,
   /prompt too long; exceeded (?:max )?context length/i,
@@ -97,7 +100,7 @@ export const OPENCODE_OVERFLOW_PATTERNS: readonly RegExp[] = [
   /too many tokens/i,
   /token limit exceeded/i,
 ];
-/** provider-error.ts:38's rule for a 400 / 413 without a body (part of `isContextOverflow`), byte for byte. */
+/** provider-error.ts:40's rule for a 400 / 413 without a body (part of `isContextOverflow`), byte for byte. */
 export const OPENCODE_NO_BODY_OVERFLOW = /^4(00|13)\s*(status code)?\s*\(no body\)/i;
 /**
  * halugraph AI's own phrases of the same kinds, never in a text it passes on or writes (stricter than OpenCode):
@@ -110,7 +113,7 @@ const RETRY_ALL: readonly RegExp[] = [...OPENCODE_RETRY_PATTERNS, ...AI_EXTRA_RE
 const OVERFLOW_ALL: readonly RegExp[] = [...OPENCODE_OVERFLOW_PATTERNS, OPENCODE_NO_BODY_OVERFLOW, ...AI_EXTRA_OVERFLOW_PATTERNS];
 
 /**
- * Whether OpenCode 1.18.34 would retry or compact on an answer whose status alone retries nothing (a 4xx
+ * Whether OpenCode 1.19.6 would retry or compact on an answer whose status alone retries nothing (a 4xx
  * other than 408 / 409 / 429 / 413): the message or the raw body matches one of its retry or overflow patterns, or one
  * of halugraph AI's own phrases. A text passed on from Google that does is never sent: the request can never
  * succeed, so OpenCode would only repeat it or throw the session's history away.
@@ -147,7 +150,7 @@ export interface AiRefusal {
   http: number;
   /** Google's `error.status` (the AI SDK requires it). */
   status: string;
-  /** Whether OpenCode 1.18.34 retries it (its status decides: 408 / 409 / 429 / ≥ 500). */
+  /** Whether OpenCode 1.19.6 retries it (its status decides: 408 / 409 / 429 / ≥ 500). */
   retried: boolean;
   /** The default text (`error.message`, what OpenCode shows). */
   text: string;

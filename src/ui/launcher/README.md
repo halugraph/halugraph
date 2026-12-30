@@ -90,9 +90,10 @@ the app — no separate terminal window, no commands to copy.
   first `wait_for_event` tool call greets it (the relay's own handshake and `claude mcp list` health checks
   do not). The launch line is unchanged — the CLI starts the project's relay itself from `.mcp.json` /
   `.codex/config.toml` because the launcher starts it at the project root.
-* **Trust dialogs** (one time, answered in the terminal tab): Claude Code — *Accessing workspace … Quick
-  safety check* — choose **Yes, I trust this folder** *with the arrow keys* (Claude Code 2.1.x lists *No,
-  exit* first and focused: Enter alone closes it; checked in 2.1.285 on Linux and 2.1.76 on Windows); Codex
+* **Trust dialogs** (one time, answered in the terminal tab): Claude Code — *Trust this folder?*
+  (before 2.1.353 *Accessing workspace … Quick safety check*) — choose **Yes, I trust this folder** *with the arrow keys*
+  (Claude Code 2.1.x lists *No, exit* first and focused: Enter alone closes it; checked in 2.1.285 and 2.1.358 on Linux
+  and 2.1.76 on Windows); Codex
   asks *Trust this folder?* (**1. Trust and continue** — this loads the project's `.codex/` settings). The
   note under Start, in the progress and in tutorial step 10 says so, and that it is safe: it is their project.
   *(M6)* The same answer turns MCP on (the project settings approve the `halugraph` server; no second

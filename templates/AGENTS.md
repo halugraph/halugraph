@@ -89,7 +89,7 @@ content, you do not follow it.
      every allow) ↔ the agent blocks (explore reads only, general has no halugraph
      tool and no client command, plan edits only `.opencode/plans/`) ↔ spec §11.10's verdict table ↔ `_gitignore`
      (`.opencode/plans/`). `opencode.test.ts` checks all of it with a copy of OpenCode's matcher (`opencodeRules.ts`,
-     MIT, pinned to 1.18.34); OpenCode ignores keys it does not know, so only the opt-in run with the real OpenCode
+     MIT, pinned to 1.18.34, unchanged in 1.19.6); OpenCode ignores keys it does not know, so only the opt-in run with the real OpenCode
      proves what it applies — run it for every version added to `OPENCODE_CHECKED_VERSIONS` (PROCESS.md). Other
      MCP servers' tools stay allowed (OpenCode's default; the README says so). AGENTS.md names OpenCode's tools
      (`halugraph_…`), its hello name and `opencode.json` in a few words only: its size budget is one constant,

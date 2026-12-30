@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Agent CLIs
+
+- **halugraph.com's workspaces get newer agents** (asked for: "we should update opencode, claude code and codex to their latest versions"):
+  Claude Code 2.1.358, Codex 0.180.0 and OpenCode 1.19.6, from 2.1.287, 0.160.0 and 1.18.34. Checked on Linux with the real programs
+  and fake models only; not on Windows. Older versions on your own computer keep working. A workspace gets them at its next restart
+  after the release.
+- **Codex again reads what each halugraph skill is for.** Codex 0.180 lists skills by name only; the `.codex/config.toml` of new projects
+  and the workspace image turn that off. On your own computer, add `[features]` with `omit_skill_descriptions = false` to an older
+  project's file. Spec §11.7.
+- **A workspace runs the Codex of its image.** Codex started a background copy of itself from the home folder, so an existing home would have
+  stayed on 0.160.0. The image's `/etc/codex/config.toml` turns that copy off, which also saves over 400 MB per new home. Spec §13.4.
+- Claude Code's first question now reads *Trust this folder?*; the docs say so. halugraph AI knows the two new "too large" texts OpenCode 1.19
+  compacts on.
+- Tests: `aiOpencode.test.ts` really sends a request over the limit now, and its relay case and `opencode-tui.spec.ts` no longer fail for reasons of their
+  own. They did so with 1.18.34 too.
+
 ### halugraph AI
 
 - **OpenCode with halugraph AI starts in a workspace again.** Docker mounted `/tmp` so that nothing there may run, and the

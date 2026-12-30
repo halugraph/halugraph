@@ -66,7 +66,7 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
   .claude/skills/hlg-*/SKILL.md  # (plugins) halugraph's own skills for the agent: eight, Claude Code and OpenCode
                               #   read them here (§2.1, §8)
   .codex/config.toml          # (M5) Codex: workspace-write sandbox, on-request approvals, network off (§11.7);
-                              #   (M6) [mcp_servers.halugraph] (§6.5)
+                              #   (M6) [mcp_servers.halugraph] (§6.5); skills with their descriptions (§11.7)
   .codex/rules/halugraph.rules  # (M5) Codex: run tools/cmd/halugraph-client outside its sandbox (§11.7)
   .codex/skills/hlg-*/SKILL.md  # (plugins) the same skills, byte for byte, where Codex reads them (§11.7)
   opencode.json               # (OpenCode) OpenCode: halugraph's MCP server, the shell, permissions like
@@ -182,7 +182,7 @@ so a project created on Windows has an executable client when cloned on Linux / 
   `codex execpolicy check` is not denied; a `Read` of example-skills' files ("… denied by your permission
   settings") and a `cat` of them ("Permission to use Bash with command cat … has been denied") are refused too. An
   untrusted `-p` session ignores the project's allow rules (its deny rules still hold), so the procedures' commands
-  run without a question once the folder is trusted.
+  run without a question once the folder is trusted. Re-measured with 2.1.358 (2026-12-30): the same 33 refusals.
   **What they do not do:** they are a guard rail for the usual spellings, not a sandbox — a command that hides
   the install (an environment prefix, a script run with `node`) is not caught. §8 is the rule; `check.mjs` (§8)
   and the `compile/done` scan (§5) check the result. They are `Bash` and `Read` rules only: PowerShell allows only
@@ -228,8 +228,11 @@ so a project created on Windows has an executable client when cloned on Linux / 
       (`frontend-design:frontend-design` and the twelve `example-skills:…`) and the eight `hlg-` skills in its first
       request; without the variable, none of the plugin skills;
     * in the session in which Claude Code clones a missing marketplace (a computer that never had it): from that
-      session's second turn;
+      session's second turn (2.1.287; not measured again since 2.1.349, whose release notes say that an interactive
+      session no longer loads plugins that are not installed from such a project);
     * after the user's own `claude plugin install <id>` (any scope).
+
+    Re-measured with 2.1.358 (2026-12-30): the first case, `-p` and interactive, with the marketplaces on the computer.
 
     Outside halugraph's terminals, without an install, the plugins do not load; nothing else changes. Setting the
     variable in the project's `.claude/settings.json` `env` does not work (applied too late; measured). Plugins
@@ -240,7 +243,8 @@ so a project created on Windows has an executable client when cloned on Linux / 
     marketplaces into it before the seed (§13.4 *What sessions do*): `frontend-design` and eleven of the twelve
     example skills — `doc-coauthoring`, which carries no licence, is not in the image —, at the catalogue's commits,
     from the first request of a new workspace's first session (measured in `-p` sessions with 2.1.287 and 2.1.294,
-    the older home offline with 2.1.287 on an earlier seed; the interactive first session is a fact to measure on
+    the older home offline with 2.1.287 on an earlier seed; with 2.1.358, the image's, also in an interactive session in
+    a halugraph terminal, on x64 and offline; the interactive first session is still a fact to measure on
     ornio, §13.12).
   * **The criteria for a default plugin.** Skills only: no hooks, no MCP or LSP server (an MCP tool outside the
     allow list would stop a compile at a question in a tab the artist does not watch), no commands or agents, no
@@ -265,7 +269,8 @@ so a project created on Windows has an executable client when cloned on Linux / 
   **two byte-identical copies**: `_claude/skills/` → `.claude/skills/` (read by Claude Code and OpenCode) and
   `_codex/skills/` → `.codex/skills/` (read by Codex). No folder reaches all three agents (measured: Claude Code
   reads only `.claude/skills/`; Codex 0.160.0 reads `.codex/skills/` and `.agents/skills/`, never `.claude/`;
-  OpenCode 1.18.34 reads `.claude/skills/` and `.agents/skills/`, never `.codex/`), and symbolic links are not an
+  OpenCode 1.18.34 reads `.claude/skills/` and `.agents/skills/`, never `.codex/`; the same with 2.1.358, 0.180.0 and
+  1.19.6), and symbolic links are not an
   option on Windows checkouts and archives. With these two folders each agent lists each skill exactly once,
   and both folders are agent folders (§13.15, AGENTS.md §7). The rules of a skill file:
   * frontmatter of exactly two keys, `name` (= its folder name, `hlg-` + lowercase words joined by `-`) and a
@@ -397,7 +402,8 @@ re-read line says "Re-read `AGENTS.md` (and your notes)".
 
   A compaction inside a running session is documented but not measured. Re-measured with 2.1.294 on 2026-10-08
   (`manual-load.test.ts`, in a bwrap network namespace): the same four requests, each with `AGENTS.md` and only
-  Claude Code's notes.
+  Claude Code's notes. Re-measured with 2.1.358 on 2026-12-30: the same, on loopback; the main request also in a
+  network namespace. 2.1.358 loads no `CLAUDE.md` from a folder that lies in a Claude Code session's scratchpad.
 * **OpenCode** adds the files listed in `instructions` to the system prompt of every request, after `AGENTS.md`,
   and ignores a missing file. Measured: the main request, the `general` subagent's request, and the request after
   the subagent returned.
@@ -2533,8 +2539,9 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
   speaking. The project template therefore sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` (below), and AGENTS.md §2
   (*(manual split)*; §13 in older projects) says what to do if a call still comes back "moved to the background"
   (end the turn; treat the task notification as the event) — one rule for every wait that comes back unfinished.
-  Codex cuts a tool call after `tool_timeout_sec` (default 300 s), sends no cancel, and does not send progress
-  tokens. *(OpenCode)* OpenCode cuts a call after its per-server `timeout` (`opencode.json` `mcp.halugraph.timeout`,
+  Codex cuts a tool call after `tool_timeout_sec` (default 300 s, also in 0.180.0). It sends a `progressToken`; whether
+  progress extends that time was not measured, so the caps do not count on it. 0.160.0 and older send no cancel then, 0.180.0
+  sends `notifications/cancelled` (both measured). *(OpenCode)* OpenCode cuts a call after its per-server `timeout` (`opencode.json` `mcp.halugraph.timeout`,
   milliseconds), else `experimental.mcp_timeout`, else the MCP SDK's 60 s; it always sends a `progressToken`, and
   every progress notification restarts that timer (no overall maximum: a 545 s call with progress every 15 s
   completed under the 60 s default, measured). On its timeout it sends `notifications/cancelled` (so the wait is
@@ -2578,8 +2585,8 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
 * **Superseded calls — a connection blocks in one call at a time.** Every `wait_for_event` (a `timeout_s: 0`
   poll too: it takes the queued event) and every `ask_user` / `show_dialog` / `dialog_wait` that waits
   supersedes the call still blocked on the **same connection**, whatever its tool. An agent makes its calls
-  one after another, so that call was given up: Codex drops a call at its `tool_timeout_sec` without
-  `notifications/cancelled`, and before this rule (found by the docs check, 2026-10-01, with a raw relay on
+  one after another, so that call was given up: Codex (0.160.0 and older) drops a call at its `tool_timeout_sec`
+  without `notifications/cancelled`, and before this rule (found by the docs check, 2026-10-01, with a raw relay on
   Linux and Windows) the abandoned call stayed the oldest live waiter and took the next event or dialog
   answer, which the agent never saw. The old call is withdrawn exactly like a cancel — an event that
   resolved into it at that moment goes back to the front of the queue, an answer that did becomes the
@@ -2595,7 +2602,7 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
   Inherent micro-window: when a held event, a newer event and the superseding call land in one synchronous
   run, the newer event is handed out first — each still exactly once, only their order swapped (a cancel at
   that moment has the same window).
-* Known gap (Codex): the cap is only as good as the limit the relay reports. When `.codex/config.toml`'s
+* Known gap (Codex 0.160.0 and older; 0.180.0 cancels the call, so its event goes back to the queue): the cap is only as good as the limit the relay reports. When `.codex/config.toml`'s
   `tool_timeout_sec` is below the cap derived from its `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` (the two numbers no
   longer match), Codex gives up on a blocking call that halugraph still holds, without a cancel. Its next
   call supersedes it (above), but an event or answer that arrives **between** Codex giving up and that next
@@ -2714,7 +2721,8 @@ connected: <name> (MCP)”.
     table to the relay).
 
   Codex runs MCP servers outside its sandbox, so the relay needs no rules exception (the CLI client still
-  does).
+  does). Codex 0.180.0 sends `server/discover` before `initialize`; halugraph and the relay answer -32601 and it goes
+  on with `initialize` (measured).
 * *(OpenCode)* `opencode.json` (seeded verbatim from `templates/project/opencode.json`; `templates/opencode.test.ts`
   requires the seeded file to equal this literal, key order included — OpenCode applies the **last** matching
   permission rule, and per-agent rules after the project's):
@@ -3088,7 +3096,8 @@ connected: <name> (MCP)”.
 * Everything above runs on Linux and real Windows (named pipe, Windows Node, the Windows process table);
   the opt-in CLI checks ran with Claude Code 2.1.286 / Codex 0.159.3 on Linux and Claude Code 2.1.76 /
   Codex 0.159.3 on Windows; *(OpenCode)* `HALUGRAPH_TEST_OPENCODE` with OpenCode 1.18.34 on Linux and
-  1.18.34 on Windows 11 (npm's `opencode.cmd`; 42 of 42).
+  1.18.34 on Windows 11 (npm's `opencode.cmd`; 42 of 42). On 2026-12-30 again on Linux with Claude Code 2.1.358,
+  Codex 0.180.0 and OpenCode 1.19.6; not on Windows.
 * Not automated yet: a real-model smoke test with Claude Code, Codex and *(OpenCode)* OpenCode (M8) — whether
   the agents keep the `wait_for_event` loop going and follow the "moved to the background" rule.
 
@@ -5745,8 +5754,8 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   PowerShell, §10).
   *(plugins)* That variable makes Claude Code load the project's enabled plugins when it starts, without a
   separate install (§2.1; it waits for the copy from a marketplace already on the computer, and does not wait for
-  a missing marketplace, measured offline and online with 2.1.287; re-measured offline with 2.1.294, `-p` and
-  interactive). It changes nothing for Codex, OpenCode or a shell (`terminalEnv`, a test on both platforms).
+  a missing marketplace, measured offline and online with 2.1.287; re-measured offline with 2.1.294 and 2.1.358, `-p`
+  and interactive). It changes nothing for Codex, OpenCode or a shell (`terminalEnv`, a test on both platforms).
 * **Ids** are `t<n>-<6 hex>` (`TerminalInfo.id` is opaque), never reused across server starts, so a stale
   tab cannot reattach to another session after a restart. The pid is read lazily (node-pty 1.2-beta reports
   0 right after spawn).
@@ -5977,7 +5986,7 @@ error 193, *not a valid Win32 application*, *cannot execute the specified progra
 for 193 in versions that map it; not observed). The same texts came from a real `npm i -g --ignore-scripts
 opencode-ai@1.18.34` (Windows PowerShell through `opencode.cmd` prints cmd.exe's text; Git Bash through npm's sh
 shim runs the placeholder as a script and prints its text — neither is the probe's way). `OPENCODE_CHECKED_VERSIONS` lists the versions the opt-in suite (§6.5) passed with
-(1.18.34 now); a version below its oldest entry is current but gets the hint `opencodeOlderHint(v)` — OpenCode
+(now 1.18.34, on Linux and Windows, and 1.19.6, on Linux only so far); a version below its oldest entry is current but gets the hint `opencodeOlderHint(v)` — OpenCode
 ignores settings it does not know, so an old one may silently lack halugraph's tools or permissions; the
 version alone never blocks. A newer version than any checked one gets no hint (the recurring opt-in run, §6.5,
 watches). *(review)* **A preview build** — OpenCode versions them `0.0.0-<channel>-<YYYYMMDDHHMM>`
@@ -6110,10 +6119,13 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   *running* agent terminal).
 * **Trust questions** (answered once, in the terminal tab; the notes under Start, in the progress and in
   tutorial step 10 say so and that it is safe — it is the artist's own project): Claude Code asks
-  *Accessing workspace … Quick safety check* — choose **Yes, I trust this folder** *with the arrow keys*
-  (which answer comes first depends on the version, seen in a halugraph terminal: Claude Code 2.1.285 on
-  Linux lists *No, exit* first and selected — Enter alone quits —, 2.1.76 on Windows lists *1. Yes, I trust
-  this folder* first and selected; so the notes always say to select Yes with the arrow keys); Codex asks *Trust this folder?* — **1. Trust and continue** (this loads `.codex/`). An agent CLI
+  *Trust this folder?* (2.1.358; older versions: *Accessing workspace … Quick safety check*) — choose **Yes, I trust
+  this folder** *with the arrow keys*
+  (which answer comes first depends on the version, seen in a halugraph terminal: Claude Code 2.1.285 and 2.1.358 on
+  Linux list *No, exit* first and selected — Enter alone quits —, 2.1.76 on Windows lists *1. Yes, I trust
+  this folder* first and selected; so the notes always say to select Yes with the arrow keys). 2.1.358 no longer lists
+  what the project's settings allow, so for an imported project halugraph's own note (§13.15 *Agent files*) is the only
+  place that names those files; Codex asks *Trust this folder?* — **1. Trust and continue** (this loads `.codex/`). An agent CLI
   that exits while its login shell stays (*No, exit*) is invisible to the UI; the 25 s hint covers it.
   *(OpenCode)* OpenCode asks nothing: it loads `opencode.json` and starts its MCP server at once. Its note
   (same slot: under Start, in the progress and in tutorial step 10) is about the **model** instead:
@@ -6171,13 +6183,13 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   and the `.cmd` / backslash forms, each with inline match / not_match examples — `codex execpolicy check`
   accepts them and enforces the examples, `templates/codex.test.ts` with `HALUGRAPH_TEST_CODEX`), so Codex
   runs exactly the client outside the sandbox without asking, and `.codex/config.toml`
-  (`sandbox_mode = "workspace-write"`, `approval_policy = "on-request"`, `network_access = false`; its
-  comments explain the trust question and the fallback). `_codex/` maps to `.codex/` (§2.1). Both load only
+  (`sandbox_mode = "workspace-write"`, `approval_policy = "on-request"`, `network_access = false`, `[features]
+  omit_skill_descriptions = false` — *Skills*, below; its comments explain the trust question and the fallback). `_codex/` maps to `.codex/` (§2.1). Both load only
   after the user trusts the folder in Codex's first-run question. Measured: trusted → `sandbox:
   workspace-write`, `hello` / `notify` succeed, the Agent panel shows Codex connected; trusted without the
   rules file → the client is blocked; untrusted → `sandbox: read-only`. Without trust, the documented
   fallback is `codex -s workspace-write -c sandbox_workspace_write.network_access=true "…"` (opens the
-  network to every command — never the default).
+  network to every command — never the default). All of this measured again with 0.180.0 (2026-12-30): the same.
 * **The client inside the sandbox** (`CODEX_SANDBOX_NETWORK_DISABLED=1`, which Codex sets): every
   "halugraph not running" conclusion becomes exit **2** `cannot reach halugraph from inside the Codex
   sandbox (<reason>)` with a trust-the-folder hint, and `ping --wait` stops at once (it used to say
@@ -6199,6 +6211,16 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   Codex has no `enabledPlugins`; Claude Code's plugins never reach it, and §8's rules apply to any skill it has
   (its built-in `imagegen` among them). A project cannot turn off a Codex skill (`[[skills.config]]` works only in
   the user's `config.toml`).
+  **0.180.0 leaves the descriptions out** (measured; 0.160.0 does not): its feature `omit_skill_descriptions`, on by
+  default, lists a skill by name and file only, so the model does not see when to use it. The template's
+  `.codex/config.toml` turns it off, which works once the folder is trusted; in an untrusted folder the names alone are
+  listed. Codex 0.159.3 and 0.160.0 load the file with that key without an error. On halugraph.com the image's
+  `/etc/codex/config.toml` (§13.4) does the same for projects made earlier; on a computer such a project keeps its file,
+  and the user can add the two lines.
+* **The background daemon.** `codex` starts one (0.160.0 and 0.180.0, measured): a copy of itself in
+  `~/.codex/packages/` (over 400 MB), which runs the session and outlives the terminal with halugraph's relay. A home
+  first used with 0.160.0 kept that copy under 0.180.0. The workspace image turns it off (§13.4); a user's own computer
+  keeps Codex's default.
 
 ### 11.8 Measured platform facts
 
@@ -6330,7 +6352,9 @@ Windows Playwright run from the steward's pass the same day):
 
 Verified with `opencode-ai` 1.18.34 on Linux (the source at its tag, the real binary against a stub MCP server
 and a fake OpenAI-compatible model, its TUI in a PTY, `opencode debug config` / `debug agent` for the permission
-rules) and on Windows 11 (the *Windows* bullet below); no real model, no account. OpenCode is
+rules) and on Windows 11 (the *Windows* bullet below); no real model, no account. Checked again with 1.19.6 on Linux
+(2026-12-30): the opt-in suites pass, and the matcher, the permission module, the shell tool and the retry rule are
+unchanged in its source. OpenCode is
 <https://opencode.ai> (repository `anomalyco/opencode`, formerly `sst/opencode`; npm `opencode-ai`; one native
 executable per platform, installed by the package's install script). It is not the archived Go `opencode` (`opencode-ai/opencode`, continued as Charm's Crush), whose
 `--version` prints `0.0.x` (§11.6: outdated).
@@ -6343,7 +6367,8 @@ executable per platform, installed by the package's install script). It is not t
   It never reads `.mcp.json`, `.claude/settings.json` (so no `enabledPlugins` — Claude Code's plugins never reach
   it, §2.1 — and its deny rules only as far as `opencode.json` repeats them: the `Bash` ones, §6.5) or
   `.codex/`. *(plugins)* It does read skills from `.claude/skills/` and `.agents/skills/` up to the worktree,
-  `.opencode/skill(s)/`, `~/.claude/skills/` and its `skills.paths` key (measured with 1.18.34): it lists the
+  `.opencode/skill(s)/`, `~/.claude/skills/` and its `skills.paths` key (measured with 1.18.34; the template's skills
+  again with 1.19.6): it lists the
   template's skills from `.claude/skills/`, once each, and loads one with its
   `skill` tool, which `opencode.json`'s defaults allow (`permission.skill` could hide skills; the template sets
   none). `OPENCODE_DISABLE_CLAUDE_CODE=1` or `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1` in the user's environment hides
@@ -7698,7 +7723,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     `deploy/workspace/versions.env`): Ubuntu 24.04 by digest, Node 22 from nodejs.org (checksum-verified),
     git, python3 + venv, build-essential, ripgrep, `claude`, `codex` and *(OpenCode)* `opencode` (npm
     `opencode-ai`, `OPENCODE_VERSION`; its install script must run — it picks the platform's native binary, about
-    185 MB on arm64 — and the build checks `opencode --version` prints exactly the pin, run with a throw-away
+    213 MB on arm64 — and the build checks `opencode --version` prints exactly the pin, run with a throw-away
     `HOME`; the pin must be one of `OPENCODE_CHECKED_VERSIONS`, a test — so a pin bump needs a passing opt-in run
     first) at pinned versions, Playwright
     (`@playwright/test` at `PLAYWRIGHT_VERSION`, globally, with Chromium, Firefox and WebKit and their system
@@ -7711,7 +7736,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     the build fails when one is missing; Chromium gets `--no-sandbox`, because a workspace has no user namespaces
     and the container is the sandbox; nothing is linked into `~/.cache/ms-playwright`, nothing is written into
     the home; the smoke container of `release.sh` runs `chromium --version` and `firefox --version`), *(plugins)*
-    Claude Code's plugin seed `/opt/claude-plugins` with its own `ENV` (below), halugraph's
+    Claude Code's plugin seed `/opt/claude-plugins` with its own `ENV` (below), Codex's system settings
+    `/etc/codex/config.toml` (below), halugraph's
     `bin/` + `dist/` + `templates/project/` at `/opt/halugraph` (`halugraph init` finds the template above
     `dist/server`); `ENV DISABLE_AUTOUPDATER=1 OPENCODE_DISABLE_AUTOUPDATE=1
     NPM_CONFIG_PREFIX=/home/artist/.local PATH=/home/artist/.local/bin:…`, so `npm i -g` works into the user's
@@ -7720,6 +7746,13 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     itself anyway — its install-method check finds no `opencode-ai` under the user's npm prefix and gives up —,
     but an OpenCode a user installs with `npm i -g` into `~/.local` would.) Built natively on the host (arm64 on
     ornio), never pulled from a registry.
+  * **Codex's system settings** (`deploy/workspace/codex-config.toml` → `/etc/codex/config.toml`; the user's and a
+    trusted project's own settings win over them): `[features]` with `daemon_auto_start = false` and
+    `omit_skill_descriptions = false`. Without the first, a home that had run 0.160.0 did not get the image's 0.180.0:
+    its sessions ran on the copy in `~/.codex/packages/`. With it, on the same home, the image's own
+    Codex ran, and nothing of it was left after the terminal closed (measured on x64, offline). The old copy stays in
+    the home, unused. The second is §11.7 *Skills*. An opt-in test asks the real Codex at every pin bump whether it still
+    knows both names (`HALUGRAPH_TEST_CODEX`, `workspaceImage.test.ts`).
   * The first start seeds an empty home (*(plugins)* one that holds nothing but ext4's `lost+found`, as every new
     volume's root does, counts as empty): `/etc/skel` and `~/.gitconfig` with `user.name` (GitHub name or login) and
     `user.email`: `<id>+<login>@users.noreply.github.com` for a GitHub user, `<login>@<public host>` for a password user
@@ -7908,7 +7941,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
       theme-factory's `theme-showcase.pdf` with its embedded fonts and web-artifacts-builder's
       `scripts/shadcn-components.tar.gz`, shadcn/ui's component sources (MIT upstream) without the MIT notice — is left
       out for that reason (above).
-    * **What sessions do** (measured with 2.1.287 — the image's Claude Code — and 2.1.294, in a project `halugraph
+    * **What sessions do** (measured with 2.1.287 and 2.1.294, in a project `halugraph
       init` made, offline in an empty network namespace unless said otherwise, the model a local stub, the seed
       read-only, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` like every measured session — a workspace does not
       set it):
@@ -7919,7 +7952,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
         skills and two `builtin` plugins of its own besides. Afterwards `~/.claude/plugins` holds only
         `known_marketplaces.json`, equal to the skeleton's as JSON, and an empty `installed_plugins.json` (no `cache/`,
         no `marketplaces/`; the home is about 171 KB). Claude Code never writes into the seed and runs no git in it.
-        2.1.294 does the same on its own seed and on the 2.1.287-built one.
+        2.1.294 does the same on its own seed and on the 2.1.287-built one. 2.1.358, the image's Claude Code since
+        2026-12-30, builds the same marketplaces and copies (its `installed_plugins.json` has one more key per plugin,
+        `entryDeclarations`) and loads the same 20 skills, also in an interactive session in a halugraph terminal.
       * **An empty home** (no skeleton): with the variable, the same — after a first pass that skips both plugins
         ("marketplace not registered") it registers the seed and reloads, writing exactly the skeleton's registry;
         without the variable, `init.plugins` names both but neither the `init` event nor the first request has a
@@ -7936,7 +7971,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
         `known_marketplaces.json` then equals the skeleton's as JSON (the seed's folders, `"autoUpdate": false`), and
         its earlier clones and copies (49 MB) stay where they are, unused. In the first such session with the variable,
         Claude Code loads the home's copies first and then reloads from the seed; nothing of that first pass reaches the
-        `init` event or a request. A home whose official marketplace came from Claude Code's own download, online, was
+        `init` event or a request. 2.1.358 loads the same 20 in an older home made this way and in one that 2.1.287 had
+        used with the seed. A home whose official marketplace came from Claude Code's own download, online, was
         not measured (§13.12).
       * **Online** (GitHub reachable; one session with 2.1.287 on an earlier seed, with
         `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` as above, which a workspace does not set — §13.12): the same;
@@ -10291,7 +10327,7 @@ in `deploy/ornio/`.
   must receive nothing, slow streams, cuts after N events, hangs). `createAiBroker` refuses a non-loopback origin
   unless `remoteUpstream: true`, which only `runAiBroker` sets (its tests stop at its argument checks); a suite-wide
   spy fails on any `https.request` to a non-loopback host; the harness and `halugraph-cloud dev` refuse to start with
-  `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` set. OpenCode 1.18.34's retry and overflow
+  `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` set. OpenCode 1.19.6's retry and overflow
   patterns are fixtures of `src/shared/halugraphAi.test.ts` (for every refusal: retried ⇔ `AI_REFUSALS[code].retried`;
   an overflow only for the 413). The scanner's grammar, allow-list and four adversarial shapes under tight `cpuMs`
   budgets (`scan.test.ts`); the store's one-step reservation (16 requests, room for exactly 2), damage, restarts
@@ -10495,7 +10531,7 @@ Filled in on ornio as they are measured (none is recorded here yet); `doctor --j
 | *(halugraph AI)* the 429 bodies of the daily request quota and of the Tier 1 spend limits | §13.17 Mapping Google's answers (`classifyGoogleError`) | — |
 | *(halugraph AI)* whether every normal end of a Gemini stream carries a `finishReason` (one without is charged as reserved) | §13.17 Settling | — |
 | *(halugraph AI)* the texts of Google's other 400s: how often one matches a phrase OpenCode retries ("try again later", "rate limit", "resource exhausted") or an overflow phrase ("too large", "too many tokens") — such a text is answered with the fixed "Gemini: the request was not accepted." (Google's stays in the user's `lastError`) | §13.17 Mapping Google's answers | — |
-| *(halugraph AI)* the real OpenCode 1.18.34 through the generated launcher (`HALUGRAPH_TEST_OPENCODE`, `src/cloud/integration/aiOpencode.test.ts`, against the fake Gemini only): Content-Length or chunked, the fail-closed cases, the 413 compaction | §13.17 The files; Errors (`too-big`) | — |
+| *(halugraph AI)* the real OpenCode (1.18.34 and 1.19.6) through the generated launcher (`HALUGRAPH_TEST_OPENCODE`, `src/cloud/integration/aiOpencode.test.ts`, against the fake Gemini only): Content-Length or chunked, the fail-closed cases, the 413 compaction | §13.17 The files; Errors (`too-big`) | — |
 
 ### 13.13 Published sites *(M7, publishing — implemented; live since 0.1.0-3f75389, 2026-10-03)*
 
@@ -14652,8 +14688,8 @@ method, 408 for `busy` on a slow body).
 | `upstream-rate` | 429 + `Retry-After` = min(Google's `retryDelay`, 30), default 10 | RESOURCE_EXHAUSTED | yes | "Gemini is at its rate limit for halugraph AI right now. OpenCode retries a few times; if it stops, send your message again in a minute." |
 | `upstream-busy` | 503 | UNAVAILABLE | yes | "Gemini is not answering right now. OpenCode retries a few times; if it stops, send your message again in a minute." |
 
-The texts' rules, checked against OpenCode 1.18.34's own patterns — copied byte for byte from its
-`packages/opencode/src/session/retry.ts:33-41` and `packages/llm/src/provider-error.ts:4-32` into
+The texts' rules, checked against OpenCode 1.19.6's own patterns — copied byte for byte from its
+`packages/opencode/src/session/retry.ts:33-41` and `packages/llm/src/provider-error.ts:4-34` (1.18.34 has two overflow patterns fewer, the rest is the same) into
 `src/shared/halugraphAi.ts` and pinned by `src/shared/halugraphAi.test.ts` — plus halugraph AI's own phrases of the
 same kinds ("bad gateway", "timeout", "too large", "context window" …): a text OpenCode must not retry matches none of
 its retry patterns (no 429 / 500 / 502 / 503 / 504 / 524, "try again later", "rate limit", "resource exhausted",
@@ -14672,7 +14708,7 @@ context overflow, compacts with media stripped and continues by itself; a second
 | 3xx | `upstream-refused` ("Google answered with a redirect") |
 | 401, 402, 403, 404; 400 with ErrorInfo `API_KEY_INVALID` / `API_KEY_SERVICE_BLOCKED`, or a message about an API key or billing | `upstream-refused` + the notice |
 | 413 | `too-big` ("This request is bigger than Gemini takes.", so OpenCode compacts) |
-| any other 4xx | `upstream-invalid`: "Gemini: " + Google's `error.message` cleaned (control characters removed, ≤ 1000 characters, base64url runs of 32 or more → `[redacted]`, digit runs that match the retry patterns → `#`). When that text still matches one of OpenCode 1.18.34's retry patterns (in the text or in the answer's raw body — a lone surrogate before a digit is escaped into one) or overflow patterns (`opencodeRetriesOrCompacts`, `src/shared/halugraphAi.ts`: `OPENCODE_RETRY_PATTERNS` / `OPENCODE_OVERFLOW_PATTERNS`, the fixtures of `halugraphAi.test.ts`, which the test compares), OpenCode would retry or compact a request that can never succeed: the answer carries the fixed "Gemini: the request was not accepted." instead, and Google's cleaned text goes only into the user's `lastError` (`googleMessage`); the journal never carries Google's message |
+| any other 4xx | `upstream-invalid`: "Gemini: " + Google's `error.message` cleaned (control characters removed, ≤ 1000 characters, base64url runs of 32 or more → `[redacted]`, digit runs that match the retry patterns → `#`). When that text still matches one of OpenCode 1.19.6's retry patterns (in the text or in the answer's raw body — a lone surrogate before a digit is escaped into one) or overflow patterns (`opencodeRetriesOrCompacts`, `src/shared/halugraphAi.ts`: `OPENCODE_RETRY_PATTERNS` / `OPENCODE_OVERFLOW_PATTERNS`, the fixtures of `halugraphAi.test.ts`, which the test compares), OpenCode would retry or compact a request that can never succeed: the answer carries the fixed "Gemini: the request was not accepted." instead, and Google's cleaned text goes only into the user's `lastError` (`googleMessage`); the journal never carries Google's message |
 
 The exact 429 bodies of the daily quota and the Tier 1 limits are still to be recorded (§13.12); what the classifier
 cannot place becomes `upstream-rate`. The audit reason of `ai-upstream-failed` is `<status> <Google's status>`
