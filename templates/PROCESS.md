@@ -62,6 +62,9 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    HALUGRAPH_TEST_CLAUDE=<claude> HALUGRAPH_TEST_CLAUDE_PLUGINS=1 HALUGRAPH_TEST_CLAUDE_SESSION=1 npx vitest run src/cloud/wsd/claudePluginsSeed.test.ts -t 'opt-in'
    # when both pass, the commit goes into claude-plugins-catalog.json (and checkedWith = the version) and
    # deploy/workspace/versions.env together (deploy/ornio/README.md, step 7)
+   # (manual split) what each real CLI loads of the manual. TMPDIR must not lie in a Claude Code session's scratchpad
+   # (…/claude…/<session>/scratchpad): Claude Code 2.1.358 loads no CLAUDE.md there, and four of its cases fail:
+   HALUGRAPH_TEST_CLAUDE=<claude> HALUGRAPH_TEST_CODEX=<codex> HALUGRAPH_TEST_OPENCODE=<opencode> npx vitest run templates/manual-load.test.ts templates/skills.test.ts
    # when agents/compiles/package.json changed (needs the network; also run it through win-test):
    HALUGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
    # (OpenCode) the real OpenCode, installed into a scratch prefix (never your own; its install script must run):
@@ -155,6 +158,15 @@ entry; `codex mcp list` with a scratch `CODEX_HOME` whose `config.toml` trusts t
 A real model run (Claude Code and Codex keeping the `wait_for_event` loop for hours) is M8.
 
 ## Review log
+
+- **2026-12-30, newer agent CLIs (spec §2.1, §2.3, §6.5, §11.6, §11.7, §13.4).** The workspace image moves to Claude Code 2.1.358, Codex 0.180.0
+  and OpenCode 1.19.6. The opt-in suites ran on Linux x64 with scratch homes and fake models. **Not run: Windows**, although the rule above
+  asks for it before a version enters `OPENCODE_CHECKED_VERSIONS`: 1.19.6 is in the list for the Linux image, and the Windows run
+  is still to be done. Findings: Codex 0.180 lists skills without descriptions (`omit_skill_descriptions`, off in `_codex/config.toml`;
+  0.159.3 and 0.160.0 accept the key) and cancels a call at its time-out, which 0.160 did not; its background daemon keeps a copy of Codex in the home (off in
+  the image). Claude Code 2.1.358 asks *Trust this folder?* and loads no `CLAUDE.md` from a session's scratchpad, so `manual-load.test.ts`
+  needs a `TMPDIR` elsewhere. OpenCode's matcher, permission module and config lists are unchanged; it has two more overflow patterns.
+  Not measured again: a computer where Claude Code must first clone a missing marketplace (its release notes for 2.1.349 change that case).
 
 - **2026-10-08, OpenCode denies (spec §2.1, §6.5).** The plugins build's question 5: `opencode.json` now ends its
   `bash` rules with `_claude/settings.json`'s `Bash` denies (25: a `Bash(x)` beside a `Bash(x *)` drops out). Measured

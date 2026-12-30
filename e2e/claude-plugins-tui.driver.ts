@@ -217,7 +217,7 @@ export async function runClaudeTui(job: ClaudeTuiJob): Promise<ClaudeTuiResult> 
     step(`claude ${result.version}`);
     const before = output.length;
     type(`claude "${TUI_PROMPT}"\r`);
-    // a new folder: the trust question (its default answer is "No, exit" in 2.1.287: choose "Yes" by its number)
+    // a new folder: the trust question (its default answer is "No, exit" in 2.1.287 and 2.1.358: choose "Yes" by its number)
     const trust = await until('the trust question, or a first request', () => (/Itrustthisfolder/i.test(squash(output.slice(before))) ? 'question' : firstMainRequest(api.requests()) ? 'none' : null));
     if (trust === 'question') {
       const shown = squash(output.slice(before));

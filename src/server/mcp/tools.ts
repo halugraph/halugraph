@@ -16,7 +16,7 @@
  * that resolved into a call at that moment goes back to the front of the queue (as for HTTP, §6.2).
  * A connection blocks in one call at a time: every `wait_for_event`, and every dialog call that waits,
  * **supersedes** the call still blocked on the same connection (a client that gave up on it without a
- * cancel — Codex at its tool_timeout_sec): withdrawn like a cancel, it answers its time-is-up result
+ * cancel — Codex 0.160 and older at tool_timeout_sec): withdrawn like a cancel, it answers its time-is-up result
  * (`timeout` / `pending` / the dialog still open). Other connections and HTTP long-polls are untouched.
  * `wait_for_event` and `hello` greet: the session then holds the agent's presence while its pipe is open.
  *

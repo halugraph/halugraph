@@ -399,7 +399,7 @@ const COST_PDF_BOUND = costMicroUsd({ prompt: AI.contextTokens, cached: 0, candi
 // 0. The broker's own texts (spec §13.17 Errors: the texts' rules; every OS)
 // ---------------------------------------------------------------------------------------------------------------
 
-// OpenCode 1.18.34's retry and overflow patterns (src/shared/halugraphAi.ts, pinned byte for byte against OpenCode's
+// OpenCode 1.19.6's retry and overflow patterns (src/shared/halugraphAi.ts, pinned byte for byte against OpenCode's
 // source by src/shared/halugraphAi.test.ts) and halugraph AI's own phrases of the same kinds.
 const RETRYABLE: readonly RegExp[] = [...OPENCODE_RETRY_PATTERNS, ...AI_EXTRA_RETRY_PATTERNS];
 const OVERFLOW: readonly RegExp[] = [...OPENCODE_OVERFLOW_PATTERNS, ...AI_EXTRA_OVERFLOW_PATTERNS];

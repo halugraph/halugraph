@@ -1,5 +1,5 @@
 {
-  "//": "A vendored subset of OpenCode 1.18.34's config schema (https://opencode.ai/config.json as of 2026-10-02 = packages/core/src/v1/config/{config,mcp,permission,agent}.ts at tag v1.18.34 of github.com/anomalyco/opencode). templates/opencode.test.ts checks templates/project/opencode.json against it: a typo guard only — OpenCode itself ignores keys it does not know (spec §6.5), so only the opt-in run (HALUGRAPH_TEST_OPENCODE) proves what OpenCode applies. Regenerate the lists from the schema of each newly checked version.",
+  "//": "A vendored subset of OpenCode 1.18.34's config schema (https://opencode.ai/config.json as of 2026-10-02 = packages/core/src/v1/config/{config,mcp,permission,agent}.ts at tag v1.18.34 of github.com/anomalyco/opencode). templates/opencode.test.ts checks templates/project/opencode.json against it: a typo guard only — OpenCode itself ignores keys it does not know (spec §6.5), so only the opt-in run (HALUGRAPH_TEST_OPENCODE) proves what OpenCode applies. 1.19.6 changed none of the lists below (compared at its tag). Regenerate the lists from the schema of each newly checked version.",
   "version": "1.18.34",
   "rootKeys": [
     "$schema",
