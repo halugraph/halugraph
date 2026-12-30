@@ -1,6 +1,6 @@
 /**
  * A fake Gemini API for halugraph AI's tests and `halugraph-cloud dev` (spec §13.11, §13.17): one local
- * HTTP server on 127.0.0.1 that answers like `generativelanguage.googleapis.com` for one model. **The only upstream any
+ * HTTP server on 127.0.0.1 that answers like `generativelanguage.googleapis.com` for one or more models. **The only upstream any
  * test reaches** — never a real Google call, never a real key: it accepts only its own key (`FAKE_GEMINI_KEY` unless
  * `key` says another), set the broker's upstream origin to its `url`.
  *
@@ -20,6 +20,10 @@
  *   `invalidArgument400`), a stream / answer (`{chunks, usage, usageEvery, usages, delayMs, cutAfter, noFinish,
  *   finishReason, finishAt, lineEnd}` — `cutAfter: n` destroys the connection after n events), a redirect (`{redirect, status}`)
  *   or a hang (`{hang: true}`: no answer until `close()`).
+ * * `models` serves several models (`modelVersion` = the one asked). `strict` answers 400 to what Google's documentation says the
+ *   current models refuse (`strictProblem`), `requireCallIds` also to a function call or response without an `id`. A request that
+ *   forces a function call (`toolConfig.functionCallingConfig.mode: ANY`) gets one by default: the first allowed function, with an
+ *   `id` and a `thoughtSignature`, as Google answers.
  * * `requests`: every request, with `method`, `path`, `query`, lower-case `headers`, `body` (parsed JSON, else the
  *   text), `raw` bytes, `rpc`, `model`, the answer's `status`, `sentAt`, `ended`, `cut`, `aborted`.
  * * `close()` ends every open request at once (hangs and slow streams too) and clears the timers.
@@ -30,6 +34,7 @@
  *
  * Test-only: never imported by product code (the harness and `halugraph-cloud dev` start it).
  */
+import { AI_KNOWN_LEVELS } from '../aiAccess';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 
@@ -51,6 +56,8 @@ export interface FakeGeminiErrorReply {
 export interface FakeGeminiStreamReply {
   /** One event per chunk (default: three chunks of `defaultText`); generateContent joins them. */
   chunks?: string[];
+  /** The parts of each event instead of `chunks` (function calls, thoughts); generateContent joins the lists. */
+  parts?: Record<string, unknown>[][];
   /** The request's `usageMetadata` (default: `DEFAULT_USAGE`). */
   usage?: Record<string, unknown>;
   /** Cumulative usage on every event (prompt fields whole, output fields growing), the full usage on the last. */
@@ -112,6 +119,12 @@ export interface FakeGeminiOptions {
   key?: string;
   /** The model the fake serves (`modelVersion`; another model → 404). Default `gemini-3.8-flash`. */
   model?: string;
+  /** The models the fake serves; wins over `model`. */
+  models?: string[];
+  /** Refuse what Google's documentation says it refuses (`strictProblem`). */
+  strict?: true;
+  /** Refuse a `functionCall` or `functionResponse` without an `id`. */
+  requireCallIds?: true;
   /** The reply when nothing is scripted. */
   defaultReply?: FakeGeminiReply;
   /** countTokens' answer (default: request body bytes / 4, rounded up). */
@@ -213,6 +226,49 @@ function errorJson(r: FakeGeminiErrorReply): string {
   return JSON.stringify({ error: { code: r.status, message: r.error.message, status: r.error.status, details } });
 }
 
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const listOf = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObj) : []);
+const TOP_FIELDS = ['contents', 'systemInstruction', 'tools', 'toolConfig', 'safetySettings', 'generationConfig', 'cachedContent', 'serviceTier', 'store', 'labels', 'cacheControl'];
+
+/**
+ * Why a strict fake refuses a request, or null: an unknown top-level member, a `store` that is not a boolean, a last turn from the
+ * model, `candidateCount`, a thinking level the model does not have, a `functionResponse` without a `name`.
+ */
+function strictProblem(model: string, body: unknown): string | null {
+  if (!isObj(body)) return 'Request contains an invalid argument.';
+  for (const k of Object.keys(body)) if (!TOP_FIELDS.includes(k)) return `Invalid JSON payload received. Unknown name "${k}": Cannot find field.`;
+  if (body.store !== undefined && typeof body.store !== 'boolean') return "Invalid value at 'store' (TYPE_BOOL).";
+  const contents = listOf(body.contents);
+  if (contents[contents.length - 1]?.role === 'model') return 'Please ensure that the last turn is from the user.';
+  const g = isObj(body.generationConfig) ? body.generationConfig : {};
+  if (g.candidateCount !== undefined) return 'generationConfig.candidateCount is not supported by this model.';
+  const level = isObj(g.thinkingConfig) ? g.thinkingConfig.thinkingLevel : undefined;
+  if (level !== undefined && AI_KNOWN_LEVELS[model] && !(AI_KNOWN_LEVELS[model] as readonly unknown[]).includes(level)) return `Thinking level ${String(level)} is not supported for this model.`;
+  if (contents.some((c) => listOf(c.parts).some((p) => isObj(p.functionResponse) && !p.functionResponse.name))) return 'function_response.name: Name cannot be empty.';
+  return null;
+}
+
+/** countTokens' inner request names the model. */
+function withoutModel(v: unknown): unknown {
+  if (!isObj(v)) return v;
+  const { model: _model, ...rest } = v;
+  return rest;
+}
+
+function callIdProblem(body: unknown): string | null {
+  const calls = listOf(isObj(body) ? body.contents : null).flatMap((c) => listOf(c.parts).flatMap((p) => [p.functionCall, p.functionResponse].filter(isObj)));
+  return calls.some((c) => !c.id) ? 'Function calls and function responses must have an id.' : null;
+}
+
+/** The function a request forces, or null. */
+function forcedCall(body: unknown): string | null {
+  const tc = isObj(body) && isObj(body.toolConfig) ? body.toolConfig.functionCallingConfig : null;
+  if (!isObj(tc) || tc.mode !== 'ANY') return null;
+  if (Array.isArray(tc.allowedFunctionNames) && typeof tc.allowedFunctionNames[0] === 'string') return tc.allowedFunctionNames[0];
+  const name = listOf((body as Record<string, unknown>).tools).flatMap((t) => listOf(t.functionDeclarations))[0]?.name;
+  return typeof name === 'string' ? name : null;
+}
+
 const PATH_RE = /^\/v1beta\/models\/([^/:?]+):(streamGenerateContent|generateContent|countTokens)$/;
 
 /** Headers Google sends that the broker must never pass on (it copies only `content-type`). */
@@ -224,7 +280,7 @@ const FAKE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
 
 export async function startFakeGemini(o: FakeGeminiOptions = {}): Promise<FakeGemini> {
   const key = o.key ?? FAKE_GEMINI_KEY;
-  const model = o.model ?? 'gemini-3.8-flash';
+  const models = o.models ?? [o.model ?? 'gemini-3.8-flash'];
   const requests: FakeGeminiRequest[] = [];
   const queue: FakeGeminiReply[] = [];
   const countQueue: FakeGeminiCountReply[] = [];
@@ -286,9 +342,9 @@ export async function startFakeGemini(o: FakeGeminiOptions = {}): Promise<FakeGe
     }
     return out;
   };
-  const eventOf = (r: FakeGeminiStreamReply, chunks: string[], i: number, responseId: string): Record<string, unknown> => {
+  const eventOf = (r: FakeGeminiStreamReply, chunks: Record<string, unknown>[][], i: number, responseId: string, model: string | null): Record<string, unknown> => {
     const finishing = i === (r.finishAt ?? chunks.length - 1);
-    const candidate: Record<string, unknown> = { content: { parts: [{ text: chunks[i] }], role: 'model' }, index: 0 };
+    const candidate: Record<string, unknown> = { content: { parts: chunks[i], role: 'model' }, index: 0 };
     if (finishing && !r.noFinish) candidate.finishReason = r.finishReason ?? 'STOP';
     const e: Record<string, unknown> = { candidates: [candidate] };
     const usage = usageAt(r, i, chunks.length);
@@ -307,16 +363,19 @@ export async function startFakeGemini(o: FakeGeminiOptions = {}): Promise<FakeGe
       return;
     }
     if ('hang' in r) return; // nothing, until close()
-    const chunks = r.chunks ?? DEFAULT_CHUNKS;
     const responseId = `fake-${++responses}`;
+    const model = rec.model;
+    const forced = r.chunks || r.parts ? null : forcedCall(rec.body);
+    const chunks: Record<string, unknown>[][] =
+      r.parts ?? (forced !== null ? [[{ functionCall: { id: `call-${responses}`, name: forced, args: {} }, thoughtSignature: 'ZmFrZS1zaWduYXR1cmU=' }]] : (r.chunks ?? DEFAULT_CHUNKS).map((text) => [{ text }]));
     if (rec.rpc === 'generateContent') {
-      const candidate: Record<string, unknown> = { content: { parts: [{ text: chunks.join('') }], role: 'model' }, index: 0 };
+      const candidate: Record<string, unknown> = { content: { parts: r.parts || forced !== null ? chunks.flat() : [{ text: chunks.flat().map((p) => p.text).join('') }], role: 'model' }, index: 0 };
       if (!r.noFinish) candidate.finishReason = r.finishReason ?? 'STOP';
       const usage = r.usages ? r.usages[r.usages.length - 1] : (r.usage ?? DEFAULT_USAGE);
       return send(rec, res, 200, { 'content-type': 'application/json; charset=UTF-8', ...FAKE_HEADERS }, JSON.stringify({ candidates: [candidate], ...(usage ? { usageMetadata: usage } : {}), modelVersion: model, responseId }));
     }
     if (rec.query.alt !== 'sse') {
-      const all = chunks.map((_, i) => eventOf(r, chunks, i, responseId));
+      const all = chunks.map((_, i) => eventOf(r, chunks, i, responseId, model));
       return send(rec, res, 200, { 'content-type': 'application/json; charset=UTF-8', ...FAKE_HEADERS }, JSON.stringify(all));
     }
     const eol = r.lineEnd ?? '\r\n';
@@ -335,7 +394,7 @@ export async function startFakeGemini(o: FakeGeminiOptions = {}): Promise<FakeGe
       if (r.cutAfter !== undefined && i >= r.cutAfter) return cut();
       let wrote!: () => void;
       flushed = new Promise<void>((resolve) => (wrote = resolve));
-      const ok = res.write(`data: ${JSON.stringify(eventOf(r, chunks, i, responseId))}${eol}${eol}`, () => wrote());
+      const ok = res.write(`data: ${JSON.stringify(eventOf(r, chunks, i, responseId, model))}${eol}${eol}`, () => wrote());
       rec.sentAt.push(performance.now());
       if (!ok && !(await drained(res))) return;
     }
@@ -390,7 +449,11 @@ export async function startFakeGemini(o: FakeGeminiOptions = {}): Promise<FakeGe
     }
     if (given !== key) return sendError(rec, res, apiKeyInvalid400());
     if (rec.method !== 'POST' || !m) return sendError(rec, res, { status: 404, error: { status: 'NOT_FOUND', message: 'Requested entity was not found.' } });
-    if (m[1] !== model) return sendError(rec, res, { status: 404, error: { status: 'NOT_FOUND', message: `models/${m[1]} is not found for API version v1beta, or is not supported for generateContent.` } });
+    if (!models.includes(m[1])) return sendError(rec, res, { status: 404, error: { status: 'NOT_FOUND', message: `models/${m[1]} is not found for API version v1beta, or is not supported for generateContent.` } });
+
+    const asked = rec.rpc === 'countTokens' && isObj(body) ? withoutModel(body.generateContentRequest) : body;
+    const refused = (o.strict ? strictProblem(m[1], asked) : null) ?? (o.requireCallIds ? callIdProblem(asked) : null);
+    if (refused !== null) return sendError(rec, res, invalidArgument400(refused));
 
     if (rec.rpc === 'countTokens') {
       const next = countQueue.shift();

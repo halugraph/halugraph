@@ -9,14 +9,19 @@
  *   in    one JSON line `{verb, …args}` (≤ 4 MiB)
  *   out   one JSON line `{ok: true, …}` or `{ok: false, error, code}` (≤ 4 MiB); then the broker closes
  *
- *   hello     {}                                         → {protocol, version, state: {on: true} | {on: false, reason}, model, day}
+ *   hello     {}                                         → {protocol, version, state: {on: true} | {on: false, reason}, model, day, models?: [id]}
  *   sync      {workspaces: [{userId, login, seq, aiKey, budgetMicroUsd}] (≤ 10 000), ackEvents?}
  *                                                        → {events: AiEvent[] (≤ 500, seq > ackEvents), listening: [{userId, ok, why?}]}
- *   user      {userId, budgetMicroUsd}                   → {usedMicroUsd, reservedMicroUsd, requests, problem?, lastError?}
+ *   user      {userId, budgetMicroUsd}                   → {usedMicroUsd, reservedMicroUsd, requests, problem?, lastError?,
+ *                                                           blocked?: [{model, by: user | total}]}
  *   overview  {}                                         → {state, model, day, totalBudgetMicroUsd, usedMicroUsd, reservedMicroUsd,
  *                                                           requests, users, chargedAsReserved: {requests, microUsd},
  *                                                           estimateBelowActual, upstreamProblem?: {at, text},
+ *                                                           models?: [{model, thinking, microUsd, requests}],
  *                                                           rows: [{userId, usedMicroUsd, requests, listening}]}
+ *
+ * `hello` and `user` name models offered today (at most 4), `overview` also those only used today (at most 16). An older broker sends
+ * none of the three lists; a malformed one makes the answer malformed.
  *
  * `sync` is the whole desired state (the running workspaces with their derived halugraph AI keys — never a workspace
  * key — and budgets); the broker reconciles its listeners to it. Events are acked with the next sync's `ackEvents`
@@ -39,7 +44,7 @@
  */
 import path from 'node:path';
 import { LOGIN_RE } from '../../shared/cloudNames';
-import { cleanAiText, isAiModel, isAiRefusalCode, isAiText, isIsoInstant, isUtcDay, type AiRefusalCode } from '../../shared/halugraphAi';
+import { cleanAiText, isAiModel, isAiRefusalCode, isAiText, isAiThinking, isIsoInstant, isUtcDay, type AiRefusalCode, type AiThinking } from '../../shared/halugraphAi';
 import type { CloudConfig } from '../contracts';
 
 export const AI_CONTROL_SOCKET = '/run/halugraph-ai/control.sock';
@@ -63,6 +68,10 @@ export const AI_MAX_EVENTS = 500;
 export const AI_MAX_TEXT = 500;
 /** Rows of an overview answer (the 4 MiB line binds first). */
 export const AI_MAX_ROWS = 100_000;
+/** Models a site offers (cloud.yaml `ai.models`), so also the most a `hello` or a `user` answer names. */
+export const AI_MAX_MODELS = 4;
+/** Models of an overview answer, and of one day's usage file (a site can change its list during a day). */
+export const AI_MAX_MODEL_ROWS = 16;
 /** The largest workspace number: wsd's `MAX_SEQ` (src/cloud/wsd/volumes.ts; not imported: this module stays pure). */
 export const AI_MAX_SEQ = 999_999;
 /**
@@ -127,7 +136,10 @@ export interface HelloAnswer {
   protocol: number;
   version: string;
   state: AiBrokerState;
+  /** The default model of the day (`aiDefaultModel`). */
   model: string;
+  /** The models offered today, `model` first; absent when none has a price today, and from an older broker. */
+  models?: string[];
   /** The broker's UTC day. */
   day: string;
 }
@@ -156,6 +168,24 @@ export interface UserAnswer {
   problem?: AiUserProblem;
   /** The latest refusal that stopped OpenCode (spec §13.17 Mapping Google's answers), kept 24 h. */
   lastError?: AiLastError;
+  /**
+   * The offered models whose own smallest reservation no longer fits this user's budget today, or else everyone's; absent when
+   * every one fits, and from an older broker.
+   */
+  blocked?: AiBlockedModel[];
+}
+
+export interface AiBlockedModel {
+  model: string;
+  by: 'user' | 'total';
+}
+
+/** Today's use of one model. */
+export interface OverviewModel {
+  model: string;
+  thinking: AiThinking;
+  microUsd: number;
+  requests: number;
 }
 
 export interface OverviewRow {
@@ -168,6 +198,8 @@ export interface OverviewRow {
 export interface OverviewAnswer {
   state: AiBrokerState;
   model: string;
+  /** The models offered today, `model` first, then those only used today; absent from an older broker. */
+  models?: OverviewModel[];
   day: string;
   /** From the broker's own cloud.yaml copy. */
   totalBudgetMicroUsd: number;
@@ -364,6 +396,19 @@ function model(o: Record<string, unknown>): string {
   if (!isAiModel(o.model)) fail('model is not a Gemini model id');
   return o.model as string;
 }
+/** The optional `models` / `blocked` lists: each entry's model a Gemini id, none twice. */
+function perModel<T>(v: unknown, at: string, max: number, one: (o: Record<string, unknown>, at: string, model: string) => T): T[] {
+  const seen = new Set<string>();
+  return list(v, at, max).map((e, i) => {
+    const where = `${at}[${i}]`;
+    const o = obj(e, where);
+    if (!isAiModel(o.model)) fail(`${where}.model is not a Gemini model id`);
+    const id = o.model as string;
+    if (seen.has(id)) fail(`${where}.model is listed twice`);
+    seen.add(id);
+    return one(o, `${where}.`, id);
+  });
+}
 function day(o: Record<string, unknown>): string {
   if (!isUtcDay(o.day)) fail('day is not a day (YYYY-MM-DD)');
   return o.day as string;
@@ -386,6 +431,11 @@ function answerOf<V extends ControlVerb>(verb: V, o: Record<string, unknown>): C
       if (!isId(o.protocol)) fail('protocol is not a number ≥ 1');
       if (!isAiText(o.version, 64) || o.version === '') fail('version is not a version');
       const a: HelloAnswer = { protocol: o.protocol as number, version: o.version as string, state: state(o.state, 'state'), model: model(o), day: day(o) };
+      if (o.models !== undefined) {
+        const names = list(o.models, 'models', AI_MAX_MODELS).map((m) => ({ model: m }));
+        a.models = perModel(names, 'models', AI_MAX_MODELS, (_o, _at, id) => id);
+        if (a.models[0] !== a.model) fail('models does not start with model');
+      }
       return a as ControlAnswers[V];
     }
     case 'sync': {
@@ -412,6 +462,12 @@ function answerOf<V extends ControlVerb>(verb: V, o: Record<string, unknown>): C
         if (!isAiRefusalCode(e.code)) fail('lastError.code is not a halugraph AI refusal code');
         a.lastError = { code: e.code as AiRefusalCode, text: text(e, 'text', 'lastError.'), at: instant(e, 'at', 'lastError.') };
       }
+      if (o.blocked !== undefined) {
+        a.blocked = perModel(o.blocked, 'blocked', AI_MAX_MODELS, (b, at, id): AiBlockedModel => {
+          if (b.by !== 'user' && b.by !== 'total') fail(`${at}by is not user or total`);
+          return { model: id, by: b.by as AiBlockedModel['by'] };
+        });
+      }
       return a as ControlAnswers[V];
     }
     case 'overview': {
@@ -432,6 +488,12 @@ function answerOf<V extends ControlVerb>(verb: V, o: Record<string, unknown>): C
       if (o.upstreamProblem !== undefined) {
         const u = obj(o.upstreamProblem, 'upstreamProblem');
         a.upstreamProblem = { at: instant(u, 'at', 'upstreamProblem.'), text: text(u, 'text', 'upstreamProblem.') };
+      }
+      if (o.models !== undefined) {
+        a.models = perModel(o.models, 'models', AI_MAX_MODEL_ROWS, (m, at, id): OverviewModel => {
+          if (!isAiThinking(m.thinking)) fail(`${at}thinking is not a thinking level`);
+          return { model: id, thinking: m.thinking as AiThinking, microUsd: whole(m, 'microUsd', at), requests: whole(m, 'requests', at) };
+        });
       }
       a.rows = list(o.rows, 'rows', AI_MAX_ROWS).map((e, i) => {
         const at = `rows[${i}]`;

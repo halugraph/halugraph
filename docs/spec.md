@@ -15,8 +15,8 @@
 > Published sites on `halugraph.cc` (§13.13), project archives (§13.15) and the network caps are live since
 > **0.1.0-3f75389** (2026-10-03). Featured works (§13.16) are live since **0.1.0-ff92939** (2026-10-09); nothing
 > is pinned yet, so `https://halugraph.cc/` still redirects. *(halugraph AI)* halugraph AI (§13.17: Gemini for
-> OpenCode in the workspaces, paid for by the site, through its own service) is implemented and tested on a
-> development machine against a fake Gemini; its first deployment is pending. The opt-in Docker / loop / network suites are still
+> OpenCode in the workspaces, paid for by the site, through its own service) is on at halugraph.com;
+> development and tests use a fake Gemini. The opt-in Docker / loop / network suites are still
 > to come (§13.11), and §13.12's facts are not recorded yet. Some tables and texts are **parsed by tests** (§2.3,
 > §3.4, §4, §4.3, §6.1, §6.2, §6.5 — see §9.1): keep their shape.
 > *(installers)* Desktop packages (§14: a Windows installer, a one-line install for Linux and macOS, a desktop
@@ -7004,7 +7004,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `users {list,revoke,rebind,retire}`, `users {passwd,delete}` and `cdkeys {create,list,revoke}` (§13.3 Sign-up with a CD-Key), `workspaces {list,stop,stop-all}`, `volume {check,shrink}`,
   `audit verify`, `dev` (§13.11), *(installers)* `downloads --check <dir> [--release <R>]` (§13.9), *(brands)*
   `brand check <dir> [--strict] [--json]` (§13.18), *(halugraph AI)*
-  `ai-broker` (the broker, §13.17) and `ai usage [--day <YYYY-MM-DD>] [--json]` (read-only, root). Every subcommand
+  `ai-broker` (the broker, §13.17), `ai usage [--day <YYYY-MM-DD>] [--json]` (read-only, root)
+  and `ai preflight --key-file <file>` (asks Google whether the configured models work, §13.17). Every subcommand
   takes `--config <cloud.yaml>` (default `/etc/halugraph/cloud.yaml`; *(halugraph AI)* `ai-broker`'s default is its
   credential copy, `$CREDENTIALS_DIRECTORY/cloud.yaml`) except `workspace`, `project-server`, *(installers)*
   `downloads` and *(brands)* `brand`.
@@ -7128,10 +7129,14 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 
   | verb | request | answer |
   |---|---|---|
-  | `hello` | `{}` | `{protocol: 1, version, state: {on: true} \| {on: false, reason}, model, day}` |
+  | `hello` | `{}` | `{protocol: 1, version, state: {on: true} \| {on: false, reason}, model, models?: string[], day}` |
   | `sync` | `{workspaces: [{userId, login, seq, aiKey, budgetMicroUsd}] (≤ 10 000), ackEvents?}` | `{events: AiEvent[] (≤ 500, seq > ackEvents), listening: [{userId, ok, why?}]}` |
-  | `user` | `{userId, budgetMicroUsd}` | `{usedMicroUsd, reservedMicroUsd, requests, problem?: {code: budget-user \| budget-total \| off, text}, lastError?: {code, text, at}}` |
-  | `overview` | `{}` | `{state, model, day, totalBudgetMicroUsd, usedMicroUsd, reservedMicroUsd, requests, users, chargedAsReserved: {requests, microUsd}, estimateBelowActual, upstreamProblem?: {at, text}, rows: [{userId, usedMicroUsd, requests, listening}]}` |
+  | `user` | `{userId, budgetMicroUsd}` | `{usedMicroUsd, reservedMicroUsd, requests, problem?: {code: budget-user \| budget-total \| off, text}, blocked?: [{model, by: user \| total}], lastError?: {code, text, at}}` |
+  | `overview` | `{}` | `{state, model, models?: [{model, thinking, microUsd, requests}] (≤ 16), day, totalBudgetMicroUsd, usedMicroUsd, reservedMicroUsd, requests, users, chargedAsReserved: {requests, microUsd}, estimateBelowActual, upstreamProblem?: {at, text}, rows: [{userId, usedMicroUsd, requests, listening}]}` |
+
+  `model` is the day's default model. `hello.models` are the ones offered today, `model` first (1 to 4, none twice; absent when none is).
+  `overview.models` has the use of each model today: the offered ones, then others that were used. `user.blocked` names the offered models whose
+  smallest reservation no longer fits, while a cheaper one may still work. An older broker sends none of the three.
 
   Every field is checked on both sides (`parseControlRequest`, `parseControlAnswer`): safe integers ≥ 0, `aiKey` 43
   base64url characters, `login` per `LOGIN_RE`, texts ≤ 500 characters without control characters, arrays bounded,
@@ -14128,7 +14133,7 @@ also block `http.host eq "<d>"` at the edge.
 * telling an owner when a work is pinned, unpinned or awaiting review, other than the dashboard and the project page;
 * a featured page on `www.<d>` (it keeps its 302) or on halugraph.com.
 
-### 13.17 halugraph AI *(M7, halugraph AI — implemented; first deployment pending)*
+### 13.17 halugraph AI *(M7, halugraph AI — implemented; on at halugraph.com)*
 
 **halugraph AI** is OpenCode with Google's Gemini, paid for by the site, inside a cloud workspace. The name is always
 "halugraph AI", with a lower-case "halugraph", also at the start of a sentence. Each workspace gets a key that is
@@ -14144,8 +14149,8 @@ day resets at 00:00 UTC; hosted OpenCode only; a fake Gemini only in tests (§13
 workspace's next start.
 
 * **Code:** the shared rules `src/shared/halugraphAi.ts` (texts, refusals, Google's error shape, the meter in integers,
-  UTC days, `isCloudAiInfo`); `src/cloud/aiKey.ts`, `src/cloud/aiAccess.ts`; the broker in `src/cloud/ai/`
-  (`protocol.ts`, `scan.ts`, `usage.ts`, `upstream.ts`, `broker.ts`, `control.ts`, `server.ts`, `usageCli.ts`); the
+  UTC days, `isCloudAiInfo`, `cloudAiInfoOf`); `src/cloud/aiKey.ts`, `src/cloud/aiAccess.ts`; the broker in `src/cloud/ai/`
+  (`protocol.ts`, `scan.ts`, `usage.ts`, `upstream.ts`, `broker.ts`, `control.ts`, `server.ts`, `usageCli.ts`, `preflightCli.ts`); the
   gateway's client `src/cloud/gateway/aiClient.ts`; the workspace's `src/cloud/workspace/aiForward.ts` and
   `aiOpencode.ts`; wsd's `ai/` in `src/cloud/wsd/core.ts`; the launcher in `src/server/terminal/agents.ts` and
   `src/ui/launcher/`; the cards in `src/dashboard/`; the fake `src/cloud/testing/fakeGemini.ts`; types in
@@ -14205,12 +14210,13 @@ container hlg-ws-<n> (uid uid_base+n, CapDrop ALL, read-only root)              
 | `access` | `everyone` \| `acl` | `everyone` | `acl`: only ACL entries with `ai_daily_usd` above 0 or `default` (unlike `publishing.access`, whose default is `acl`) |
 | `daily_usd_per_user` | number 0 … 1000, ≤ 2 decimals | 5 | 0 = off for everyone, whatever the ACL says; an entry's `ai_daily_usd` overrides it |
 | `daily_usd_total` | number 0.01 … 100000, ≤ 2 decimals | 15 | read by the broker from its own copy (a gateway cannot raise it); ornio: 8 |
+| `models` | list of 1 to 4 `{model, thinking?, note?}`, none twice | none: the one `model` | what a user can choose from, the default first; not together with `model`. `thinking` defaults to `ai.thinking`; `note`: 1 to 80 characters without control characters, shown where a user chooses |
 | `model` | `AI_MODEL_RE` = `^gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*$`, ≤ 64 characters | `gemini-3.8-flash` | never a path, a query or `models/` |
-| `thinking` | `low` \| `medium` \| `high` | `medium` | set on every request (3.8 Flash refuses `minimal`) |
+| `thinking` | `minimal` \| `low` \| `medium` \| `high` \| `xhigh` | `medium` | set on every request. Not every model takes every level (3.8 Flash and Gemini 4 Carbon: `low`, `medium`, `high`): doctor warns |
 | `upstream_ip` | `ipv6` \| `ipv4` | `ipv6` | how the broker reaches Google; `ipv6`: the key restricted to ornio's IPv6 address, which no workspace can use (workspaces leave through ornio's IPv4 address) |
-| `prices` | list of at most 40 `{model, from, input, output, cached_input, input_audio?}` | none → off (absent, `[]` or empty) | USD per 1M tokens, 0 < x ≤ 1000, ≤ 6 decimals; `from` a real date `YYYY-MM-DD`, quoted or not, strictly increasing per model; `input_audio` defaults to `input`. The price of a day is the last entry of the configured model whose `from` ≤ that day (`priceFor`) |
+| `prices` | list of at most 40 `{model, from, input, output, cached_input, input_audio?, cache_write?}` | none → off (absent, `[]` or empty) | USD per 1M tokens, 0 < x ≤ 1000, ≤ 6 decimals; `from` a real date `YYYY-MM-DD`, quoted or not, strictly increasing per model; `input_audio` defaults to `input`; `cache_write` (from 2027-01-12: 1.25 times `input`) absent = no surcharge (Metering, below). The price of a day is a model's last entry whose `from` ≤ that day (`priceFor`) |
 | `max_output_tokens` | whole 1024 … 65536 | 32000 | the clamp of every request; OpenCode's output limit |
-| `context_tokens` | whole 32768 … 2097152 | 1048576 | OpenCode's context; caps the bound |
+| `context_tokens` | whole 32768 … 2097152 | 1048576 | OpenCode's context: when it compacts. It does not lower the bound: Google takes, and bills, up to the model's own context (1 048 576 tokens) |
 | `max_request_mb` | whole MiB 1 … 100 | 50 | one request's body; also a user's body bytes in flight |
 | `concurrency_per_user` | whole 1 … 16 | 4 | requests in flight per user |
 | `concurrency_total` | whole 1 … 64 | 12 | requests in flight in all |
@@ -14226,6 +14232,19 @@ pricing page, https://ai.google.dev/gemini-api/docs/pricing, Gemini 3.8 Flash, p
 2026-10-09 UTC", read 2026-10-11): input (text, image, video, audio) $0.75, output (thinking included) $3.75, cached
 input $0.075 per 1M tokens through 2026-12-31.
 
+**Several models.** With `models:` a user can choose from 1 to 4 models; with `model:` everything stays as it was with one.
+`AiConfig.models?: {model, thinking, note?}[]` is the list, set only with `models:`; `model` / `thinking` are then its first entry's
+(`aiModelsOf(ai)`: the list, or that one model).
+`AiThinking` is `minimal | low | medium | high | xhigh`, sent to Google as configured.
+
+* A model without a price on a day is **not offered** that day: `aiOffered(ai, day)` → `{config, price}[]` in the order of the
+  list. The **default** is the first one offered, or the first configured one when none is (`aiDefaultModel(ai, day)`).
+* With a list the gateway sends it in the start options and `/me` (The gateway's side), and the workspace's files offer every model
+  in it (The workspace's side). With a single `model` none of them names a list. The admin overview's `models` is the use per model
+  and is there with a single `model` too: its presence does not mean that users can choose.
+* Fields no server answers or reads yet: `AgentCliInfo.halugraphAi.models`, and `aiModel` of `AgentLaunchRequest`,
+  `AgentLaunchResponse` and `TerminalInfo`.
+
 **Who may use it** (`src/cloud/aiAccess.ts`, pure). `aiBudgetFor(ai, decision)` is the user's budget for a day in
 micro-USD, 0 = none: 0 without `ai`, for a user the ACL does not allow, or with `daily_usd_per_user: 0`; an entry's
 `ai_daily_usd: default` gives the default; with `access: acl` only an entry's amount above 0 counts; with `everyone` an
@@ -14233,7 +14252,8 @@ entry without the key gets the default and `ai_daily_usd: 0` turns it off for th
 budget above the total is allowed (the total still caps; doctor warns). `aiNoBudgetCode` answers `off` when the default
 is 0, else `not-allowed`. `aiState` is the broker's state for a day; the first failing condition wins: `no ai: in
 cloud.yaml` · `daily_usd_per_user is 0` · `no gemini-api-key credential` · `the gemini-api-key credential is malformed`
-· the store's reason (a newer schema, a full disk, read-only) · `no price for <model> on <day>`. In every off state the
+· the store's reason (a newer schema, a full disk, read-only) · `no price for <model> on <day>`, with several models `no price
+for any of <a>, <b> on <day>`. On, it carries the offered models. In every off state the
 broker's listeners answer 403 `off` (they stay up: only a stopped service gives the forwarder's `unreachable`). The
 gateway adds `the halugraph AI service does not answer` when its control calls fail.
 
@@ -14243,7 +14263,7 @@ gemini-api-key credential`; empty, a control character, a character above U+00FF
 512 bytes → off `the gemini-api-key credential is malformed`. Never a startup error, never logged, never echoed. `cloud.yaml` reaches the broker as a credential copy
 (`LoadCredential=cloud.yaml:/etc/halugraph/cloud.yaml`, readable by its user only); a change needs `systemctl restart
 halugraph-ai`. **No environment variable and no cloud.yaml key carries a Gemini key.** Google's origin,
-`GOOGLE_GEMINI_ORIGIN` = `https://generativelanguage.googleapis.com`, is passed only by `runAiBroker` (the CLI):
+`GOOGLE_GEMINI_ORIGIN` = `https://generativelanguage.googleapis.com`, is passed only by `runAiBroker` and `runAiPreflight` (the CLI):
 `createAiBroker` takes `upstream: {origin, family}` and throws for a non-loopback origin unless `remoteUpstream: true`,
 which only `runAiBroker` sets. `halugraph-cloud ai-broker` refuses `backend: process`; `halugraph-cloud dev` and the
 harness run the broker in process against the fake Gemini and refuse to start while `GEMINI_API_KEY`, `GOOGLE_API_KEY`
@@ -14389,9 +14409,17 @@ or `GOOGLE_GENERATIVE_AI_API_KEY` is set. A plain `halugraph-cloud gateway` with
   control socket closes; exit 0 (`TimeoutStopSec=40`). An error in a request handler is answered 503 `busy`; an
   unhandled rejection is logged and exits 1 (systemd restarts it; reservations on disk count as spent).
 * **`halugraph-cloud ai usage [--day <YYYY-MM-DD>] [--json] [--state-dir <dir>] [--config <cloud.yaml>]`** (root unless
-  `--state-dir` names a copy; read-only, O_NOFOLLOW): that day's totals, per-user rows (logins from `data_dir`'s
+  `--state-dir` names a copy; read-only, O_NOFOLLOW): that day's totals, the use by model (when the file has it), per-user rows (logins from `data_dir`'s
   profiles, else the id), the used-up marks, the fail-closed `damaged` state and the day's `.damaged-*` copies; it never
   writes. Exit 0 shown, 1 no file / unreadable / a newer schema / a link / not root, 2 a usage error.
+* **`halugraph-cloud ai preflight --key-file <file> [--config <cloud.yaml>]`** (`preflightCli.ts`): the owner's check before users can reach a
+  model. **It calls Google with the real key and costs a little** (at most about $0.20 for Gemini Helium and Gemini 4 Carbon together), which no
+  budget counts. For each configured model, priced or not, it sends what the broker would (its scanner, rewrite, thinking level, safety label,
+  `store: false`, `upstream_ip`, streaming): (a) a question that forces one function call; (b) the model's turn as it came, with its
+  signatures, and the function's response, both without an `id`, as OpenCode sends them; (c) only when (b) is a 400, the same with matching ids. One
+  line per model: `pass`; **ids are required** ((b) a 400, (c) fine), which halugraph AI does not add; or inconclusive, with Google's cleaned message, also when an
+  answer has no count of its input tokens.
+  The key file must be a regular file, no link; the key is never printed, and neither the key file's name nor an unknown option is repeated. Exit 0 every model passed, 1 not, 2 a usage error.
 
 **The gateway's side** (`src/cloud/gateway/aiClient.ts`; `GatewayDeps.ai?: AiClient`), made when `config.ai` is
 present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it has one, names `site`): docker → a socket transport to `/run/halugraph-ai/control.sock`; process backend → the in-process broker that
@@ -14409,9 +14437,13 @@ present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it 
   still acked (best effort).
 * `infoFor(user, decision)` → `CloudAiInfo` for `/_/api/me`: none without `config.ai` or with a budget of 0; else a
   `user` call (timeout 1 s, cached 5 s per user and budget, a failure too); a failure → `problem: {code: 'off', text:
-  AI_OFF_TEXT}` and zeros.
+  AI_OFF_TEXT}` and zeros. `model` is `aiDefaultModel` of the day, in every case. Where cloud.yaml lists models and one is offered:
+  `models` (`meModels`), the offered ones with `thinking` and `note`; `costFactor`, the larger of the input and the output
+  price ratio to the cheapest one by output price, one decimal (input at the cache-write price where that is higher); and `blocked`
+  as the broker's `user` answer says (none from an older broker, or without an answer).
 * `adminOverview()`, `adminRow()` (below; one `overview` call, timeout 2 s, cached 5 s, shared by the card and every
-  row; no answer → `service: 'unreachable'`, reason "the halugraph AI service does not answer"); `startOptions()`
+  row; no answer → `service: 'unreachable'`, reason "the halugraph AI service does not answer", `model` the default of the day,
+  no `models`; else the broker's `models` with today's use of each); `startOptions()`
   (below); `close()` stops its timers, no I/O. Events that arrive after `close()` are neither written nor acked.
 
 **The workspace's side.**
@@ -14434,14 +14466,18 @@ present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it 
   connection gets through. Not activity; closed at the supervisor's shutdown.
 * **The files** (at `POST /control/projects/<slug>/start` when the options carry `ai` and the forwarder runs; each
   written only when its text differs, with the same atomic pattern): `<ai-dir>/opencode.json` (0600,
-  `aiOpencodeConfig`): `model` and `small_model` `halugraph/<model>`, `enabled_providers: ["halugraph"]`,
+  `aiOpencodeConfig`): `model` `halugraph/<the default>`, `small_model` (titles, summaries) `halugraph/<the cheapest by output price>`
+  (`aiSmallModel`: the first on a tie or when a price is missing), `enabled_providers: ["halugraph"]`,
   `disabled_providers: ["opencode"]`, the custom provider `halugraph` (`name` "halugraph AI", `npm` `@ai-sdk/google`,
   `options.baseURL` `http://127.0.0.1:<port>/v1beta`, `options.apiKey` `{file:<ai-dir>/ai.key}` — absolute: OpenCode
-  resolves a relative one against the config's folder) with one model: its display name (`geminiDisplayName`, "Gemini
+  resolves a relative one against the config's folder) with every offered model, so that `/models` in OpenCode switches between
+  them at any time. Each has its display name (`geminiDisplayName`, "Gemini
   3.8 Flash (halugraph AI)"), `attachment`, `reasoning` and `tool_call` true, `temperature` false, Google's
   modalities, `limit: {context: context_tokens, output: max_output_tokens}`, `cost` (today's price, display only: the
   broker meters; none without a price), `options.thinkingConfig: {thinkingLevel: <thinking>, includeThoughts: true}`,
-  and the variants `minimal`, `low` and `high` disabled. `<ai-dir>/opencode` (0700, `aiOpencodeLauncher`):
+  and of the variants `minimal`, `low`, `medium`, `high`, `xhigh` and `max` all but that level disabled. `xhigh` is written as `high`:
+  `@ai-sdk/google` 3.0.73, which OpenCode 1.18.34 and 1.19.6 both bundle, takes only `minimal`, `low`, `medium` and `high`
+  and refuses the request before it is sent. The broker sets the configured level. `<ai-dir>/opencode` (0700, `aiOpencodeLauncher`):
 
   ```sh
   #!/bin/sh
@@ -14452,6 +14488,18 @@ present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it 
   exec opencode --model 'halugraph/gemini-3.8-flash' "$@"
   ```
 
+  With several models the last line becomes these, so that a first argument `--halugraph-model=<model>` chooses one (a second
+  `--model` for OpenCode would be ambiguous). The refusal has the site's name for its AI (§13.18):
+
+  ```sh
+  model='gemini-helium'
+  case "${1-}" in
+    --halugraph-model=gemini-helium | --halugraph-model=gemini-4-carbon) model="${1#--halugraph-model=}"; shift ;;
+    --halugraph-model=*) echo 'halugraph AI does not offer this model here. Restart your workspace, or leave --halugraph-model out.' >&2; exit 2 ;;
+  esac
+  exec opencode --model "halugraph/$model" "$@"
+  ```
+
   Paths and the model are single-quoted, with `'` refused in them. **Fail-closed:** OpenCode 1.18.34 reads a missing
   `OPENCODE_CONFIG` as empty, so the launcher carries `OPENCODE_CONFIG_CONTENT`, which is merged after the project's own
   config (its `enabled_providers` wins, and so do the provider's `npm`, `options.baseURL` and `options.apiKey`: a
@@ -14460,10 +14508,15 @@ present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it 
   so no model; no key file → OpenCode's `bad file reference` error. Nothing reaches OpenCode Zen in any of them.
   Without `ai` in the options, or with halugraph AI unavailable, the files of an earlier start are removed.
 * **Start options** (`SupervisorStartOptions.ai?: {model, thinking, contextTokens, maxOutputTokens, price?: {input,
-  output, cachedInput}}`, USD per 1M for display): `startOptionsFor` sets it whenever `config.ai` is present — the
-  same for every user (the capability; permission and state come from the gateway's `/me`) — with today's price for
-  the model, none without one. `asStartOptions` checks every field (a bad one → 400 `bad-request`).
-  `ProjectServerSpec.ai?: {model, opencodeConfig, launcher}` (absolute paths, the model rule) → `HostedStartOptions.ai?`
+  output, cachedInput}, models?: {model, thinking, price?, note?}[]}`, USD per 1M for display): `startOptionsFor` sets it
+  whenever `config.ai` is present — the same for every user (the capability; permission and state come from the gateway's
+  `/me`). `model`, `thinking` and `price` describe the day's default model (no price that day → no `price`); `price.input` is
+  the cache-write price where that is higher, as the meter charges. This `thinking` stays `low`, `medium` or `high` (`minimal` →
+  `low`, `xhigh` → `high`), because a running older supervisor refuses a start with another level. `models`, only where
+  cloud.yaml lists them and one is offered: the offered ones, the default first, with their real levels; an older
+  supervisor drops it and offers the default until the workspace restarts. `asStartOptions` checks every field (a bad one → 400
+  `bad-request`; in the list `ai.models[<i>].<field>`: 1 to 4 entries, none twice, the first one `model`).
+  `ProjectServerSpec.ai?: {model, models?, opencodeConfig, launcher}` (absolute paths, the model rule) → `HostedStartOptions.ai?`
   → the launcher's `halugraphAi` (§13.1 A project server).
 
 **One request** (`broker.ts`). Every refusal is Google's error JSON (Errors, below) with `cache-control: no-store`,
@@ -14482,15 +14535,16 @@ header, `Origin` refused, `OPTIONS` 405, never CORS.
 5. **Path** (raw, never normalised): exactly `/v1beta/models/<model>:streamGenerateContent?alt=sse` or
    `/v1beta/models/<model>:generateContent` (no query). `key=` anywhere in the query → 400 `request` ("halugraph AI
    takes its key in the x-goog-api-key header only.", never logged);
-   another model → 404 `model`; anything else (`countTokens`, files, cached contents, interactions …) → 404 `route`.
+   a model that is not configured → 404 `model`; anything else (`countTokens`, files, cached contents, interactions …) → 404 `route`.
 6. **Key:** `x-goog-api-key` must match the listener's key (`aiKeyMatches`) → else 403 `key`.
 7. **Content-Type:** `application/json`, optionally `; charset=utf-8`, else 400 `request` ("halugraph AI takes
    application/json only.").
 8. **Content-Length** over `max_request_mb` → **413 `too-big`**.
-9. **State:** off → 403 `off`; the user's budget 0 → 403 `off` or `not-allowed` (`aiNoBudgetCode`).
+9. **State:** off → 403 `off`; a configured model without a price today → 404 `model`; the user's budget 0 → 403 `off` or `not-allowed` (`aiNoBudgetCode`).
 10. **Quick budget:** what was settled today + `minReserve` over the user's budget → 403 `budget-user`, the same for the
-    total → 403 `budget-total` (the user first); `minReserve` = `max_output_tokens` × output + 4096 × input ($0.123 at
-    today's prices). Requests in flight do not count here.
+    total → 403 `budget-total` (the user first); `minReserve` = `max_output_tokens` × output + 4096 × input, the smallest of the
+    offered models' ($0.123 for 3.8 Flash alone, $0.246 for Gemini Helium and Gemini 4 Carbon), whichever model was asked: a day is
+    used up only when not even the cheapest one fits. Requests in flight do not count here.
 11. **Room before the body:** the user's slot (`concurrency_per_user`), the user's body bytes in flight (+
     `Content-Length`, or `max_request_mb` when chunked, ≤ `max_request_mb` in all), the user's `ai-bytes` bucket (MiB:
     capacity 512, 512 per minute) and a global pool of bytes in flight (`AI_INFLIGHT_BYTES`, 384 MiB) that is not full
@@ -14502,7 +14556,8 @@ header, `Origin` refused, `OPTIONS` 405, never CORS.
 13. **Scan** (below) → 400 `request` with the scanner's sentence.
 14. **Rewrite** (below) → slices of the body.
 15. **The total slot** (`concurrency_total`) is taken only now → 503 `busy`, `Retry-After: 5`.
-16. **Bound and admission** (below) → a reservation, or 403 `budget-user` / `budget-request` / `budget-total`, or 503
+16. **Bound and admission** (below), each try with the state, the offered models and the price of the day it is then (00:00 UTC may have passed
+    since step 9: 403 `off` or 404 `model` as there) → a reservation, or 403 `budget-user` / `budget-request` / `budget-total`, or 503
     `busy`.
 17. **Durable reservation:** ENOSPC / EROFS → 403 `off` (the admin reason "the usage store cannot be written"); another
     write error → 503 `busy`.
@@ -14556,18 +14611,19 @@ small members, `dropped`, `textBytes` (the body's bytes outside `inlineData` dat
 parts (`systemInstruction` and `functionResponse` parts included: the bound only grows), and each media part's MIME type
 and decoded size (⌊base64 length × 3/4⌋ minus the trailing `=` padding: exact for valid base64).
 
-**The rewrite** (`buildAiRequest` → `Buffer[]`, pure): `{"contents":<slice>[,"systemInstruction":<slice>][,"tools":<slice>][,"toolConfig":<fresh>][,"safetySettings":<fresh>],"generationConfig":<fresh>[,"labels":{"safety_identifier":"<id>"}]}`.
+**The rewrite** (`buildAiRequest` → `Buffer[]`, pure): `{"contents":<slice>[,"systemInstruction":<slice>][,"tools":<slice>][,"toolConfig":<fresh>][,"safetySettings":<fresh>],"generationConfig":<fresh>[,"labels":{"safety_identifier":"<id>"}],"store":false}`.
 The slices are views into the received body (no copy); the fresh parts are small. `generationConfig` keeps only
-`stopSequences`, `responseMimeType`, `responseSchema`, `responseJsonSchema`, `temperature`, `topP`, `topK`, `seed`,
+`stopSequences`, `responseMimeType`, `responseSchema`, `responseJsonSchema`, `seed`,
 `presencePenalty`, `frequencyPenalty` and `mediaResolution` (camelCase only); `maxOutputTokens` = the client's when it is
-a positive integer below `max_output_tokens`, else `max_output_tokens`; `thinkingConfig` = `{thinkingLevel: <thinking>}`
+a positive integer below `max_output_tokens`, else `max_output_tokens`; `thinkingConfig` = `{thinkingLevel: <the model's thinking>}`
 plus `includeThoughts: true` only when the client sent exactly `true` — never `thinkingBudget`. Everything else is
-dropped (`candidateCount`, `responseModalities`, `responseLogprobs`, `speechConfig`, …, snake-case aliases, unknown
+dropped (`temperature`, `topP` and `topK`, which Google ignores from Gemini 3.6 Flash on — an older model loses these settings —, `candidateCount`, `responseModalities`, `responseLogprobs`, `speechConfig`, …, snake-case aliases, unknown
 keys). `toolConfig` keeps `{functionCallingConfig}`; `safetySettings` items keep `{category, threshold}`. Dropped at the
 top: `cachedContent`, `serviceTier`, `store`, the client's `labels`, snake-case aliases, unknown members.
 `labels.safety_identifier` = `"hlg-"` + the first 24 hex digits of HMAC-SHA-256(`safety-salt`, the user's id)
 (`aiSafetyId`): pseudonymous, stable per user, so that misuse is traced to one account. The broker's own `countTokens`
-body is `{"generateContentRequest":{"model":"models/<model>","contents":<slice>[,…],"generationConfig":<fresh>}}`.
+body is `{"generateContentRequest":{"model":"models/<model>","contents":<slice>[,…],"generationConfig":<fresh>}}`, without `store`.
+`store: false` is on every generation request (`AI_SEND_STORE_FALSE`): Google keeps no copy for its request logs, whatever the client sent.
 
 **The bound and admission.**
 
@@ -14575,8 +14631,8 @@ body is `{"generateContentRequest":{"model":"models/<model>","contents":<slice>[
   1024); each media part: `image/png`, `image/jpeg`, `image/webp`, `image/heic`, `image/heif` → 2240 tokens (Gemini 3's
   largest image count, Google's media-resolution page, read 2026-10-11); `text/*`, `application/json`,
   `application/xml` → its decoded bytes; anything else (PDF, audio, video, GIF, unknown) → the whole context; the sum
-  capped at `context_tokens`. `costBound` = the bound × the dearest input price + the rewritten `maxOutputTokens` × the
-  output price (micro-USD, BigInt products, rounded up).
+  capped at 1 048 576 tokens (the models' context), or `context_tokens` when larger. `costBoundMicroUsd` = the bound × the dearest input price (a cache write's included) + the
+  rewritten `maxOutputTokens` × the output price (micro-USD, BigInt products, rounded up).
 * **Refinement:** when admission would refuse the bound and the user's `ai-count` bucket allows (capacity 10, one per
   6 s), the broker asks Google's free `countTokens` (the same slices, 10 s); a 2xx with an integer `totalTokens` gives
   `min(bound, ceil(totalTokens × 1.02) + 256)` and the cost is recomputed. Anything else keeps the bound. It is never
@@ -14587,7 +14643,7 @@ body is `{"generateContentRequest":{"model":"models/<model>","contents":<slice>[
   | condition | outcome |
   |---|---|
   | `S + minReserve > budget` | 403 `budget-user` / `budget-total` |
-  | `S + c > budget` | the user: 403 `budget-request`; the total: 403 `budget-total` |
+  | `S + c > budget` | 403 `budget-request`, with the text for the user's budget or for everyone's; it names the cheapest offered model (by output price) when that is cheaper and the same request fits both budgets with it |
   | `S + R + c > budget` | 503 `busy`, `Retry-After: 5` (others' requests are in flight) |
   | otherwise | reserve `c` for the user and the total |
 
@@ -14618,8 +14674,14 @@ micro-USD, integers everywhere. `usageFromMetadata` reads `promptTokenCount`, `c
 `candidatesTokenCount`, `thoughtsTokenCount`, `toolUsePromptTokenCount` and the AUDIO entries of `promptTokensDetails`
 and `cacheTokensDetails` (missing = 0; fractions rounded up; negative, non-numbers = 0; capped at 2^31); `maxTokens`
 is element-wise. `costMicroUsd`: `audioIn = max(0, audioPrompt − audioCached)`, `textIn = max(0, prompt − cached −
-audioIn)`, pico = `textIn × input + audioIn × input_audio + cached × cached_input + (candidates + thoughts) × output +
-toolPrompt × input`, micro = ⌈pico / 10^6⌉ (BigInt products). `formatUsd`: `$4.88`, `$0.00`, `<$0.01` for 1 … 4 999.
+audioIn)`, pico = `textIn × uncached + audioIn × max(input_audio, uncached) + cached × cached_input + (candidates + thoughts)
+× output + toolPrompt × input`, micro = ⌈pico / 10^6⌉ (BigInt products). `uncached` is `input`, or the price of a cache write
+where that is higher. `formatUsd`: `$4.88`, `$0.00`, `<$0.01` for 1 … 4 999.
+
+* **Cache writes** (`AiPrice.cacheWritePico`, absent = no surcharge). Google charges 1.25 times the input price for cache writes on
+  all Gemini 4 models, Gemini Helium included, from 2027-01-12 (Google's pricing documentation, read 2026-12-30). No usage field says
+  how many tokens were written, so every input token that was not read from the cache counts as written: at most 25 % too much
+  for uncached input, never too little. `minReserveMicroUsd` = `max_output_tokens` × output + 4096 × `uncached`.
 
 * **The store** (the broker's state folder, 0700): one file per UTC day, `usage-YYYY-MM-DD.json` (0600, written
   atomically): `{schema: 1, day, total: {microUsd, reservedMicroUsd, requests, chargedAsReserved: {requests, microUsd},
@@ -14635,12 +14697,16 @@ toolPrompt × input`, micro = ⌈pico / 10^6⌉ (BigInt products). `formatUsd`: 
   before it leaves the reservation counted as spent). Each request is charged to the UTC day it started. The first
   time a day is used up for a user (or the total) — `settled + minReserve > budget` — sets its `usedUp` mark and queues
   `ai-budget-used-up` once, never again after a restart.
+* **The use per model** is in the same file: `models?: {<model>: {microUsd, requests, inputTokens, cachedTokens, outputTokens,
+  chargedAsReserved}}`, at most 16, written once a model was used. It is for the operator (`ai usage`, the admin overview): no budget reads it, so
+  a malformed one is logged and starts empty, and the day stays open. It can sum to less than the total, because reservations counted as spent
+  after a crash name no model.
 * **Settling:**
 
   | outcome | charged |
   |---|---|
-  | 2xx, `finished` seen, the upstream ended normally, usage seen | `costMicroUsd` of the maximum usage |
-  | 2xx, `finished` seen, no usage seen | the whole reservation |
+  | 2xx, `finished` seen, the upstream ended normally, usage with input tokens seen | `costMicroUsd` of the maximum usage |
+  | 2xx, `finished` seen, no usage seen, or a usage without input tokens (a request always has some, so the count is unknown) | the whole reservation, and a journal warning at most once an hour |
   | any other end after the body was sent (the client closed, 30 s of backpressure, a shutdown abort, an upstream cut, a timeout — also no headers within 300 s, answered 503 `upstream-busy` —, `usageUnknown`, a 2xx that ends normally without any `finishReason`) | the input (the maximum usage's prompt if seen, else the reserved input) + `max_output_tokens` × output — counted as **charged as reserved** |
   | the body not fully sent, a connection or DNS error before it, or a non-2xx from Google | 0 |
   | refused before forwarding; `countTokens` | 0 (no reservation) |
@@ -14688,6 +14754,20 @@ method, 408 for `busy` on a slow body).
 | `upstream-rate` | 429 + `Retry-After` = min(Google's `retryDelay`, 30), default 10 | RESOURCE_EXHAUSTED | yes | "Gemini is at its rate limit for halugraph AI right now. OpenCode retries a few times; if it stops, send your message again in a minute." |
 | `upstream-busy` | 503 | UNAVAILABLE | yes | "Gemini is not answering right now. OpenCode retries a few times; if it stops, send your message again in a minute." |
 
+Texts for a site that offers several models, and for everyone's budget:
+
+| code | when | text |
+|---|---|---|
+| `model` | several offered (`aiModelText`) | "halugraph AI offers gemini-helium and gemini-4-carbon only. Choose one with /models; if it is not there, restart your workspace." (three or more: "a, b and c") |
+| `budget-request` | the user's budget, a cheaper offered model fits (`aiBudgetRequestText`) | "This step needs more of your halugraph AI budget than you have left today with Gemini 4 Carbon. Choose Gemini Helium (/models), start a new session (/new) to send less, or use your own AI." |
+| `budget-request` | everyone's budget, a cheaper offered model fits | "This step needs more than is left of halugraph AI's budget for everyone today with Gemini 4 Carbon. Choose Gemini Helium (/models), start a new session (/new) to send less, or use your own AI." |
+| `budget-request` | everyone's budget, none fits | "This step needs more than is left of halugraph AI's budget for everyone today. Start a new session (/new) to send less, or use your own AI." |
+| `upstream-quota` | several offered; Google's daily quota is per model (`aiModelQuotaText`) | "Gemini 4 Carbon has reached Google's daily limit for this site; it comes back by 08:00 UTC. Choose another model (/models) or use your own AI." |
+
+A model's name that would make OpenCode retry is left out: `model` and `budget-request` fall back to their texts without names,
+`upstream-quota` begins "This Gemini model has reached". Where a brand's site offers no AI of the user's own (§13.18), the
+two named `budget-request` texts end "Choose Gemini Helium (/models) or start a new session (/new) to send less."
+
 The texts' rules, checked against OpenCode 1.19.6's own patterns — copied byte for byte from its
 `packages/opencode/src/session/retry.ts:33-41` and `packages/llm/src/provider-error.ts:4-34` (1.18.34 has two overflow patterns fewer, the rest is the same) into
 `src/shared/halugraphAi.ts` and pinned by `src/shared/halugraphAi.test.ts` — plus halugraph AI's own phrases of the
@@ -14701,7 +14781,7 @@ context overflow, compacts with media stripped and continues by itself; a second
 
 | Google | ours |
 |---|---|
-| 429 with a QuotaFailure whose `quotaId` / `quotaMetric` names a per-day quota (`PerDay`, `per_day`, `requests_per_day`) | `upstream-quota` (403); `upstreamProblem` and `ai-upstream-failed` (≤ 1 per 10 minutes) |
+| 429 with a QuotaFailure whose `quotaId` / `quotaMetric` names a per-day quota (`PerDay`, `per_day`, `requests_per_day`) | `upstream-quota` (403; with several models offered it names the model, because Google counts the quota per model, and with several configured the notice does too); `upstreamProblem` and `ai-upstream-failed` (≤ 1 per 10 minutes) |
 | 429 that names a spend or billing cap (checked after the QuotaFailure: an ErrorInfo reason with SPEND / BILLING / MONTHLY, or a message saying "spend(ing) cap", "monthly", "billing account / cap / limit / tier" or "tier cap" — never the word "billing" alone, which Google's per-minute 429 also says: "check your plan and billing details") | `upstream-refused` (400) with the same notice |
 | any other 429 (per minute, the 10-minute spend window) | `upstream-rate` (429, `Retry-After` from `RetryInfo.retryDelay`) |
 | 5xx, 408, 409, a timeout, a connection error, anything else unexpected | `upstream-busy` (503) |
@@ -14713,8 +14793,8 @@ context overflow, compacts with media stripped and continues by itself; a second
 The exact 429 bodies of the daily quota and the Tier 1 limits are still to be recorded (§13.12); what the classifier
 cannot place becomes `upstream-rate`. The audit reason of `ai-upstream-failed` is `<status> <Google's status>`
 (`classifyGoogleError`'s `googleStatus`). **`lastError`** (`CloudAiInfo.lastError`): per user, the latest non-retried
-refusal (`budget-*`, `not-allowed`, `off`, `key`, `request`, `too-big`, `upstream-quota`, `upstream-refused`,
-`upstream-invalid`), or a retried code after six retried refusals in a row within 3 minutes (OpenCode's first try and
+refusal (`budget-*`, `not-allowed`, `off`, `key`, `request`, `model`, `too-big`, `upstream-quota`,
+`upstream-refused`, `upstream-invalid`), or a retried code after six retried refusals in a row within 3 minutes (OpenCode's first try and
 its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets it, the streaks and the refusal minutes.
 
 **The launcher** (§11.6; contracts additive):
@@ -14778,7 +14858,10 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
 * `CloudMeResponse.ai?: CloudAiInfo` = `{model, usedMicroUsd, budgetMicroUsd, resetsAt, problem?: {code: budget-user |
   budget-total | off, text}, lastError?: {code, text, at}}` — present when `cloud.yaml` has `ai:` and this user's
   budget is above 0. `problem` uses the broker's rule, so "used up" shows exactly when `budget-user` would be answered.
-  `isCloudAiInfo` checks the shape (the UI and the dashboard drop a malformed `ai`, keeping the rest of `me`).
+  `isCloudAiInfo` checks the shape (the UI and the dashboard drop a malformed `ai`, keeping the rest of `me`). Optional `models?:
+  {model, thinking, note?, costFactor?, blocked?: user | total}[]`: 1 to 4, none twice, the first one `model`, `note` 1 to 80
+  characters, `costFactor` at least 1. `isCloudAiInfo` does not look at it; `cloudAiInfoOf(v)` returns the `ai` without a
+  malformed list, so that a bad list never hides the budget, and null for a malformed rest.
 * `AdminUserRow.ai?: {usedMicroUsd, budgetMicroUsd, requests, listening?}`; `AdminOverviewResponse.ai?: {service:
   running | unreachable, on, reason?, model, day, usedMicroUsd, budgetMicroUsd, requests, users, chargedAsReserved:
   {requests, microUsd}, estimateBelowActual, upstreamProblem?: {at, text}}` — present when `cloud.yaml` has `ai:`.
@@ -14800,10 +14883,10 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
 
 | id | checks |
 |---|---|
-| `ai-config` | absent → skip "halugraph AI is off (no ai: in cloud.yaml)"; *(brands)* the brand does not list `site` → skip with that reason, as every row below; `daily_usd_per_user: 0` → skip; no price for the model today → **fail** "no price for <model> on <day>: add a prices entry (the owner confirms Google's prices)"; on → pass with the model, thinking, access, budgets, today's price and `upstream_ip`. Warns: a per-user budget above the total; the model's newest price period started over 365 days ago; `docker.runtime: runsc` ("halugraph AI needs runc, or runsc with --host-uds=open") |
+| `ai-config` | absent → skip "halugraph AI is off (no ai: in cloud.yaml)"; *(brands)* the brand does not list `site` → skip with that reason, as every row below; `daily_usd_per_user: 0` → skip; no price for any model today → **fail** "no price for <model> on <day>: halugraph AI is off" (fix: add a prices entry, the owner confirms Google's prices); on → pass with each model, its thinking and today's price, access, budgets and `upstream_ip`. Warns: a model without a price today (not offered); a per-user budget above the total, or below a model's smallest request (it can never start); an offered model's newest price period started over 365 days ago; a thinking level Google does not document for the model (`AI_KNOWN_LEVELS`, read 2026-12-30); a Gemini 4 price, Gemini Helium's included, that on 2027-01-12 or later has no `cache_write` or one below 1.25 times `input` (the meter counts too little; before that day doctor checks the price that will apply on it); `docker.runtime: runsc` ("halugraph AI needs runc, or runsc with --host-uds=open") |
 | `ai-service` | `/etc/systemd/system/halugraph-ai.service` missing → warn "install it (runbook)"; `systemctl is-active` not `active` → warn with `systemctl status halugraph-ai` and the journal; active but not `is-enabled` → warn (it does not start at boot); the installed unit differs from the release's → warn |
 | `cred:gemini-api-key` | the file missing → **fail** when the unit is enabled (it cannot start), else warn; not a regular file (a link, a folder) or not exactly root 0400 → fail (the content is then not read); empty, a control character, a character above U+00FF or over 512 bytes after trimming → fail (the broker's own rule, `googleKeyProblem` in `src/cloud/aiKey.ts`); while the unit runs, `/run/credentials/halugraph-ai.service/gemini-api-key` exists (else warn). Its content is never in any output |
-| `ai-broker` | `hello` on `/run/halugraph-ai/control.sock` (the broker's own socket, not under `ai/`): on → pass with its day; off → warn with the reason; no answer, another model than cloud.yaml's or another release than doctor's → warn (restart it) |
+| `ai-broker` | `hello` on `/run/halugraph-ai/control.sock` (the broker's own socket, not under `ai/`): on → pass with its models and day; off → warn with the reason; no answer, other models than cloud.yaml offers that day or another release than doctor's → warn (restart it) |
 | `ai-groups` | group `halugraph-ai` exists and lists `halugraph`; user `halugraph-ai` exists, is not in group `halugraph` and its primary group is not `halugraph` (else fail); the running gateway's `/proc/<MainPID>/status` `Groups:` holds halugraph-ai's gid (else warn "restart the gateway") |
 | `ai-run-dir` | lstat only: `/run/halugraph-wsd` 0751 root:halugraph (a link or not a folder → fail) and `ws/` 0711 root:root (**fail** when `ws/` is missing or lacks others-x: the unit's `ReadWritePaths` would stop it); `/etc/tmpfiles.d/halugraph.conf` equals the release's (else warn). Per running workspace: `ws/<n>/ai` a directory 0710 owned by user `halugraph-ai` with the group of the workspace's gid, `uid_base + n` (else warn "started by an older wsd, or before user halugraph-ai existed: restarts get it" — expected right after the release and for workspaces started before the user was made); a LISTEN entry for `…/ws/<n>/ai/gemini.sock` in `/proc/net/unix` (else warn "the broker does not listen for #<n>"); `ai/` as a link, `gemini.sock` not a socket, or a listener whose socket file is gone → warn; the running workspaces come from wsd's `status` (numbers only, never a key); never a connect, `stat` or open under `ai/` |
 | `ai-ipv6` | with `upstream_ip: ipv6`: `getent ahostsv6 generativelanguage.googleapis.com` resolves (IPv4-mapped `::ffff:` answers do not count: glibc's `ahostsv6` maps) and `ip -6 route show default` is not empty → pass; else **fail** "this host has no IPv6 route to Google: set ai.upstream_ip: ipv4 (and restrict the key to this host's IPv4 address, which workspaces share), then sudo systemctl restart halugraph-ai". DNS and the routing table only |
@@ -14821,7 +14904,7 @@ write goes to the journal and never refuses an AI request):
 | `ai-usage-reset` | the day restarted after a damaged file | none / `everyone` | ok | `usage of 2026-10-11 restarted at $0.00 after a damaged file (operator)` |
 
 The broker's journal has one line per **forwarded** request — never a body, a key, a file name or the query:
-`ai: <login> #<n> <method> → <status>[ <code>] in=<prompt> cached=<cached> out=<candidates+thoughts> $<cost, 4 places>
+`ai: <login> #<n> <model> <method> → <status>[ <code>] in=<prompt> cached=<cached> out=<candidates+thoughts> $<cost, 4 places>
 (reserved $<r>[, counted]) <ms> ms[ charged-as-reserved][ dropped: serviceTier,store]`. Refusals: the first per user
 and minute as `ai: <login> #<n> refused <code> (<http>)`, the rest as one line at the minute's end, `ai: <login> #<n>
 refused N more in the last minute (<code>×k, …)`; at most 60 refusal lines a minute in all, then one summary line per

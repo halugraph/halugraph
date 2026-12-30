@@ -129,7 +129,8 @@ const adminRowAi = async (admin: CloudApiSession, login: string) => (await admin
 
 /** A stream reply whose usage costs exactly `microUsd` at `PRICE` (candidates at $3.75 / 1M, the rest as prompt). */
 function usageCosting(microUsd: number): Record<string, number> {
-  const candidates = 4 * Math.floor(microUsd / 15); // 4 output tokens = 15 µUSD
+  // never without input tokens: the broker charges an answer that reports none at its whole reservation
+  const candidates = 4 * (Math.floor(microUsd / 15) - 1); // 4 output tokens = 15 µUSD
   const prompt = 4 * Math.floor((microUsd - (candidates / 4) * 15) / 3); // 4 input tokens = 3 µUSD
   return { promptTokenCount: prompt, candidatesTokenCount: candidates, totalTokenCount: prompt + candidates };
 }

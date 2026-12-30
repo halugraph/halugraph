@@ -1703,6 +1703,28 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(fs.readFileSync(path.join(aiDir(), 'ai.key'), 'utf8')).toBe(`${aiKeyOf(KEY)}\n`);
     });
 
+    it('several models: both files offer them, titles go to the cheapest, and the project server gets their names', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      const root = await fakeProject('p1');
+      const models = [
+        { model: 'gemini-4-carbon', thinking: 'medium', price: { input: 4, output: 20, cachedInput: 0.2 }, note: 'strongest reasoning' },
+        { model: 'gemini-helium', thinking: 'xhigh', price: { input: 1.5, output: 7.5, cachedInput: 0.075 } },
+      ];
+      const r = await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: { ...AI_START, model: 'gemini-4-carbon', price: models[0].price, models } } });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      const config = JSON.parse(fs.readFileSync(path.join(aiDir(), 'opencode.json'), 'utf8'));
+      expect(config).toMatchObject({ model: 'halugraph/gemini-4-carbon', small_model: 'halugraph/gemini-helium' });
+      expect(Object.keys(config.provider.halugraph.models)).toEqual(['gemini-4-carbon', 'gemini-helium']);
+      expect(JSON.stringify(config)).not.toContain('strongest reasoning');
+      const script = fs.readFileSync(path.join(aiDir(), 'opencode'), 'utf8');
+      expect(script).toContain('"small_model":"halugraph/gemini-helium"');
+      expect(script).toContain('--halugraph-model=gemini-4-carbon | --halugraph-model=gemini-helium)');
+      expect(specOf(root).ai).toEqual({ model: 'gemini-4-carbon', models: ['gemini-4-carbon', 'gemini-helium'], opencodeConfig: path.join(aiDir(), 'opencode.json'), launcher: path.join(aiDir(), 'opencode') });
+      const bad = await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: { ...AI_START, models } } });
+      expect(bad.status).toBe(400);
+    });
+
     it('the same options again → nothing rewritten (mtimes kept); another model → rewritten; a removed key file is put back', async () => {
       await hostFolders();
       await start({ ai: aiOptions() });

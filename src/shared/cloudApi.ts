@@ -5,6 +5,7 @@
  * Metadata — spec §13.3; the one non-JSON body is a `.zip` upload, `CLOUD_ROUTES.uploadZip`, and the one non-JSON
  * answer a download, `downloadFile`). Pure types and constants, no Node or DOM dependencies.
  */
+import type { AiThinking } from './halugraphAi';
 import type { CloudUsage } from './types';
 import type { AgentFilesInfo, GitOperation } from './api';
 import type { ZipHistoryProblem, ZipSkipReason } from './zipRules';
@@ -416,8 +417,13 @@ export interface CloudMeResponse {
 
 /** *(halugraph AI, spec §13.17)* `GET /_/api/me` `ai`: this user's halugraph AI today (UTC). Money in micro-USD. */
 export interface CloudAiInfo {
-  /** e.g. "gemini-3.8-flash" (`AI_MODEL_RE`). */
+  /** e.g. "gemini-3.8-flash" (`AI_MODEL_RE`): the default, the first model offered today. */
   model: string;
+  /**
+   * The models offered today, `model` first; 1 to 4. Absent from a gateway that offers a single one by `model` alone. A page
+   * drops a malformed list and keeps the rest (`cloudAiInfoOf`).
+   */
+  models?: CloudAiModel[];
   /** Today's (UTC) settled use. */
   usedMicroUsd: number;
   /** This user's budget today. */
@@ -434,6 +440,18 @@ export interface CloudAiInfo {
    * kept 24 h): the editor's "OpenCode stopped" notice (spec §13.17). `code` is an `AiRefusalCode`.
    */
   lastError?: { code: string; text: string; at: string };
+}
+
+/** *(halugraph AI, spec §13.17)* A model a user may choose. */
+export interface CloudAiModel {
+  model: string;
+  thinking: AiThinking;
+  /** The operator's few words about it, 1 to 80 characters. */
+  note?: string;
+  /** How much faster it uses the budget than the cheapest offered model (one decimal, at least 1). */
+  costFactor?: number;
+  /** Not even its smallest request fits what is left today of this user's budget, or of everyone's. */
+  blocked?: 'user' | 'total';
 }
 
 /** One configured project template as the dashboard shows it (spec §13.8 New project from a template). */
@@ -692,7 +710,10 @@ export interface AdminAiOverview {
   on: boolean;
   /** Why it is off (spec §13.17 Who may use it: the broker's reasons; "the halugraph AI service does not answer"). */
   reason?: string;
+  /** The default: the first model offered today. */
   model: string;
+  /** The models offered today, then those only used today; at most 16. The amounts are today's. */
+  models?: { model: string; thinking: AiThinking; usedMicroUsd: number; requests: number }[];
   /** The UTC day, `YYYY-MM-DD`. */
   day: string;
   usedMicroUsd: number;

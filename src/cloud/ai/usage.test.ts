@@ -101,7 +101,7 @@ describe.skipIf(WIN)('tryReserve is one synchronous step (spec §13.17 The bound
     const half = store.tryReserve(7, 500_000, 1000, 5 * USD, 15 * USD, MIN);
     expect(half.ok).toBe(true);
     // $1.10 > $1.00 left: this request does not fit at all
-    expect(store.tryReserve(7, 1_100_000, 1000, 5 * USD, 15 * USD, MIN)).toEqual({ ok: false, code: 'budget-request' });
+    expect(store.tryReserve(7, 1_100_000, 1000, 5 * USD, 15 * USD, MIN)).toEqual({ ok: false, code: 'budget-request', of: 'user' });
     // $0.60 fits the settled budget but not with the $0.50 in flight
     expect(store.tryReserve(7, 600_000, 1000, 5 * USD, 15 * USD, MIN)).toEqual({ ok: false, code: 'busy' });
     // settled up to $4.90: not even the smallest reservation fits
@@ -112,8 +112,8 @@ describe.skipIf(WIN)('tryReserve is one synchronous step (spec §13.17 The bound
     // the total: used up → budget-total, also for another user; the user's own refusal comes first
     expect(store.tryReserve(8, 1 * USD, 1000, 5 * USD, 4_950_000, MIN)).toEqual({ ok: false, code: 'budget-total' });
     expect(store.tryReserve(7, 1 * USD, 1000, 5 * USD, 4_950_000, MIN)).toEqual({ ok: false, code: 'budget-user' });
-    // the total's refused request: budget-total (there is no budget-request for the total)
-    expect(store.tryReserve(8, 2 * USD, 1000, 5 * USD, 6 * USD, MIN)).toEqual({ ok: false, code: 'budget-total' });
+    // one request that does not fit what is left of the total: budget-request too, naming whose budget
+    expect(store.tryReserve(8, 2 * USD, 1000, 5 * USD, 6 * USD, MIN)).toEqual({ ok: false, code: 'budget-request', of: 'total' });
   });
 
   it('the edges of admission: a request that reaches a budget exactly fits; one micro-USD more does not', async () => {
@@ -123,12 +123,12 @@ describe.skipIf(WIN)('tryReserve is one synchronous step (spec §13.17 The bound
     expect(a.store.tryReserve(7, MIN, 1000, 5 * USD, 15 * USD, MIN).ok).toBe(true);
     // the user's request: settled $1, then $4 with a $5 budget fits; $4.000001 does not
     a.store.settle(reserve(a.store, 8, 1 * USD), 1 * USD, null);
-    expect(a.store.tryReserve(8, 4 * USD + 1, 1000, 5 * USD, 15 * USD, MIN)).toEqual({ ok: false, code: 'budget-request' });
+    expect(a.store.tryReserve(8, 4 * USD + 1, 1000, 5 * USD, 15 * USD, MIN)).toEqual({ ok: false, code: 'budget-request', of: 'user' });
     expect(a.store.tryReserve(8, 4 * USD, 1000, 5 * USD, 15 * USD, MIN).ok).toBe(true);
     // the total's request: settled $1 of a $15 total, then $14 fits; $14.000001 does not
     const b = await open({ dir: path.join(tmp, 'b') });
     b.store.settle(reserve(b.store, 9, 1 * USD, { user: 20 * USD }), 1 * USD, null);
-    expect(b.store.tryReserve(10, 14 * USD + 1, 1000, 20 * USD, 15 * USD, MIN)).toEqual({ ok: false, code: 'budget-total' });
+    expect(b.store.tryReserve(10, 14 * USD + 1, 1000, 20 * USD, 15 * USD, MIN)).toEqual({ ok: false, code: 'budget-request', of: 'total' });
     expect(b.store.tryReserve(10, 14 * USD, 1000, 20 * USD, 15 * USD, MIN).ok).toBe(true);
     // the total's smallest reservation: settled $15 − MIN, then exactly MIN fits for another user
     const c = await open({ dir: path.join(tmp, 'c') });
@@ -923,5 +923,57 @@ describe.skipIf(WIN)('close and file modes — cloud mode is Linux-only (spec §
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
     expect(fs.statSync(fileOf(dir, DAY)).mode & 0o777).toBe(0o600);
     expect(fs.statSync(path.join(dir, 'outbox.json')).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe.skipIf(WIN)('the use per model (spec §13.17 Metering) — cloud mode is Linux-only (spec §13)', () => {
+  const tokens = { prompt: 1000, cached: 200, candidates: 30, thoughts: 12 } as never;
+  const spend = (store: AiUsageStore, model: string | undefined, micro: number, t: never | null = tokens) => {
+    const r = store.tryReserve(7, 1 * USD, 1000, 50 * USD, 50 * USD, MIN, model);
+    if (!r.ok) throw new Error(r.code);
+    store.settle(r.reservation, micro, t, t === null ? { chargedAsReserved: true } : undefined);
+  };
+
+  it('round trip: a reopened store has each model\'s counts; a reservation without a model is only in the totals', async () => {
+    const a = await open();
+    spend(a.store, 'gemini-helium', 300);
+    spend(a.store, 'gemini-4-carbon', 500);
+    spend(a.store, 'gemini-4-carbon', 1 * USD, null);
+    spend(a.store, undefined, 11);
+    const expected = [{ model: 'gemini-4-carbon', microUsd: 500 + 1 * USD, requests: 2 }, { model: 'gemini-helium', microUsd: 300, requests: 1 }];
+    expect(a.store.models()).toEqual(expected);
+    expect(a.store.totalToday().usedMicroUsd).toBe(811 + 1 * USD);
+    await a.store.close();
+    expect(readDay(a.dir, DAY).models).toEqual({
+      'gemini-4-carbon': { microUsd: 500 + 1 * USD, requests: 2, inputTokens: 1000, cachedTokens: 200, outputTokens: 42, chargedAsReserved: 1 },
+      'gemini-helium': { microUsd: 300, requests: 1, inputTokens: 1000, cachedTokens: 200, outputTokens: 42, chargedAsReserved: 0 },
+    });
+    const b = await open({ dir: a.dir });
+    expect(b.store.models()).toEqual(expected);
+  });
+
+  it('a file without models opens as before; a malformed one starts empty with one line and damages nothing', async () => {
+    const a = await open();
+    spend(a.store, undefined, 700);
+    await a.store.close();
+    const file = readDay(a.dir, DAY);
+    expect(file).not.toHaveProperty('models');
+    const ok = { microUsd: 1, requests: 1, inputTokens: 1, cachedTokens: 0, outputTokens: 1, chargedAsReserved: 0 };
+    for (const models of [undefined, [], 'x', { 'gemini-helium': 5 }, { 'claude-x': ok }, { 'gemini-helium': { ...ok, microUsd: -1 } }, Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`gemini-${i}`, ok]))]) {
+      fs.writeFileSync(fileOf(a.dir, DAY), JSON.stringify({ ...file, models }));
+      const b = await open({ dir: a.dir });
+      expect(b.store.models(), JSON.stringify(models)).toEqual([]);
+      expect(b.store.state()).toBe('ok');
+      expect(b.store.totalToday().usedMicroUsd).toBe(700);
+      expect(b.logs.filter((l) => /use per model .* malformed/.test(l))).toHaveLength(models === undefined ? 0 : 1);
+      await b.store.close();
+    }
+  });
+
+  it('at most 16 models a day: a 17th counts in the totals only', async () => {
+    const { store } = await open();
+    for (let i = 0; i < 17; i++) spend(store, `gemini-${i}`, 1);
+    expect(store.models()).toHaveLength(16);
+    expect(store.totalToday()).toMatchObject({ usedMicroUsd: 17, requests: 17 });
   });
 });

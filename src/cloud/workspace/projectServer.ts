@@ -131,14 +131,22 @@ export function createAgentCompileGate(o: AgentCompileGateOptions): () => Promis
 
 const isSpecPath = (f: unknown): f is string => typeof f === 'string' && path.isAbsolute(f) && f.length <= 4096 && !f.includes('\0');
 
-/** *(halugraph AI, spec §13.17 Start options)* The spec's `ai` → a fresh object with only its three fields, or the problem. */
+/** *(halugraph AI, spec §13.17 Start options)* The spec's `ai` → a fresh object with only its known fields, or the problem. */
 function asProjectServerAi(v: unknown): ProjectServerAi | string {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return 'ai must be an object';
   const a = v as Record<string, unknown>;
   if (!isAiModel(a.model)) return 'ai.model must be a Gemini model id';
   if (!isSpecPath(a.opencodeConfig)) return 'ai.opencodeConfig must be an absolute path';
   if (!isSpecPath(a.launcher)) return 'ai.launcher must be an absolute path';
-  return { model: a.model, opencodeConfig: a.opencodeConfig, launcher: a.launcher };
+  const out: ProjectServerAi = { model: a.model, opencodeConfig: a.opencodeConfig, launcher: a.launcher };
+  if (a.models !== undefined) {
+    const list: unknown = a.models;
+    if (!Array.isArray(list) || list.length < 1 || list.length > 4 || !list.every(isAiModel) || list[0] !== a.model || new Set(list).size !== list.length) {
+      return 'ai.models must be 1 to 4 different Gemini model ids, ai.model first';
+    }
+    out.models = [...list];
+  }
+  return out;
 }
 
 /** Validate a spec file's JSON; a string is the problem. */

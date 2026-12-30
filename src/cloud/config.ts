@@ -49,8 +49,10 @@
  *     cloud.yaml's minimums (tests), never larger than its maximums (`maxFeatured`: absent, or 0…200 as in cloud.yaml);
  *   - *(halugraph AI, spec §13.17 Configuration)* `ai:` → `CloudConfig.ai` (absent or null: off, `null`): `access`
  *     `everyone` (default) | `acl`, `daily_usd_per_user` 0…1000 (5; 0 = off for everyone) and `daily_usd_total`
- *     0.01…100 000 (15) with at most 2 decimals → micro-USD, `model` (`isAiModel`), `thinking` low | medium | high,
- *     `upstream_ip` ipv6 | ipv4, `prices` (at most 40 `{model, from, input, output, cached_input, input_audio?}`: `from` a
+ *     0.01…100 000 (15) with at most 2 decimals → micro-USD, `model` (`isAiModel`), `thinking` minimal |
+ *     low | medium | high | xhigh, or instead of `model` the list `models` (1 to 4 `{model, thinking?, note?}`, the first the
+ *     default; `thinking` absent = `ai.thinking`; both keys → refused),
+ *     `upstream_ip` ipv6 | ipv4, `prices` (at most 40 `{model, from, input, output, cached_input, input_audio?, cache_write?}`: `from` a
  *     real day, quoted or not, strictly increasing per model as written; prices USD per 1M tokens, above 0, at most 1000,
  *     at most 6 decimals → pico-USD per token; `input_audio` absent = `input`; sorted by (model, from); none, or none for
  *     the model on a day, is off that day — not an error), `max_output_tokens`, `context_tokens`, `max_request_mb` (→
@@ -85,12 +87,12 @@ import { parseDocument } from 'yaml';
 import { RESERVED_TEMPLATE_ID } from '../shared/cloudApi';
 import { isValidBranchName, isValidSlug, normalizeLogin, previewHostId } from '../shared/cloudNames';
 import { FEATURED_MAX_DEFAULT, FEATURED_MAX_LIMIT } from '../shared/featured';
-import { AI_DEFAULT_MODEL, isAiModel, isUtcDay, type AiPrice } from '../shared/halugraphAi';
+import { AI_DEFAULT_MODEL, AI_THINKING_LEVELS, isAiModel, isAiText, isAiThinking, isUtcDay, type AiPrice, type AiThinking } from '../shared/halugraphAi';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
 import { ACL_LIMIT_MIN, ACL_LIMITS, aiDailyUsdProblem, NET_MBIT_BOUND, type LimitSpec } from './aclLimits';
 import { assistantsProblem } from './assistants/clients';
-import type { AiConfig, AssistantsConfig, CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig, SignupConfig } from './contracts';
+import type { AiConfig, AiModelConfig, AssistantsConfig, CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig, SignupConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { isLoopbackHost, LABEL_RE } from './loopback';
 import { isTemplatePlaceholder, templateRepoProblem } from './templateRepo';
@@ -574,16 +576,23 @@ export const AI_LIMITS = {
   maxRequestMb: { def: 50, min: 1, max: 100 },
   concurrencyPerUser: { def: 4, min: 1, max: 16 },
   concurrencyTotal: { def: 12, min: 1, max: 64 },
+  /** Models users may choose from. */
+  models: { min: 1, max: 4 },
+  /** Characters of a model's note. */
+  note: { max: 80 },
   /** Price entries in all models. */
   prices: { max: 40 },
   /** A price in USD per 1M tokens: above 0, at most this. */
   priceUsd: { max: 1000 },
 } as const;
 export const AI_ACCESS = ['everyone', 'acl'] as const;
-export const AI_THINKING = ['low', 'medium', 'high'] as const;
 export const AI_UPSTREAM_IP = ['ipv6', 'ipv4'] as const;
-const AI_KEYS = ['access', 'daily_usd_per_user', 'daily_usd_total', 'model', 'thinking', 'upstream_ip', 'prices', 'max_output_tokens', 'context_tokens', 'max_request_mb', 'concurrency_per_user', 'concurrency_total'] as const;
-const AI_PRICE_KEYS = ['model', 'from', 'input', 'output', 'cached_input', 'input_audio'] as const;
+const AI_KEYS = ['access', 'daily_usd_per_user', 'daily_usd_total', 'model', 'models', 'thinking', 'upstream_ip', 'prices', 'max_output_tokens', 'context_tokens', 'max_request_mb', 'concurrency_per_user', 'concurrency_total'] as const;
+const AI_MODEL_KEYS = ['model', 'thinking', 'note'] as const;
+const AI_MODELS_LIST = `"ai.models" must be a list of ${AI_LIMITS.models.min} to ${AI_LIMITS.models.max} models (${AI_MODEL_KEYS.join(', ')})`;
+const aiNoteProblem = (where: string) => `"${where}" must be a text of 1 to ${AI_LIMITS.note.max} characters without control characters`;
+const isAiNote = (v: unknown): v is string => isAiText(v, AI_LIMITS.note.max) && v !== '';
+const AI_PRICE_KEYS = ['model', 'from', 'input', 'output', 'cached_input', 'input_audio', 'cache_write'] as const;
 const AI_PRICES_LIST = `"ai.prices" must be a list of prices (${AI_PRICE_KEYS.join(', ')})`;
 const AI_PRICES_MANY = `"ai.prices" may list at most ${AI_LIMITS.prices.max} prices`;
 const aiModelProblem = (where: string) => `"${where}" must be a Gemini model name such as ${AI_DEFAULT_MODEL} (gemini- and lower-case letters, digits, dots and hyphens; at most 64 characters)`;
@@ -621,7 +630,7 @@ function byModelThenFrom(a: AiPrice, b: AiPrice): number {
   return a.from < b.from ? -1 : a.from > b.from ? 1 : 0;
 }
 
-/** One entry of `ai.prices` (exactly its keys) → `AiPrice`; `input_audio` absent = `input`. */
+/** One entry of `ai.prices` (exactly its keys) → `AiPrice`; `input_audio` absent = `input`; `cache_write` absent = no surcharge. */
 function parseAiPrice(entry: unknown, i: number): AiPrice {
   const where = `ai.prices[${i}]`;
   if (!isObj(entry)) fail(`"${where}" must be a mapping (${AI_PRICE_KEYS.join(', ')})`);
@@ -633,7 +642,9 @@ function parseAiPrice(entry: unknown, i: number): AiPrice {
   const outputPico = aiPriceUnits(entry, 'output', `${where}.output`);
   const cachedInputPico = aiPriceUnits(entry, 'cached_input', `${where}.cached_input`);
   const audioInputPico = entry.input_audio === undefined || entry.input_audio === null ? inputPico : aiPriceUnits(entry, 'input_audio', `${where}.input_audio`);
-  return { model, from, inputPico, outputPico, cachedInputPico, audioInputPico };
+  const price: AiPrice = { model, from, inputPico, outputPico, cachedInputPico, audioInputPico };
+  if (entry.cache_write !== undefined && entry.cache_write !== null) price.cacheWritePico = aiPriceUnits(entry, 'cache_write', `${where}.cache_write`);
+  return price;
 }
 
 /**
@@ -656,9 +667,30 @@ function parseAiPrices(raw: unknown): AiPrice[] {
   return prices.sort(byModelThenFrom);
 }
 
+/** `ai.models` → the models in the order of the file; `thinking` is what an entry without its own gets. */
+function parseAiModels(raw: unknown, thinking: AiThinking): AiModelConfig[] {
+  if (!Array.isArray(raw) || raw.length < AI_LIMITS.models.min || raw.length > AI_LIMITS.models.max) fail(AI_MODELS_LIST);
+  const seen = new Set<string>();
+  return raw.map((entry: unknown, i) => {
+    const where = `ai.models[${i}]`;
+    if (!isObj(entry)) fail(`"${where}" must be a mapping (${AI_MODEL_KEYS.join(', ')})`);
+    for (const k of Object.keys(entry)) if (!(AI_MODEL_KEYS as readonly string[]).includes(k)) fail(`unknown key "${where}.${k}"`);
+    const model = str(entry, 'model', `${where}.model`);
+    if (!isAiModel(model)) fail(aiModelProblem(`${where}.model`));
+    if (seen.has(model)) fail(`"${where}.model" ${model} is listed twice`);
+    seen.add(model);
+    const out: AiModelConfig = { model, thinking: oneOf(entry, 'thinking', `${where}.thinking`, thinking, AI_THINKING_LEVELS) };
+    if (entry.note !== undefined && entry.note !== null) {
+      if (!isAiNote(entry.note)) fail(aiNoteProblem(`${where}.note`));
+      out.note = entry.note;
+    }
+    return out;
+  });
+}
+
 /**
  * `ai:` of cloud.yaml → `CloudConfig.ai` (spec §13.17 Configuration). Absent or null (a bare `ai:` whose lines are
- * commented out) → null: halugraph AI off. Unknown keys are refused with their path (`ai.thinkng`); money becomes
+ * commented out) → null: halugraph AI off. With `models:` the result's `model` and `thinking` are the first one's. Unknown keys are refused with their path (`ai.thinkng`); money becomes
  * integers (`AI_LIMITS`). An `ai:` without prices, or without one for its model today, parses: the broker is then off
  * with its reason (`aiState`).
  */
@@ -670,12 +702,17 @@ function parseAi(root: Obj): AiConfig | null {
   const whole = (key: string, rule: { def: number; min: number; max: number }) => num(a, key, `ai.${key}`, rule.def, { ...rule, int: true });
   const model = str(a, 'model', 'ai.model', AI_DEFAULT_MODEL);
   if (!isAiModel(model)) fail(aiModelProblem('ai.model'));
+  const thinking = oneOf(a, 'thinking', 'ai.thinking', 'medium', AI_THINKING_LEVELS);
+  const listed = a.models !== undefined && a.models !== null;
+  if (listed && a.model !== undefined && a.model !== null) fail('"ai.model" and "ai.models" cannot both be set: list every model in ai.models');
+  const models = listed ? parseAiModels(a.models, thinking) : null;
   return {
     access: oneOf(a, 'access', 'ai.access', 'everyone', AI_ACCESS),
     dailyBudgetMicroUsd: usd('daily_usd_per_user', L.dailyUsdPerUser),
     totalBudgetMicroUsd: usd('daily_usd_total', L.dailyUsdTotal),
-    model,
-    thinking: oneOf(a, 'thinking', 'ai.thinking', 'medium', AI_THINKING),
+    model: models?.[0].model ?? model,
+    thinking: models?.[0].thinking ?? thinking,
+    ...(models ? { models } : {}),
     upstreamIp: oneOf(a, 'upstream_ip', 'ai.upstream_ip', 'ipv6', AI_UPSTREAM_IP),
     prices: parseAiPrices(a.prices),
     maxOutputTokens: whole('max_output_tokens', L.maxOutputTokens),
@@ -688,7 +725,7 @@ function parseAi(root: Obj): AiConfig | null {
 
 /**
  * An `AiConfig` with `ai:`'s defaults (`over` replaces them): the harness, `halugraph-cloud dev`. No price
- * unless `over` gives some (`aiPrice`), as an `ai:` without `prices`.
+ * unless `over` gives some (`aiPrice`), as an `ai:` without `prices`. With `models` its first entry gives `model` and `thinking`.
  */
 export function aiConfig(over: Partial<AiConfig> = {}): AiConfig {
   const L = AI_LIMITS;
@@ -696,8 +733,8 @@ export function aiConfig(over: Partial<AiConfig> = {}): AiConfig {
     access: 'everyone',
     dailyBudgetMicroUsd: L.dailyUsdPerUser.def * 1e6,
     totalBudgetMicroUsd: L.dailyUsdTotal.def * 1e6,
-    model: AI_DEFAULT_MODEL,
-    thinking: 'medium',
+    model: over.models?.[0]?.model ?? AI_DEFAULT_MODEL,
+    thinking: over.models?.[0]?.thinking ?? 'medium',
     upstreamIp: 'ipv6',
     prices: [],
     maxOutputTokens: L.maxOutputTokens.def,
@@ -713,9 +750,10 @@ export function aiConfig(over: Partial<AiConfig> = {}): AiConfig {
  * One price in cloud.yaml's units (USD per 1M tokens) as `AiPrice`, by the rules of `ai.prices` (the harness,
  * `halugraph-cloud dev`); throws `CloudConfigError` naming `ai.prices[0].<key>`.
  */
-export function aiPrice(p: { model: string; from: string; input: number; output: number; cachedInput: number; inputAudio?: number }): AiPrice {
+export function aiPrice(p: { model: string; from: string; input: number; output: number; cachedInput: number; inputAudio?: number; cacheWrite?: number }): AiPrice {
   const entry: Obj = { model: p.model, from: p.from, input: p.input, output: p.output, cached_input: p.cachedInput };
   if (p.inputAudio !== undefined) entry.input_audio = p.inputAudio;
+  if (p.cacheWrite !== undefined) entry.cache_write = p.cacheWrite;
   return parseAiPrice(entry, 0);
 }
 
@@ -727,7 +765,7 @@ export function aiPrice(p: { model: string; from: string; input: number; output:
  */
 function aiProblem(ai: unknown): string | null {
   if (ai === undefined || ai === null) return null;
-  const FIELDS = 'access, dailyBudgetMicroUsd, totalBudgetMicroUsd, model, thinking, upstreamIp, prices, maxOutputTokens, contextTokens, maxRequestBytes, concurrencyPerUser, concurrencyTotal';
+  const FIELDS = 'access, dailyBudgetMicroUsd, totalBudgetMicroUsd, model, thinking, models?, upstreamIp, prices, maxOutputTokens, contextTokens, maxRequestBytes, concurrencyPerUser, concurrencyTotal';
   if (!isObj(ai)) return `"ai" must be a halugraph AI configuration (${FIELDS})`;
   const whole = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
   const L = AI_LIMITS;
@@ -735,7 +773,24 @@ function aiProblem(ai: unknown): string | null {
   if (!whole(ai.dailyBudgetMicroUsd, 0, L.dailyUsdPerUser.max * 1e6)) return `"ai.daily_usd_per_user" must be whole micro-USD from 0 to ${L.dailyUsdPerUser.max * 1e6} (dailyBudgetMicroUsd)`;
   if (!whole(ai.totalBudgetMicroUsd, 1, L.dailyUsdTotal.max * 1e6)) return `"ai.daily_usd_total" must be whole micro-USD from 1 to ${L.dailyUsdTotal.max * 1e6} (totalBudgetMicroUsd)`;
   if (!isAiModel(ai.model)) return aiModelProblem('ai.model');
-  if (!(AI_THINKING as readonly unknown[]).includes(ai.thinking)) return `"ai.thinking" must be one of ${AI_THINKING.join(', ')}`;
+  if (!isAiThinking(ai.thinking)) return `"ai.thinking" must be one of ${AI_THINKING_LEVELS.join(', ')}`;
+  if (ai.models !== undefined) {
+    const models: unknown = ai.models;
+    if (!Array.isArray(models) || models.length < L.models.min || models.length > L.models.max) return AI_MODELS_LIST;
+    const seen = new Set<unknown>();
+    for (let i = 0; i < models.length; i++) {
+      const m: unknown = models[i];
+      const where = `ai.models[${i}]`;
+      if (!isObj(m)) return `"${where}" must be a mapping (${AI_MODEL_KEYS.join(', ')})`;
+      if (!isAiModel(m.model)) return aiModelProblem(`${where}.model`);
+      if (seen.has(m.model)) return `"${where}.model" ${m.model} is listed twice`;
+      seen.add(m.model);
+      if (!isAiThinking(m.thinking)) return `"${where}.thinking" must be one of ${AI_THINKING_LEVELS.join(', ')}`;
+      if (m.note !== undefined && !isAiNote(m.note)) return aiNoteProblem(`${where}.note`);
+    }
+    const first = models[0] as AiModelConfig;
+    if (first.model !== ai.model || first.thinking !== ai.thinking) return '"ai.models[0]" must be the default model: the same as "ai.model" and "ai.thinking"';
+  }
   if (!(AI_UPSTREAM_IP as readonly unknown[]).includes(ai.upstreamIp)) return `"ai.upstream_ip" must be one of ${AI_UPSTREAM_IP.join(', ')}`;
   const prices: unknown = ai.prices;
   if (!Array.isArray(prices)) return '"ai.prices" must be a list of prices (model, from, inputPico, outputPico, cachedInputPico, audioInputPico)';
@@ -749,6 +804,7 @@ function aiProblem(ai: unknown): string | null {
     for (const [key, name] of [['inputPico', 'input'], ['outputPico', 'output'], ['cachedInputPico', 'cached_input'], ['audioInputPico', 'input_audio']] as const) {
       if (!whole(p[key], 1, L.priceUsd.max * 1e6)) return `"${where}.${name}" must be whole pico-USD per token from 1 to ${L.priceUsd.max * 1e6} (${key})`;
     }
+    if (p.cacheWritePico !== undefined && !whole(p.cacheWritePico, 1, L.priceUsd.max * 1e6)) return `"${where}.cache_write" must be whole pico-USD per token from 1 to ${L.priceUsd.max * 1e6} (cacheWritePico)`;
     if (i > 0 && byModelThenFrom(prices[i - 1] as AiPrice, p as unknown as AiPrice) >= 0) return `"${where}" must come after "ai.prices[${i - 1}]": prices sorted by model, then from, each (model, from) once`;
   }
   const bounded = (v: unknown, key: string, r: { min: number; max: number }) => (whole(v, r.min, r.max) ? null : `"ai.${key}" must be a whole number from ${r.min} to ${r.max}`);

@@ -3,13 +3,20 @@
  */
 import type { CloudLimits } from '../shared/cloudApi';
 import type { AiPrice } from '../shared/halugraphAi';
-import { aiBudgetFor, aiNoBudgetCode, aiState } from './aiAccess';
-import type { AclDecision, AiConfig } from './contracts';
+import { aiBudgetFor, aiDefaultModel, aiMinReserve, aiModelsOf, aiNoBudgetCode, aiOffered, aiState } from './aiAccess';
+import type { AclDecision, AiConfig, AiModelConfig } from './contracts';
 
 const LIMITS: CloudLimits = { quotaBytes: 1, cpus: 1, memoryBytes: 1, pids: 1, maxProjects: 1, maxRunningProjects: 1, maxAttachmentBytes: 1 };
 const P2026: AiPrice = { model: 'gemini-3.8-flash', from: '2026-09-02', inputPico: 750_000, outputPico: 3_750_000, cachedInputPico: 75_000, audioInputPico: 750_000 };
 const P2027: AiPrice = { model: 'gemini-3.8-flash', from: '2027-01-01', inputPico: 1_500_000, outputPico: 7_500_000, cachedInputPico: 150_000, audioInputPico: 1_500_000 };
 const OTHER: AiPrice = { ...P2026, model: 'gemini-4-flash', from: '2026-01-01' };
+const HELIUM: AiPrice = { model: 'gemini-helium', from: '2026-12-18', inputPico: 1_500_000, outputPico: 7_500_000, cachedInputPico: 75_000, audioInputPico: 1_500_000 };
+const HELIUM_W: AiPrice = { ...HELIUM, from: '2027-01-12', cacheWritePico: 1_875_000 };
+const CARBON: AiPrice = { model: 'gemini-4-carbon', from: '2026-12-01', inputPico: 4_000_000, outputPico: 20_000_000, cachedInputPico: 200_000, audioInputPico: 4_000_000 };
+const M_HELIUM: AiModelConfig = { model: 'gemini-helium', thinking: 'medium' };
+const M_CARBON: AiModelConfig = { model: 'gemini-4-carbon', thinking: 'high', note: 'strongest reasoning' };
+/** Helium first (the default), Carbon second. */
+const two = (over: Partial<AiConfig> = {}) => config({ model: 'gemini-helium', models: [M_HELIUM, M_CARBON], prices: [CARBON, HELIUM, HELIUM_W], ...over });
 
 function config(over: Partial<AiConfig> = {}): AiConfig {
   return {
@@ -75,8 +82,9 @@ describe('aiState (spec §13.17 Who may use it): the first failing condition win
   const base = { config: config(), key: 'ok' as const, store: 'ok', day: '2026-10-11' };
 
   it('on, with the price of the day', () => {
-    expect(aiState(base)).toEqual({ on: true, price: P2026 });
-    expect(aiState({ ...base, day: '2027-01-01' })).toEqual({ on: true, price: P2027 });
+    const one = { model: 'gemini-3.8-flash', thinking: 'medium' };
+    expect(aiState(base)).toEqual({ on: true, offered: [{ config: one, price: P2026 }] });
+    expect(aiState({ ...base, day: '2027-01-01' })).toEqual({ on: true, offered: [{ config: one, price: P2027 }] });
   });
 
   it('each reason, in order', () => {
@@ -92,6 +100,47 @@ describe('aiState (spec §13.17 Who may use it): the first failing condition win
     expect(aiState({ ...base, day: '2026-08-01' })).toEqual({ on: false, reason: 'no price for gemini-3.8-flash on 2026-08-01' });
     expect(aiState({ ...base, config: config({ prices: [OTHER] }) })).toEqual({ on: false, reason: 'no price for gemini-3.8-flash on 2026-10-11' });
     expect(aiState({ ...base, config: config({ model: 'gemini-4-flash' }) })).toEqual({ on: false, reason: 'no price for gemini-4-flash on 2026-10-11' });
-    expect(aiState({ ...base, config: config({ model: 'gemini-4-flash', prices: [P2026, OTHER] }) })).toEqual({ on: true, price: OTHER });
+    expect(aiState({ ...base, config: config({ model: 'gemini-4-flash', prices: [P2026, OTHER] }) })).toMatchObject({ on: true, offered: [{ price: OTHER }] });
+  });
+
+  it('several models: on while one has a price, with the offered ones in order; off names them all', () => {
+    const on = { ...base, config: two() };
+    expect(aiState({ ...on, day: '2026-12-30' })).toEqual({ on: true, offered: [{ config: M_HELIUM, price: HELIUM }, { config: M_CARBON, price: CARBON }] });
+    expect(aiState({ ...on, day: '2026-12-10' })).toEqual({ on: true, offered: [{ config: M_CARBON, price: CARBON }] });
+    expect(aiState({ ...on, day: '2026-11-30' })).toEqual({ on: false, reason: 'no price for any of gemini-helium, gemini-4-carbon on 2026-11-30' });
+    expect(aiState({ ...base, config: two({ models: [M_HELIUM] }) })).toEqual({ on: false, reason: 'no price for gemini-helium on 2026-10-11' });
+  });
+});
+
+describe('aiModelsOf, aiOffered, aiDefaultModel (spec §13.17 Who may use it)', () => {
+  it('without a list: the one model with its thinking', () => {
+    expect(aiModelsOf(config({ thinking: 'high' }))).toEqual([{ model: 'gemini-3.8-flash', thinking: 'high' }]);
+    expect(aiModelsOf(two())).toEqual([M_HELIUM, M_CARBON]);
+  });
+
+  it('offered: the models with a price that day, in the order of the list, with that day\'s price', () => {
+    expect(aiOffered(two(), '2027-01-11')).toEqual([{ config: M_HELIUM, price: HELIUM }, { config: M_CARBON, price: CARBON }]);
+    expect(aiOffered(two(), '2027-01-12')).toEqual([{ config: M_HELIUM, price: HELIUM_W }, { config: M_CARBON, price: CARBON }]);
+    expect(aiOffered(two(), '2026-12-17').map((o) => o.config.model)).toEqual(['gemini-4-carbon']);
+    expect(aiOffered(two(), '2026-11-30')).toEqual([]);
+    // a price of a model that is not listed offers nothing
+    expect(aiOffered(config({ prices: [OTHER, HELIUM] }), '2027-01-12')).toEqual([]);
+  });
+
+  it('the default: the first offered that day, else the first configured', () => {
+    expect(aiDefaultModel(two(), '2026-12-30')).toBe('gemini-helium');
+    expect(aiDefaultModel(two(), '2026-12-10')).toBe('gemini-4-carbon');
+    expect(aiDefaultModel(two(), '2026-11-30')).toBe('gemini-helium');
+    expect(aiDefaultModel(config({ prices: [] }), '2026-12-30')).toBe('gemini-3.8-flash');
+  });
+});
+
+describe('aiMinReserve (spec §13.17 One request, step 10)', () => {
+  it('the smallest reservation of the offered models, whatever their order', () => {
+    const at = (day: string) => aiMinReserve(aiOffered(two(), day), 32_000);
+    expect(at('2026-12-30')).toBe(246_144); // Gemini Helium: 4096 x $1.50 + 32000 x $7.50 per 1M
+    expect(at('2027-01-12')).toBe(247_680); // input at the cache write price
+    expect(at('2026-12-10')).toBe(656_384); // Gemini 4 Carbon alone
+    expect(aiMinReserve([...aiOffered(two(), '2026-12-30')].reverse(), 32_000)).toBe(246_144);
   });
 });
