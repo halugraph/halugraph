@@ -111,6 +111,8 @@ siteOnly('only the site\'s AI: it starts by itself, in the brand\'s words, and c
   await expect(notice).toContainText('Sample AI started by itself.', SLOW);
   await expect(notice).not.toContainText(/halugraph/i);
   await page.screenshot({ path: info.outputPath('auto-started.png') });
+  // the notice comes with the terminal, before the program in it ran: stop it only then
+  await expect.poll(() => cloud.fakeAgentLaunches().length, SLOW).toBe(1);
   await notice.getByRole('button', { name: 'Stop it' }).click();
   await expect(notice).toHaveCount(0, SLOW);
   expect(cloud.fakeAgentLaunches()).toHaveLength(1);
