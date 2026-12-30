@@ -21,7 +21,8 @@
  * * **user** — `/me`'s `ai` (`infoFor`): undefined without `ai:` or with a budget of 0 (no call); else the broker's
  *   numbers for today with the user's budget, the next 00:00 UTC, its `problem` and `lastError`; asked with a 1 s
  *   timeout and cached 5 s per user and budget. A broker that does not answer (or refuses, or answers nonsense) gives
- *   `problem: {code: 'off', text: AI_OFF_TEXT}` and zeros.
+ *   `problem: {code: 'off', text: AI_OFF_TEXT}` and zeros. Where cloud.yaml lists `models`: also the ones offered today
+ *   (`meModels`), with what the broker says is blocked for this user.
  * * **overview** — the admin card (`adminOverview`, 2 s, cached 5 s) and the rows (`adminRow`, from the same overview:
  *   one call for the whole users table): `service: 'unreachable'` with the reason when the broker does not answer.
  *
@@ -37,9 +38,9 @@
  * Timers are unref'd. Library code: the clock is injected (no `Date.now`).
  */
 import net from 'node:net';
-import type { AdminAiOverview, AdminAiRow, AuditEntry, CloudAiInfo } from '../../shared/cloudApi';
-import { AI_OFF_TEXT, nextUtcMidnight, priceFor, utcDay } from '../../shared/halugraphAi';
-import { aiBudgetFor } from '../aiAccess';
+import type { AdminAiOverview, AdminAiRow, AuditEntry, CloudAiInfo, CloudAiModel } from '../../shared/cloudApi';
+import { AI_OFF_TEXT, nextUtcMidnight, utcDay, type AiPrice, type AiThinking } from '../../shared/halugraphAi';
+import { aiBudgetFor, aiDefaultModel, aiOffered } from '../aiAccess';
 import { aiKeyOf } from '../aiKey';
 import { siteAi } from '../brandAgents';
 import {
@@ -53,6 +54,7 @@ import {
   type ControlRequest,
   type ControlVerb,
   type OverviewAnswer,
+  type UserAnswer,
 } from '../ai/protocol';
 import { LOGIN_RE } from '../../shared/cloudNames';
 import type { AclDecision, AclSource, AiClient, AiConfig, AiStartOptions, AuditLog, Clock, CloudConfig, UserProfile, UserStore, WorkspaceManager } from '../contracts';
@@ -124,17 +126,47 @@ export interface AiClientOptions {
 /** pico-USD per token → USD per 1M tokens (exact for ≤ 6 decimals: 750 000 → 0.75). */
 const usdPerMillion = (pico: number) => pico / 1e6;
 
+/** What the meter charges for input not read from the cache (`costMicroUsd`'s rate). */
+const inputPico = (p: AiPrice) => Math.max(p.inputPico, p.cacheWritePico ?? 0);
+
+/** A price for OpenCode's cost display, in USD per 1M tokens. */
+const startPrice = (p: AiPrice): NonNullable<AiStartOptions['price']> => ({ input: usdPerMillion(inputPico(p)), output: usdPerMillion(p.outputPico), cachedInput: usdPerMillion(p.cachedInputPico) });
+
+/** The level in the start options' old field, where a running older supervisor refuses the two outer ones. */
+const startThinking = (t: AiThinking): AiStartOptions['thinking'] => (t === 'minimal' ? 'low' : t === 'xhigh' ? 'high' : t);
+
 /**
  * The project start options' `ai` (spec §13.17 Start options): whenever cloud.yaml has `ai:` — the same for every
- * user (the capability; who may use it is `/me`'s and the broker's business). `price` is the model's price of the UTC
- * day of `nowMs` in USD per 1M tokens (OpenCode's own cost display; the broker meters), absent when there is none.
+ * user (the capability; who may use it is `/me`'s and the broker's business). `model`, `thinking` and `price` are those
+ * of the default model of the UTC day of `nowMs`; `price` (OpenCode's own cost display; the broker meters) is absent when
+ * no model has one. `models` (every offered one) only where cloud.yaml lists `models` and one is offered.
  */
 export function aiStartOptionsFor(ai: AiConfig | null | undefined, nowMs: number): AiStartOptions | undefined {
   if (!ai) return undefined;
-  const out: AiStartOptions = { model: ai.model, thinking: ai.thinking, contextTokens: ai.contextTokens, maxOutputTokens: ai.maxOutputTokens };
-  const p = priceFor(ai.prices, ai.model, utcDay(nowMs));
-  if (p) out.price = { input: usdPerMillion(p.inputPico), output: usdPerMillion(p.outputPico), cachedInput: usdPerMillion(p.cachedInputPico) };
+  const offered = aiOffered(ai, utcDay(nowMs));
+  const first = offered[0];
+  const { model, thinking } = first?.config ?? ai;
+  const out: AiStartOptions = { model, thinking: startThinking(thinking), contextTokens: ai.contextTokens, maxOutputTokens: ai.maxOutputTokens };
+  if (!first) return out;
+  out.price = startPrice(first.price);
+  if (ai.models) out.models = offered.map(({ config: c, price }) => ({ model: c.model, thinking: c.thinking, price: startPrice(price), ...(c.note !== undefined ? { note: c.note } : {}) }));
   return out;
+}
+
+/**
+ * `/me`'s `ai.models`: the models offered on `day`, the default first; undefined without a list in cloud.yaml or when none
+ * is offered. `costFactor`: how much faster than the cheapest one (by output price) it uses the budget, by the larger of
+ * its input and output price ratios. `blocked` is the broker's answer; an older broker sends none.
+ */
+export function meModels(ai: AiConfig, day: string, blocked: UserAnswer['blocked'] = []): CloudAiModel[] | undefined {
+  const offered = ai.models ? aiOffered(ai, day) : [];
+  if (offered.length === 0) return undefined;
+  const cheapest = offered.reduce((a, b) => (b.price.outputPico < a.price.outputPico ? b : a)).price;
+  return offered.map(({ config: c, price }) => {
+    const by = blocked.find((b) => b.model === c.model)?.by;
+    const factor = Math.max(inputPico(price) / inputPico(cheapest), price.outputPico / cheapest.outputPico);
+    return { model: c.model, thinking: c.thinking, ...(c.note !== undefined ? { note: c.note } : {}), costFactor: Math.round(factor * 10) / 10, ...(by ? { blocked: by } : {}) };
+  });
 }
 
 const RESULT_OF: Record<AiEvent['type'], AuditEntry['result']> = {
@@ -348,10 +380,15 @@ export function createAiClient(o: AiClientOptions): AiClient {
     const hit = userCache.get(key);
     if (hit && now - hit.at < t.userCacheMs) return hit.info;
     for (const [k, v] of userCache) if (now - v.at >= t.userCacheMs) userCache.delete(k);
-    const base = { model: ai.model, budgetMicroUsd: budget, resetsAt: new Date(nextUtcMidnight(now)).toISOString() };
+    const day = utcDay(now);
+    const models = (blocked?: UserAnswer['blocked']) => {
+      const list = meModels(ai, day, blocked);
+      return list ? { models: list } : {};
+    };
+    const base = { model: aiDefaultModel(ai, day), budgetMicroUsd: budget, resetsAt: new Date(nextUtcMidnight(now)).toISOString() };
     const info = call('user', { verb: 'user', userId: user.id, budgetMicroUsd: budget }, t.userTimeoutMs).then(
-      (a): CloudAiInfo => ({ ...base, usedMicroUsd: a.usedMicroUsd, ...(a.problem ? { problem: a.problem } : {}), ...(a.lastError ? { lastError: a.lastError } : {}) }),
-      (): CloudAiInfo => ({ model: base.model, usedMicroUsd: 0, budgetMicroUsd: budget, resetsAt: base.resetsAt, problem: { code: 'off', text: siteRefusalText(names, 'off', AI_OFF_TEXT) } }),
+      (a): CloudAiInfo => ({ ...base, ...models(a.blocked), usedMicroUsd: a.usedMicroUsd, ...(a.problem ? { problem: a.problem } : {}), ...(a.lastError ? { lastError: a.lastError } : {}) }),
+      (): CloudAiInfo => ({ ...base, ...models(), usedMicroUsd: 0, problem: { code: 'off', text: siteRefusalText(names, 'off', AI_OFF_TEXT) } }),
     );
     userCache.set(key, { at: now, info });
     return info;
@@ -381,7 +418,7 @@ export function createAiClient(o: AiClientOptions): AiClient {
         service: 'unreachable',
         on: false,
         reason: say(o.kind === 'none' ? AI_NO_BROKER_TEXT : AI_UNREACHABLE_REASON),
-        model: ai.model,
+        model: aiDefaultModel(ai, utcDay(clock.now())),
         day: utcDay(clock.now()),
         usedMicroUsd: 0,
         budgetMicroUsd: ai.totalBudgetMicroUsd,
@@ -397,6 +434,7 @@ export function createAiClient(o: AiClientOptions): AiClient {
       on: a.state.on,
       ...(a.state.on ? {} : { reason: a.state.reason }),
       model: a.model,
+      ...(a.models ? { models: a.models.map((m) => ({ model: m.model, thinking: m.thinking, usedMicroUsd: m.microUsd, requests: m.requests })) } : {}),
       day: a.day,
       usedMicroUsd: a.usedMicroUsd,
       budgetMicroUsd: a.totalBudgetMicroUsd,

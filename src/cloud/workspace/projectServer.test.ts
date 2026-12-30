@@ -168,6 +168,11 @@ describe('the project-server spec (spec §13.1)', () => {
     // the process backend's paths (spaces, non-ASCII) are fine
     const dev = { model: 'gemini-3-pro-preview', opencodeConfig: '/data dir ä/run/7/ai-files/opencode.json', launcher: '/data dir ä/run/7/ai-files/opencode' };
     const parsedDev = parseProjectServerSpec(spec({ ai: dev }));
+    const several = { ...ai, models: [ai.model, 'gemini-helium'] };
+    const parsedSeveral = parseProjectServerSpec(spec({ ai: several }));
+    if (typeof parsedSeveral === 'string') throw new Error(parsedSeveral);
+    expect(parsedSeveral.ai).toEqual(several);
+    expect(hostedStartOptions(parsedSeveral, () => undefined).hosted!.ai).toEqual(several);
     if (typeof parsedDev === 'string') throw new Error(parsedDev);
     expect(parsedDev.ai).toEqual(dev);
     // absent stays absent, all the way to startServer
@@ -180,6 +185,12 @@ describe('the project-server spec (spec §13.1)', () => {
       null,
       'gemini-3.8-flash',
       { model: 'gemini-3.8-flash', thinking: 'medium', contextTokens: 1048576, maxOutputTokens: 32000 },
+      { ...ai, models: [] },
+      { ...ai, models: ['gemini-helium', ai.model] },
+      { ...ai, models: [ai.model, ai.model] },
+      { ...ai, models: [ai.model, 'x'] },
+      { ...ai, models: [ai.model, 'gemini-a', 'gemini-b', 'gemini-c', 'gemini-d'] },
+      { ...ai, models: 'gemini-3.8-flash' },
       { ...ai, model: 'x' },
       { ...ai, model: "gemini-3'x" },
       { ...ai, opencodeConfig: 'opencode.json' },

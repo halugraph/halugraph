@@ -104,9 +104,8 @@
  *
  * *(halugraph AI, spec §13.17 doctor)* Each skipped with "no ai: in cloud.yaml" while cloud.yaml has no `ai:`;
  * doctor never calls Google and never prints the key (nor any part of it):
- * * `ai-config` — model, thinking, access, the budgets, today's price, `upstream_ip`; no price for the model today
- *   fails (the broker is off); warns for a per-user budget above the total, the model's newest price older than 365
- *   days, `runsc` (`aiConfigFinding`, pure); `daily_usd_per_user: 0` skips it (off for everyone);
+ * * `ai-config` — each model with its thinking and today's price, access, the budgets, `upstream_ip`; no price for any of them
+ *   today fails (the broker is off); its warnings are at `aiConfigFinding` (pure); `daily_usd_per_user: 0` skips it (off for everyone);
  * * `ai-service` — `/etc/systemd/system/halugraph-ai.service` installed (else a warning), `systemctl is-active` /
  *   `is-enabled`, the installed unit against the release's (as release.sh's note);
  * * `cred:gemini-api-key` — `/etc/halugraph/credentials/gemini-api-key`: missing fails while the unit is enabled (it
@@ -114,7 +113,8 @@
  *   more than 512 bytes after trimming fails (`geminiKeyProblem`, the broker's rules); while the unit runs, its loaded
  *   copy `/run/credentials/halugraph-ai.service/gemini-api-key` exists;
  * * `ai-broker` — `hello` on `/run/halugraph-ai/control.sock` (the broker's own socket; `DoctorDeps.aiControl`,
- *   `aiControlLine`): on passes with its day; off, no answer, another model or release warn;
+ *   `aiControlLine`): on passes with its models and day; off, no answer, other models than
+ *   cloud.yaml offers that day or another release warn;
  * * `ai-groups` — `/etc/group` and `/etc/passwd`: group `halugraph-ai` lists `halugraph`, user `halugraph-ai` exists and
  *   is not in group `halugraph` (the broker never reaches wsd.sock); the running gateway's `/proc/<MainPID>/status`
  *   holds the group (else a warning: restart it);
@@ -150,7 +150,7 @@ import tls from 'node:tls';
 import { sniffAsset, SNIFF_HEAD_BYTES } from '../server/assetSniff';
 import { publishLoginProblem } from '../shared/cloudNames';
 import { featuredMax } from '../shared/featured';
-import { cleanAiText, formatUsd, priceFor, utcDay } from '../shared/halugraphAi';
+import { cleanAiText, formatUsd, minReserveMicroUsd, priceFor, utcDay, type AiPrice } from '../shared/halugraphAi';
 import { GOOGLE_KEY_MAX_BYTES, googleKeyProblem } from './aiKey';
 import { AI_USAGE_SCHEMA } from './ai/usage';
 import { AI_CONTROL_MAX_ANSWER_BYTES, AI_CONTROL_SOCKET, AI_SOCKET_DIR, AI_SOCKET_NAME, encodeControlRequest, parseControlAnswer, type HelloAnswer } from './ai/protocol';
@@ -162,6 +162,7 @@ import { readDownloads, trustedDownloadKeys, type DownloadsResult } from './gate
 import { formatSize } from '../shared/desktop';
 import type { Brand } from '../shared/brand';
 import { OFFERED_AI_NAMES } from '../shared/offeredAgents';
+import { AI_KNOWN_LEVELS, aiDefaultModel, aiModelsOf, aiOffered } from './aiAccess';
 import { siteAi } from './brandAgents';
 import { PACK_FILES, readBrandPack, type BrandPack } from './brandPack';
 import { OG_FILE, OG_FILE_2X } from './gateway/publicFiles';
@@ -523,38 +524,83 @@ function usdPer1M(pico: number): string {
 const DAY_MS = 86_400_000;
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
 
+/** The first day on which Google charges for cache writes on all Gemini 4 models, Gemini Helium included (its pricing page, read 2026-12-30). */
+const CACHE_WRITE_FROM = '2027-01-12';
+const chargesCacheWrites = (model: string) => model === 'gemini-helium' || model.startsWith('gemini-4-');
+
 /**
- * *(halugraph AI)* The `ai-config` finding (pure): skip while `daily_usd_per_user` is 0 (off for everyone); fail without
- * a price for the model today (the broker is off); warn for a per-user budget above the total (the total caps
- * the day), the model's newest price period started more than 365 days ago, and gVisor (`runsc`); else pass with the
- * model, thinking, access, budgets, today's price and `upstream_ip`.
+ * *(halugraph AI)* The `ai-config` finding (pure): skip while `daily_usd_per_user` is 0 (off for everyone); fail when no
+ * configured model has a price today (the broker is off); else each model with its thinking and today's price, access, the budgets
+ * and `upstream_ip`. Warns: some models have no price today (not offered); a per-user budget above the total (the total caps the
+ * day) or below a model's smallest reservation (it can never start); an offered model's newest price period started more than 365
+ * days ago; a thinking level Google does not document for the model (`AI_KNOWN_LEVELS`); a Gemini 4 price that is
+ * without `cache_write`, or has less than 1.25 times `input`, on 2027-01-12 or later (said before that day too); gVisor (`runsc`).
  */
 export function aiConfigFinding(ai: AiConfig, o: { now: number; runtime: string }): { status: Status; detail: string; fix?: string } {
   if (ai.dailyBudgetMicroUsd === 0) return { status: 'skip', detail: 'halugraph AI is off for everyone (daily_usd_per_user: 0)' };
   const day = utcDay(o.now);
-  const price = priceFor(ai.prices, ai.model, day);
+  const models = aiModelsOf(ai);
+  const offered = aiOffered(ai, day);
+  const priceText = (p: AiPrice) =>
+    `today's price (from ${p.from}): $${usdPer1M(p.inputPico)} input, $${usdPer1M(p.outputPico)} output, $${usdPer1M(p.cachedInputPico)} cached input${p.cacheWritePico === undefined ? '' : `, $${usdPer1M(p.cacheWritePico)} cache write`} per 1M tokens`;
+  const money = `${formatUsd(ai.dailyBudgetMicroUsd)} per user and ${formatUsd(ai.totalBudgetMicroUsd)} in all per UTC day`;
   const summary = [
-    `${ai.model}, thinking ${ai.thinking}, access ${ai.access}`,
-    `${formatUsd(ai.dailyBudgetMicroUsd)} per user and ${formatUsd(ai.totalBudgetMicroUsd)} in all per UTC day`,
-    ...(price ? [`today's price (from ${price.from}): $${usdPer1M(price.inputPico)} input, $${usdPer1M(price.outputPico)} output, $${usdPer1M(price.cachedInputPico)} cached input per 1M tokens`] : []),
+    ...(models.length === 1
+      ? [`${ai.model}, thinking ${ai.thinking}, access ${ai.access}`, money, ...offered.map((m) => priceText(m.price))]
+      : [...offered.map(({ config, price }) => `${config.model}, thinking ${config.thinking}, ${priceText(price)}`), `access ${ai.access}`, money]),
     `upstream_ip ${ai.upstreamIp}`,
   ].join('; ');
   const RESTART = 'then sudo systemctl restart halugraph-ai';
   const fails: { detail: string; fix: string }[] = [];
   const warns: { detail: string; fix: string }[] = [];
-  if (!price) fails.push({ detail: `no price for ${ai.model} on ${day}: halugraph AI is off`, fix: `add a prices entry (the owner confirms Google's prices) for ${ai.model} to ai.prices in cloud.yaml, ${RESTART}` });
+  const names = models.map((m) => m.model).join(', ');
+  const priceFix = (model: string) => `add a prices entry (the owner confirms Google's prices) for ${model} to ai.prices in cloud.yaml, ${RESTART}`;
+  if (offered.length === 0) fails.push({ detail: `no price for ${models.length > 1 ? 'any of ' : ''}${names} on ${day}: halugraph AI is off`, fix: priceFix(names) });
+  else {
+    for (const { model } of models) if (!offered.some((m) => m.config.model === model)) warns.push({ detail: `${model} has no price on ${day}: it is not offered`, fix: priceFix(model) });
+  }
   if (ai.dailyBudgetMicroUsd > ai.totalBudgetMicroUsd) {
     warns.push({
       detail: `daily_usd_per_user (${formatUsd(ai.dailyBudgetMicroUsd)}) is above daily_usd_total (${formatUsd(ai.totalBudgetMicroUsd)}): the total caps everyone's day together`,
       fix: `lower ai.daily_usd_per_user to daily_usd_total or below (or raise daily_usd_total), ${RESTART}`,
     });
   }
-  const newest = ai.prices.filter((p) => p.model === ai.model).reduce<string | null>((n, p) => (n === null || p.from > n ? p.from : n), null);
-  const age = newest === null ? 0 : daysBetween(newest, day);
-  if (newest !== null && age > 365) {
+  for (const { config, price } of offered) {
+    const { model, thinking } = config;
+    const newest = ai.prices.filter((p) => p.model === model).reduce((n, p) => (p.from > n ? p.from : n), price.from);
+    const age = daysBetween(newest, day);
+    if (age > 365) {
+      warns.push({
+        detail: `the newest ${model} price is from ${newest}, ${age} days ago: Google may have changed its prices`,
+        fix: `check Google's Gemini API pricing page (the paid Standard tier) and add a prices entry with its model and from (the owner confirms the prices), ${RESTART}`,
+      });
+    }
+    const smallest = minReserveMicroUsd(price, ai.maxOutputTokens);
+    if (smallest > ai.dailyBudgetMicroUsd) {
+      warns.push({
+        detail: `daily_usd_per_user (${formatUsd(ai.dailyBudgetMicroUsd)}) is below the smallest request of ${model} (${formatUsd(smallest)}): it can never start`,
+        fix: `raise ai.daily_usd_per_user, lower ai.max_output_tokens or take the model out of cloud.yaml, ${RESTART}`,
+      });
+    }
+    const levels = AI_KNOWN_LEVELS[model];
+    if (levels && !levels.includes(thinking)) {
+      warns.push({
+        detail: `${model} has no thinking level ${thinking} (${levels.join(', ')}; Google's documentation, read 2026-12-30): Google may refuse every request`,
+        fix: `set a level the model has in cloud.yaml, ${RESTART}`,
+      });
+    }
+  }
+  // before that day, the price that will apply on it: the entry is easily forgotten
+  const later = day < CACHE_WRITE_FROM;
+  const unmetered = models.flatMap(({ model }) => {
+    const p = chargesCacheWrites(model) ? priceFor(ai.prices, model, later ? CACHE_WRITE_FROM : day) : null;
+    return p && (p.cacheWritePico === undefined || p.cacheWritePico < Math.floor(p.inputPico * 1.25)) ? [model] : [];
+  });
+  if (unmetered.length > 0) {
+    const whose = unmetered.join(' and ');
     warns.push({
-      detail: `the newest ${ai.model} price is from ${newest}, ${age} days ago: Google may have changed its prices`,
-      fix: `check Google's Gemini API pricing page (the paid Standard tier) and add a prices entry with its model and from (the owner confirms the prices), ${RESTART}`,
+      detail: `Google charges 1.25 times the input price for cache writes on all Gemini 4 models, Gemini Helium included, from ${CACHE_WRITE_FROM}: the meter ${later ? 'will count' : 'counts'} too little for ${whose}`,
+      fix: `${later ? `add a prices entry from ${CACHE_WRITE_FROM} for` : "correct today's prices entry of"} ${whose}: Google's input price as input and 1.25 times that as cache_write, ${RESTART}`,
     });
   }
   if (o.runtime === 'runsc') warns.push({ detail: 'docker.runtime: runsc', fix: "halugraph AI needs runc, or runsc with --host-uds=open (gVisor refuses the workspace's connections to the broker's socket otherwise)" });
@@ -1087,7 +1133,7 @@ export function brandAgentsFinding(brand: Pick<Brand, 'agents' | 'aiName'>, give
     : given.dailyBudgetMicroUsd === 0
       ? 'ai.daily_usd_per_user is 0'
       : facts?.price === null
-        ? `no price for ${given.model} today`
+        ? `no price for ${aiModelsOf(given).map((m) => m.model).join(' or ')} today`
         : !broker
           ? 'its broker does not answer'
           : broker.state.on
@@ -1146,15 +1192,17 @@ async function halugraphAiFindings(deps: DoctorDeps, config: CloudConfig, app: s
   const run = (file: string, args: string[]) => deps.runner.run(file, args, { timeoutMs: 10_000 });
   const now = deps.now();
   const day = utcDay(now);
+  const offered = aiOffered(ai, day);
   const facts: Record<string, unknown> = {
-    model: ai.model,
-    thinking: ai.thinking,
+    model: aiDefaultModel(ai, day),
+    thinking: (offered[0]?.config ?? ai).thinking,
+    models: aiModelsOf(ai).map((m) => ({ ...m, price: offered.find((x) => x.config.model === m.model)?.price ?? null })),
     access: ai.access,
     upstreamIp: ai.upstreamIp,
     dailyBudgetMicroUsd: ai.dailyBudgetMicroUsd,
     totalBudgetMicroUsd: ai.totalBudgetMicroUsd,
     day,
-    price: priceFor(ai.prices, ai.model, day),
+    price: offered[0]?.price ?? null,
     service: null,
     enabled: null,
     broker: null,
@@ -1230,9 +1278,11 @@ async function halugraphAiFindings(deps: DoctorDeps, config: CloudConfig, app: s
     if (!hello.state.on) {
       warns.push({ detail: `off: ${shown(hello.state.reason)}`, fix: 'see ai-config and cred:gemini-api-key; the broker reads cloud.yaml and the credential at its start: after a change, sudo systemctl restart halugraph-ai' });
     }
-    if (hello.model !== ai.model) warns.push({ detail: `the broker runs ${hello.model}, cloud.yaml says ${ai.model}`, fix: 'sudo systemctl restart halugraph-ai (it reads its copy of cloud.yaml at its start)' });
+    const runs = (hello.models ?? [hello.model]).join(', ');
+    const says = (hello.models ? aiOffered(ai, hello.day).map((m) => m.config.model) : [aiDefaultModel(ai, hello.day)]).join(', ') || 'none';
+    if (runs !== says) warns.push({ detail: `the broker runs ${runs}, cloud.yaml says ${says}`, fix: 'sudo systemctl restart halugraph-ai (it reads its copy of cloud.yaml at its start)' });
     if (hello.version !== config.version) warns.push({ detail: `the broker runs ${shown(hello.version)}, this is ${config.version}`, fix: 'sudo systemctl restart halugraph-ai after a release (release.sh restarts it where it is enabled)' });
-    verdict('ai-broker', [], warns, `on: ${hello.model}, day ${hello.day} (UTC), broker ${hello.version}`);
+    verdict('ai-broker', [], warns, `on: ${runs}, day ${hello.day} (UTC), broker ${hello.version}`);
   });
 
   // ai-groups: the gateway reaches the broker's control socket, the broker never reaches wsd.sock

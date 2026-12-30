@@ -2,8 +2,12 @@
  * The workspace's OpenCode files for halugraph AI (spec §13.17 The files): `opencode.json` and the fail-closed
  * launcher script. Pure builders: they run on every OS.
  */
-import { AI_PROVIDER_ID, HALUGRAPH_AI } from '../../shared/halugraphAi';
-import { aiOpencodeConfig, aiOpencodeLauncher, type AiOpencodeConfigInput } from './aiOpencode';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { AI_PROVIDER_ID, AI_THINKING_LEVELS, HALUGRAPH_AI } from '../../shared/halugraphAi';
+import { aiOpencodeConfig, aiOpencodeLauncher, aiSmallModel, type AiOpencodeConfigInput } from './aiOpencode';
 
 const INPUT: AiOpencodeConfigInput = {
   model: 'gemini-3.8-flash',
@@ -39,7 +43,7 @@ const EXPECTED_JSON = {
           limit: { context: 1048576, output: 32000 },
           cost: { input: 0.75, output: 3.75, cache_read: 0.075 },
           options: { thinkingConfig: { thinkingLevel: 'medium', includeThoughts: true } },
-          variants: { minimal: { disabled: true }, low: { disabled: true }, high: { disabled: true } },
+          variants: { minimal: { disabled: true }, low: { disabled: true }, high: { disabled: true }, xhigh: { disabled: true }, max: { disabled: true } },
         },
       },
     },
@@ -83,15 +87,12 @@ describe('aiOpencodeConfig (spec §13.17 The files)', () => {
     expect(JSON.stringify(c)).not.toMatch(/Halugraph/);
   });
 
-  it('the thinking level is set, and every other variant OpenCode offers is disabled (low, medium, high)', () => {
-    for (const [thinking, disabled] of [
-      ['low', ['minimal', 'medium', 'high']],
-      ['medium', ['minimal', 'low', 'high']],
-      ['high', ['minimal', 'low', 'medium']],
-    ] as const) {
+  it('the thinking level is set, and every other variant is disabled; xhigh, which OpenCode 1.18.34 and 1.19.6 refuse, is written as high', () => {
+    for (const thinking of AI_THINKING_LEVELS) {
+      const written = thinking === 'xhigh' ? 'high' : thinking;
       const m = (aiOpencodeConfig({ ...INPUT, thinking }) as typeof EXPECTED_JSON).provider.halugraph.models['gemini-3.8-flash'];
-      expect(m.options).toEqual({ thinkingConfig: { thinkingLevel: thinking, includeThoughts: true } });
-      expect(Object.keys(m.variants).sort()).toEqual([...disabled].sort());
+      expect(m.options).toEqual({ thinkingConfig: { thinkingLevel: written, includeThoughts: true } });
+      expect(Object.keys(m.variants)).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].filter((v) => v !== written));
       for (const v of Object.values(m.variants)) expect(v).toEqual({ disabled: true });
     }
   });
@@ -134,7 +135,7 @@ describe('aiOpencodeConfig (spec §13.17 The files)', () => {
       [{ model: 'Gemini-3' }, /model/],
       [{ model: "gemini-3'x" }, /model/],
       [{ model: `gemini-${'a'.repeat(58)}` }, /model/],
-      [{ thinking: 'minimal' as never }, /thinking/],
+      [{ thinking: 'max' as never }, /thinking/],
       [{ contextTokens: 0 }, /contextTokens/],
       [{ contextTokens: 1.5 }, /contextTokens/],
       [{ maxOutputTokens: -1 }, /maxOutputTokens/],
@@ -150,6 +151,107 @@ describe('aiOpencodeConfig (spec §13.17 The files)', () => {
     for (const [over, re] of bad) expect(() => aiOpencodeConfig({ ...INPUT, ...over }), JSON.stringify(over)).toThrow(re);
     // the IPv6 loopback forwarder is fine
     expect(() => aiOpencodeConfig({ ...INPUT, baseUrl: 'http://[::1]:7078/v1beta' })).not.toThrow();
+  });
+});
+
+/** Two models as the start options carry them, the dearer one first. */
+const CARBON = { model: 'gemini-4-carbon', thinking: 'xhigh', price: { input: 4, output: 20, cachedInput: 0.2 } } as const;
+const HELIUM = { model: 'gemini-helium', thinking: 'minimal', price: { input: 1.5, output: 7.5, cachedInput: 0.075 } } as const;
+
+describe('several models (spec §13.17 The files)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const config = (models: AiOpencodeConfigInput['models'], over: Partial<AiOpencodeConfigInput> = {}) => aiOpencodeConfig({ ...INPUT, model: models![0].model, models, ...over }) as Record<string, any>;
+
+  it('every model is in the file with its own name, level and price; the first is the default, the cheapest the small model', () => {
+    const c = config([CARBON, HELIUM]);
+    expect(c.model).toBe('halugraph/gemini-4-carbon');
+    expect(c.small_model).toBe('halugraph/gemini-helium');
+    const m = c.provider.halugraph.models;
+    expect(Object.keys(m)).toEqual(['gemini-4-carbon', 'gemini-helium']);
+    expect(m['gemini-4-carbon']).toMatchObject({ name: 'Gemini 4 Carbon (halugraph AI)', family: 'gemini-carbon', limit: { context: 1048576, output: 32000 }, cost: { input: 4, output: 20, cache_read: 0.2 }, options: { thinkingConfig: { thinkingLevel: 'high', includeThoughts: true } } });
+    expect(m['gemini-helium']).toMatchObject({ name: 'Gemini Helium (halugraph AI)', family: 'gemini-helium', cost: { input: 1.5, output: 7.5, cache_read: 0.075 }, options: { thinkingConfig: { thinkingLevel: 'minimal', includeThoughts: true } } });
+    expect(m['gemini-helium'].variants).not.toHaveProperty('minimal');
+    expect(m['gemini-4-carbon'].variants).not.toHaveProperty('high');
+    expect(m['gemini-4-carbon'].variants.xhigh).toEqual({ disabled: true });
+    expect(config([CARBON, HELIUM], { aiName: 'Sample AI' }).provider.halugraph.models['gemini-helium'].name).toBe('Gemini Helium (Sample AI)');
+  });
+
+  it('a list of one equals the single model', () => {
+    expect(config([{ model: INPUT.model, thinking: INPUT.thinking, price: INPUT.price }])).toEqual(aiOpencodeConfig(INPUT));
+  });
+
+  it('the small model: the lowest output price, the first on a tie or when a price is missing', () => {
+    expect(aiSmallModel([CARBON, HELIUM])).toBe('gemini-helium');
+    expect(aiSmallModel([HELIUM, CARBON])).toBe('gemini-helium');
+    expect(aiSmallModel([CARBON, { ...HELIUM, price: CARBON.price }])).toBe('gemini-4-carbon');
+    expect(aiSmallModel([CARBON, { model: 'gemini-helium' }])).toBe('gemini-4-carbon');
+  });
+
+  it('refuses a list that is empty, too long, repeats a model, does not start with the default, or has a bad entry', () => {
+    const many = ['a', 'b', 'c', 'd', 'e'].map((x) => ({ ...HELIUM, model: `gemini-${x}` }));
+    expect(() => config([...many])).toThrow(/models/);
+    expect(() => aiOpencodeConfig({ ...INPUT, models: [] })).toThrow(/models/);
+    expect(() => config([HELIUM, HELIUM])).toThrow(/models/);
+    expect(() => config([HELIUM, CARBON], { model: 'gemini-4-carbon' })).toThrow(/models/);
+    expect(() => config([HELIUM, { ...CARBON, model: 'x' }])).toThrow(/model/);
+    expect(() => config([HELIUM, { ...CARBON, thinking: 'max' as never }])).toThrow(/thinking/);
+    expect(() => config([HELIUM, { ...CARBON, price: { ...CARBON.price, output: 0 } }])).toThrow(/price/);
+  });
+});
+
+/** The launcher for two models, verbatim. */
+const EXPECTED_SCRIPT_TWO = `#!/bin/sh
+# halugraph AI (spec §13.17): OpenCode with Gemini through this workspace's own halugraph AI socket.
+# Written by the workspace's supervisor at each project start; changes are overwritten.
+export OPENCODE_CONFIG='/tmp/halugraph-ai/opencode.json'
+export OPENCODE_CONFIG_CONTENT='{"enabled_providers":["halugraph"],"disabled_providers":["opencode"],"small_model":"halugraph/gemini-helium","provider":{"halugraph":{"npm":"@ai-sdk/google","options":{"baseURL":"http://127.0.0.1:7078/v1beta","apiKey":"{file:/tmp/halugraph-ai/ai.key}"}}}}'
+model='gemini-4-carbon'
+case "\${1-}" in
+  --halugraph-model=gemini-4-carbon | --halugraph-model=gemini-helium) model="\${1#--halugraph-model=}"; shift ;;
+  --halugraph-model=*) echo 'halugraph AI does not offer this model here. Restart your workspace, or leave --halugraph-model out.' >&2; exit 2 ;;
+esac
+exec opencode --model "halugraph/$model" "$@"
+`;
+
+describe('aiOpencodeLauncher with several models', () => {
+  const TWO = { ...LAUNCHER, model: CARBON.model, models: [CARBON, HELIUM] };
+
+  it('two models: the script byte for byte; a list of one is the script of the single model', () => {
+    expect(aiOpencodeLauncher(TWO)).toBe(EXPECTED_SCRIPT_TWO);
+    expect(aiOpencodeLauncher({ ...LAUNCHER, models: [{ model: LAUNCHER.model }] })).toBe(EXPECTED_SCRIPT);
+    expect(() => aiOpencodeLauncher({ ...TWO, models: [CARBON, { model: 'gemini-*' }] })).toThrow(/model/);
+    expect(() => aiOpencodeLauncher({ ...TWO, model: 'gemini-helium' })).toThrow(/models/);
+  });
+
+  describe.skipIf(process.platform === 'win32')('run by /bin/sh with a stub opencode', () => {
+    let dir: string;
+    beforeAll(() => {
+      dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hlg ai launcher ü-')));
+      fs.writeFileSync(path.join(dir, 'opencode'), '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "[$a]"; done\n', { mode: 0o755 });
+    });
+    afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const run = (o: Parameters<typeof aiOpencodeLauncher>[0], args: string[]) => {
+      const file = path.join(dir, 'launch');
+      fs.writeFileSync(file, aiOpencodeLauncher(o), { mode: 0o755 });
+      const r = spawnSync('/bin/sh', [file, ...args], { encoding: 'utf8', env: { PATH: `${dir}:/usr/bin:/bin` } });
+      return { status: r.status, args: r.stdout.split('\n').filter(Boolean), stderr: r.stderr };
+    };
+
+    it('no choice → the default; a choice → that model; the other arguments pass through untouched', () => {
+      expect(run(TWO, [])).toEqual({ status: 0, args: ['[--model]', '[halugraph/gemini-4-carbon]'], stderr: '' });
+      expect(run(TWO, ['--halugraph-model=gemini-helium', '--prompt', 'Read  AGENTS.md; $HOME "x"']).args).toEqual(['[--model]', '[halugraph/gemini-helium]', '[--prompt]', '[Read  AGENTS.md; $HOME "x"]']);
+      expect(run(TWO, ['--halugraph-model=gemini-helium', '--continue']).args).toEqual(['[--model]', '[halugraph/gemini-helium]', '[--continue]']);
+      expect(run(TWO, ['--continue']).args).toEqual(['[--model]', '[halugraph/gemini-4-carbon]', '[--continue]']);
+      expect(run(LAUNCHER, ['--prompt', 'a b']).args).toEqual(['[--model]', '[halugraph/gemini-3.8-flash]', '[--prompt]', '[a b]']);
+    });
+
+    it("a model that is not offered → exit 2 and what to do, OpenCode does not start; a dot in a name is only a dot; the site's name for its AI", () => {
+      const text = 'does not offer this model here. Restart your workspace, or leave --halugraph-model out.\n';
+      for (const m of ['gemini-4-neon', '', '*', 'gemini-helium ']) expect(run(TWO, [`--halugraph-model=${m}`]), m).toEqual({ status: 2, args: [], stderr: `halugraph AI ${text}` });
+      const dotted = { ...LAUNCHER, models: [{ model: LAUNCHER.model }, HELIUM] };
+      expect(run(dotted, ['--halugraph-model=gemini-3x8-flash']).status).toBe(2);
+      expect(run({ ...TWO, aiName: "Sam's & Co AI" }, ['--halugraph-model=x'])).toEqual({ status: 2, args: [], stderr: `Sam's & Co AI ${text}` });
+    });
   });
 });
 

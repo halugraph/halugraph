@@ -4,7 +4,7 @@
  * bound, the CPU a hostile body costs, and every refusal sentence against OpenCode 1.18.34's retry and overflow
  * patterns. Pure: runs on every OS.
  */
-import { AI_EXTRA_OVERFLOW_PATTERNS, AI_EXTRA_RETRY_PATTERNS, OPENCODE_OVERFLOW_PATTERNS, OPENCODE_RETRY_PATTERNS } from '../../shared/halugraphAi';
+import { AI_THINKING_LEVELS, AI_EXTRA_OVERFLOW_PATTERNS, AI_EXTRA_RETRY_PATTERNS, OPENCODE_OVERFLOW_PATTERNS, OPENCODE_RETRY_PATTERNS, type AiThinking } from '../../shared/halugraphAi';
 import { cpuMs, makeRng, type Rng } from '../../shared/testHelpers';
 import {
   AI_BOUND,
@@ -118,7 +118,7 @@ describe('the round trip (spec §13.17 The scanner, The rewrite)', () => {
       tools: OPENCODE_REQUEST.tools,
       toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
       safetySettings: [{ category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' }],
-      generationConfig: { temperature: 1, topP: 0.95, maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium', includeThoughts: true } },
+      generationConfig: { maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium', includeThoughts: true } },
       labels: { safety_identifier: SAFETY_ID },
     });
     expect(Object.keys(got)).toEqual(['contents', 'systemInstruction', 'tools', 'toolConfig', 'safetySettings', 'generationConfig', 'labels']);
@@ -179,7 +179,7 @@ describe('the round trip (spec §13.17 The scanner, The rewrite)', () => {
 // 2. Rewrites of generationConfig
 // ---------------------------------------------------------------------------------------------------------------
 
-function rewritten(g: unknown, o: { maxOutputTokens?: number; thinking?: 'low' | 'medium' | 'high' } = {}): Record<string, unknown> {
+function rewritten(g: unknown, o: { maxOutputTokens?: number; thinking?: AiThinking } = {}): Record<string, unknown> {
   const raw = enc(body([{ text: 'x' }], g === undefined ? {} : { generationConfig: g }));
   const scan = ok(raw);
   const opts = { maxOutputTokens: o.maxOutputTokens ?? 32_000, thinking: o.thinking ?? 'medium' };
@@ -193,7 +193,7 @@ describe('generationConfig is rebuilt (spec §13.17 The rewrite)', () => {
     expect(rewritten({ thinkingConfig: { thinkingBudget: 24_576 } }).thinkingConfig).toEqual({ thinkingLevel: 'medium' });
     expect(rewritten({ thinkingConfig: { thinkingBudget: -1, includeThoughts: true } }).thinkingConfig).toEqual({ thinkingLevel: 'medium', includeThoughts: true });
     expect(rewritten({ thinking_config: { thinking_budget: 5 } }).thinkingConfig).toEqual({ thinkingLevel: 'medium' });
-    for (const thinking of ['low', 'medium', 'high'] as const) {
+    for (const thinking of AI_THINKING_LEVELS) {
       expect(rewritten({ thinkingConfig: { thinkingLevel: 'minimal' } }, { thinking }).thinkingConfig).toEqual({ thinkingLevel: thinking });
       expect(rewritten(undefined, { thinking }).thinkingConfig).toEqual({ thinkingLevel: thinking });
     }
@@ -236,30 +236,39 @@ describe('generationConfig is rebuilt (spec §13.17 The rewrite)', () => {
     expect(g).toEqual({ maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium' } });
   });
 
+  it('store: false exactly once and last, whatever the client sent; never in countTokens', () => {
+    const raw = enc({ ...OPENCODE_REQUEST, store: true });
+    const scan = ok(raw);
+    const text = Buffer.concat(buildAiRequest(raw, scan, { ...OPTS, safetyId: SAFETY_ID, store: false })).toString('utf8');
+    expect(text.match(/"store"/g)).toHaveLength(1);
+    expect(text.endsWith(',"store":false}')).toBe(true);
+    expect(parsed([Buffer.from(text)]).store).toBe(false);
+    expect(parsed(buildAiRequest(raw, scan, OPTS))).not.toHaveProperty('store');
+    const counted = Buffer.concat(buildCountTokensRequest(raw, scan, { ...OPTS, store: false, model: 'gemini-helium' })).toString('utf8');
+    expect(counted).not.toContain('"store"');
+  });
+
   it('a "__proto__" or "constructor" member is dropped and pollutes nothing', () => {
     const raw = Buffer.from('{"contents":[{"parts":[]}],"generationConfig":{"__proto__":{"temperature":9,"polluted":1},"constructor":{"x":1},"topK":3}}');
     const scan = ok(raw);
     const g = parsed(buildAiRequest(raw, scan, OPTS)).generationConfig as Record<string, unknown>;
-    expect(g).toEqual({ topK: 3, maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium' } });
+    expect(g).toEqual({ maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium' } });
     expect(Object.prototype.hasOwnProperty.call(g, 'temperature')).toBe(false);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
-  it('copies the allowed keys as given', () => {
+  it('copies the allowed keys as given; temperature, topP and topK are dropped (Google ignores them on the current models)', () => {
     const allowed = {
       stopSequences: ['END', '\u0000x'],
       responseMimeType: 'application/json',
       responseSchema: { type: 'OBJECT', properties: { a: { type: 'STRING' } } },
       responseJsonSchema: { type: 'object', 'file-path': true },
-      temperature: 0.25,
-      topP: 0.5,
-      topK: 40,
       seed: -7,
       presencePenalty: 0.1,
       frequencyPenalty: -0.2,
       mediaResolution: 'MEDIA_RESOLUTION_HIGH',
     };
-    expect(rewritten(allowed)).toEqual({ ...allowed, maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium' } });
+    expect(rewritten({ ...allowed, temperature: 0.25, topP: 0.5, topK: 40 })).toEqual({ ...allowed, maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium' } });
   });
 
   it('a top-level generation_config (snake) is dropped: the fresh config has the defaults only', () => {
@@ -1015,7 +1024,7 @@ describe('the sound input bound (spec §13.17 The bound and admission)', () => {
   };
 
   it('the constants, with their sources', () => {
-    expect(AI_BOUND).toEqual({ imageTokens: 2240, perPart: 16, perContent: 32, base: 1024 });
+    expect(AI_BOUND).toEqual({ imageTokens: 2240, perPart: 16, perContent: 32, base: 1024, contextTokens: 1_048_576 });
   });
 
   it('text: textBytes + 16 per part + 32 per Content + 1024; textBytes excludes the media data', () => {
@@ -1057,7 +1066,9 @@ describe('the sound input bound (spec §13.17 The bound and admission)', () => {
   it.each(['application/pdf', 'audio/mpeg', 'video/mp4', 'image/gif', 'application/x-unknown', '', 'image', 'textplain'])('%j → the whole context', (mime) => {
     const r = ok(withMedia(mime, 'AAAA'));
     expect(inputBound(r, { contextTokens: CTX })).toBe(CTX);
-    expect(inputBound(r, { contextTokens: 32_768 })).toBe(32_768);
+    // context_tokens only tells OpenCode when to compact: Google still takes, and bills, the models' whole context
+    expect(inputBound(r, { contextTokens: 32_768 })).toBe(1_048_576);
+    expect(inputBound(r, { contextTokens: 2_097_152 })).toBe(2_097_152);
   });
 
   it('no mimeType → the whole context; snake inline_data / mime_type are counted; the MIME may follow data', () => {
@@ -1259,7 +1270,7 @@ describe('the countTokens body (spec §13.17 The rewrite)', () => {
       systemInstruction: OPENCODE_REQUEST.systemInstruction,
       tools: OPENCODE_REQUEST.tools,
       toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-      generationConfig: { temperature: 1, topP: 0.95, maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium', includeThoughts: true } },
+      generationConfig: { maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium', includeThoughts: true } },
     });
     expect(Object.keys(g)).toEqual(['model', 'contents', 'systemInstruction', 'tools', 'toolConfig', 'generationConfig']);
     for (const key of ['contents', 'systemInstruction', 'tools'] as const) {

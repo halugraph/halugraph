@@ -1,6 +1,6 @@
 /**
  * halugraph AI with the REAL OpenCode (spec §13.17, §13.11) — opt-in: `HALUGRAPH_TEST_OPENCODE=<path to
- * opencode>` (1.18.34, a checked version). Skipped otherwise, and on Windows (cloud mode is Linux-only, spec §13).
+ * opencode>` (1.18.34 or 1.19.6, the checked versions). Skipped otherwise, and on Windows (cloud mode is Linux-only, spec §13).
  *
  * The harness with `ai` (the process backend, the broker in process, the fake Gemini — **never a real model**: the
  * only upstream is the fake on 127.0.0.1, and the harness refuses a Gemini key in its environment). OpenCode runs
@@ -16,6 +16,10 @@
  *  3. a project `opencode.json` with `enabled_providers: ["anthropic"]` → still only halugraph;
  *  4. compaction: a request over `max_request_mb` (1 MiB here) → 413 `too-big` → OpenCode compacts, and every
  *     request that reached the fake fits.
+ *
+ * Several models: the supervisor's two files made directly, OpenCode against a strict fake without a broker between them
+ * (what OpenCode itself sends): a tool step on each model, titles on the cheaper one, the refused choice, and two facts about
+ * OpenCode, that it refuses `xhigh` and that it sends function calls without an `id`.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -26,8 +30,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { forceKill } from '../../server/testSpawn';
-import { FAKE_GEMINI_KEY } from '../testing/fakeGemini';
+import { AI_KNOWN_LEVELS } from '../aiAccess';
+import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini, type FakeGeminiOptions } from '../testing/fakeGemini';
 import { createProject, makeFakeBuilds, openProject, startCloudHarness, type CloudHarness, type HarnessSession } from '../testing/harness';
+import { aiOpencodeConfig, aiOpencodeLauncher } from '../workspace/aiOpencode';
 
 const OPENCODE = process.env.HALUGRAPH_TEST_OPENCODE;
 const SKIP_REASON = ' (skipped: set HALUGRAPH_TEST_OPENCODE=<path to opencode> — it runs against the fake Gemini only, never a model)';
@@ -88,6 +94,56 @@ async function headRelay(port: number): Promise<{ port: number; heads: string[];
   return { port: (server.address() as net.AddressInfo).port, heads, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
+/** The allow-listed environment of an OpenCode run: a scratch home, no sign-in, no setting of the developer's. */
+function opencodeEnv(home: string, zenUrl: string, mark: string): NodeJS.ProcessEnv {
+  const e: NodeJS.ProcessEnv = {
+    PATH: [path.dirname(OPENCODE!), path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(path.delimiter),
+    TERM: 'dumb',
+    LANG: 'C.UTF-8',
+    HOME: home,
+    XDG_CONFIG_HOME: path.join(home, '.config'),
+    XDG_DATA_HOME: path.join(home, '.local', 'share'),
+    XDG_CACHE_HOME: path.join(home, '.cache'),
+    XDG_STATE_HOME: path.join(home, '.local', 'state'),
+    TMPDIR: path.join(home, 'tmp'),
+    OPENCODE_DISABLE_AUTOUPDATE: '1',
+    OPENCODE_DISABLE_MODELS_FETCH: '1',
+    // where a models download or a Zen request would go if one happened anyway
+    OPENCODE_MODELS_URL: zenUrl,
+    [MARK_VAR]: mark,
+  };
+  fs.mkdirSync(e.TMPDIR!, { recursive: true });
+  return e;
+}
+
+/** `<launcher> <args>` in `cwd` with a new home under `tmp` → status and output (killed after the timeout). */
+async function launchOpencode(o: { launcher: string; args: string[]; cwd: string; tmp: string; zenUrl: string; mark: string; timeoutMs?: number }): Promise<Run> {
+  const home = await fsp.mkdtemp(path.join(o.tmp, 'home-'));
+  return new Promise((resolve) => {
+    const child: ChildProcess = spawn(o.launcher, o.args, { cwd: o.cwd, env: opencodeEnv(home, o.zenUrl, o.mark), stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout!.on('data', (d: Buffer) => (stdout += d.toString('utf8')));
+    child.stderr!.on('data', (d: Buffer) => (stderr += d.toString('utf8')));
+    const timer = setTimeout(() => forceKill(child), o.timeoutMs ?? 180_000);
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr, pid: child.pid ?? -1 });
+    });
+  });
+}
+
+/** Nothing OpenCode started is left after 10 s. */
+async function expectNoSurvivors(mark: string): Promise<void> {
+  const until = performance.now() + 10_000;
+  let left = survivors(mark);
+  while (left.length > 0 && performance.now() < until) {
+    await new Promise((r) => setTimeout(r, 200));
+    left = survivors(mark);
+  }
+  expect(left, 'processes OpenCode left behind').toEqual([]);
+}
+
 describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with the real OpenCode${OPENCODE ? '' : SKIP_REASON}`, () => {
   vi.setConfig({ testTimeout: 300_000, hookTimeout: 300_000 });
   let h: CloudHarness;
@@ -100,44 +156,7 @@ describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with th
   const files = () => path.join(h.dataDir, 'run', String(ALICE.id), 'ai-files');
   const projectDir = () => path.join(h.dataDir, 'homes', String(ALICE.id), 'projects', 'synth');
 
-  /** The allow-listed environment of an OpenCode run: a scratch home, no sign-in, no setting of the developer's. */
-  function env(home: string): NodeJS.ProcessEnv {
-    const e: NodeJS.ProcessEnv = {
-      PATH: [path.dirname(OPENCODE!), path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(path.delimiter),
-      TERM: 'dumb',
-      LANG: 'C.UTF-8',
-      HOME: home,
-      XDG_CONFIG_HOME: path.join(home, '.config'),
-      XDG_DATA_HOME: path.join(home, '.local', 'share'),
-      XDG_CACHE_HOME: path.join(home, '.cache'),
-      XDG_STATE_HOME: path.join(home, '.local', 'state'),
-      TMPDIR: path.join(home, 'tmp'),
-      OPENCODE_DISABLE_AUTOUPDATE: '1',
-      OPENCODE_DISABLE_MODELS_FETCH: '1',
-      // where a models download or a Zen request would go if one happened anyway
-      OPENCODE_MODELS_URL: zen.url,
-      [MARK_VAR]: mark,
-    };
-    fs.mkdirSync(e.TMPDIR!, { recursive: true });
-    return e;
-  }
-
-  /** `<launcher> <args>` in the project folder → status and output (killed after the timeout). */
-  async function launch(launcher: string, args: string[], timeoutMs = 180_000): Promise<Run> {
-    const home = await fsp.mkdtemp(path.join(tmp, 'home-'));
-    return new Promise((resolve) => {
-      const child: ChildProcess = spawn(launcher, args, { cwd: projectDir(), env: env(home), stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '';
-      let stderr = '';
-      child.stdout!.on('data', (d: Buffer) => (stdout += d.toString('utf8')));
-      child.stderr!.on('data', (d: Buffer) => (stderr += d.toString('utf8')));
-      const timer = setTimeout(() => forceKill(child), timeoutMs);
-      child.on('close', (status) => {
-        clearTimeout(timer);
-        resolve({ status, stdout, stderr, pid: child.pid ?? -1 });
-      });
-    });
-  }
+  const launch = (launcher: string, args: string[], timeoutMs?: number) => launchOpencode({ launcher, args, cwd: projectDir(), tmp, zenUrl: zen.url, mark, timeoutMs });
 
   beforeAll(async () => {
     tmp = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg ai opencode ü-')));
@@ -165,15 +184,7 @@ describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with th
     await fsp.rm(tmp, { recursive: true, force: true });
   });
 
-  afterEach(async () => {
-    const until = performance.now() + 10_000;
-    let left = survivors(mark);
-    while (left.length > 0 && performance.now() < until) {
-      await new Promise((r) => setTimeout(r, 200));
-      left = survivors(mark);
-    }
-    expect(left, 'processes OpenCode left behind').toEqual([]);
-  });
+  afterEach(() => expectNoSurvivors(mark));
 
   it('opencode run "say hi" through the launcher: the fake\'s text; the fake saw the rewritten stream with its own key; Content-Length or chunked noted', async () => {
     const before = h.ai!.gemini.requests.length;
@@ -192,7 +203,7 @@ describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with th
     }
     expect(zen.hits).toEqual([]);
 
-    // the same through a relay that keeps the request heads: a copy of the config whose baseURL is the relay
+    // the same through a relay that keeps the request heads: a copy of the two files whose baseURL is the relay
     const config = JSON.parse(await fsp.readFile(path.join(files(), 'opencode.json'), 'utf8'));
     const forwarderPort = Number(new URL(config.provider.halugraph.options.baseURL).port);
     const relay = await headRelay(forwarderPort);
@@ -200,7 +211,7 @@ describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with th
       const copyDir = await fsp.mkdtemp(path.join(tmp, 'relay-'));
       config.provider.halugraph.options.baseURL = `http://127.0.0.1:${relay.port}/v1beta`;
       await fsp.writeFile(path.join(copyDir, 'opencode.json'), JSON.stringify(config));
-      const launcher = (await fsp.readFile(path.join(files(), 'opencode'), 'utf8')).replace(path.join(files(), 'opencode.json'), path.join(copyDir, 'opencode.json'));
+      const launcher = (await fsp.readFile(path.join(files(), 'opencode'), 'utf8')).replace(path.join(files(), 'opencode.json'), path.join(copyDir, 'opencode.json')).replace(`http://127.0.0.1:${forwarderPort}/v1beta`, config.provider.halugraph.options.baseURL);
       await fsp.writeFile(path.join(copyDir, 'opencode'), launcher, { mode: 0o700 });
       const rr = await launch(path.join(copyDir, 'opencode'), ['run', 'say hi again']);
       expect(rr.status, rr.stderr.slice(-2000)).toBe(0);
@@ -249,21 +260,121 @@ describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with th
   });
 
   it('compaction: a request over max_request_mb → 413 too-big → OpenCode compacts; every request that reached the fake fits', async () => {
-    const big = path.join(projectDir(), 'big notes.txt');
-    // 2 MiB of text (deterministic): attached to the message, so the request is larger than the 1 MiB cap
-    let text = '';
-    for (let i = 0; text.length < 2 * MIB; i++) text += `line ${i}: the quick brown fox jumps over the lazy dog\n`;
-    await fsp.writeFile(big, text);
+    // a PDF goes into the message whole (OpenCode cuts a text file at 50 KB): 2 MiB, larger than the 1 MiB cap
+    const big = path.join(projectDir(), 'big notes.pdf');
+    await fsp.writeFile(big, Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(2 * MIB, 0x20), Buffer.from('\n%%EOF\n')]));
     const before = h.ai!.gemini.requests.length;
     const logsBefore = logs.length;
     try {
-      const r = await launch(path.join(files(), 'opencode'), ['run', '-f', big, 'summarize the attached notes'], 240_000);
+      const r = await launch(path.join(files(), 'opencode'), ['run', 'summarize the attached notes', '-f', big], 240_000);
       expect(logs.slice(logsBefore).some((l) => /too-big/.test(l) && /413/.test(l)), logs.slice(logsBefore).join('\n').slice(-2000)).toBe(true);
+      // `opencode run` ends with 1 after any error it showed, also when it went on
+      expect(r.stdout).toContain('The conversation was compacted and media files were removed from context');
       const after = h.ai!.gemini.requests.slice(before);
       expect(after.length, `${r.stdout}\n${r.stderr}`.slice(-3000)).toBeGreaterThan(0);
       for (const q of after) expect(q.bodyBytes).toBeLessThanOrEqual(MIB);
     } finally {
       await fsp.rm(big, { force: true });
     }
+  });
+});
+
+describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with several models and the real OpenCode${OPENCODE ? '' : SKIP_REASON}`, () => {
+  vi.setConfig({ testTimeout: 300_000, hookTimeout: 60_000 });
+  const mark = randomBytes(8).toString('hex');
+  const CARBON = 'gemini-4-carbon';
+  const HELIUM = 'gemini-helium';
+  const MODELS = [
+    { model: CARBON, thinking: 'medium', price: { input: 4, output: 20, cachedInput: 0.2 } },
+    { model: HELIUM, thinking: 'xhigh', price: { input: 1.5, output: 7.5, cachedInput: 0.075 } },
+  ] as const;
+  let tmp: string;
+  let cwd: string;
+  let zen: Awaited<ReturnType<typeof recorder>>;
+  let gemini: FakeGemini | null = null;
+
+  beforeAll(async () => {
+    tmp = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg ai models ü-')));
+    cwd = path.join(tmp, 'project');
+    await fsp.mkdir(cwd);
+    await fsp.writeFile(path.join(cwd, 'notes.txt'), 'the notes say seventeen\n');
+    zen = await recorder();
+  });
+  afterEach(async () => {
+    await gemini?.close();
+    gemini = null;
+    await expectNoSurvivors(mark);
+  });
+  afterAll(async () => {
+    await zen?.close();
+    await fsp.rm(tmp, { recursive: true, force: true });
+  });
+
+  /** A fake with both models, and the workspace's files pointing at it. */
+  async function files(o: FakeGeminiOptions = {}): Promise<{ gemini: FakeGemini; config: string; run(args: string[]): Promise<Run> }> {
+    const fake = (gemini = await startFakeGemini({ models: [CARBON, HELIUM], strict: true, ...o }));
+    const dir = await fsp.mkdtemp(path.join(tmp, 'ai-files-'));
+    const at = { model: CARBON, models: MODELS, baseUrl: `${fake.url}/v1beta`, keyFile: path.join(dir, 'ai.key') };
+    const config = path.join(dir, 'opencode.json');
+    const launcher = path.join(dir, 'opencode');
+    await fsp.writeFile(at.keyFile, `${FAKE_GEMINI_KEY}\n`);
+    await fsp.writeFile(config, JSON.stringify(aiOpencodeConfig({ ...at, thinking: 'medium', contextTokens: 1_048_576, maxOutputTokens: 32_000 })));
+    await fsp.writeFile(launcher, aiOpencodeLauncher({ ...at, configPath: config }), { mode: 0o700 });
+    return { gemini: fake, config, run: (args) => launchOpencode({ launcher, args, cwd, tmp, zenUrl: zen.url, mark }) };
+  }
+  const readNotes = () => ({ parts: [[{ functionCall: { id: 'call-1', name: 'read', args: { filePath: path.join(cwd, 'notes.txt') } }, thoughtSignature: 'ZmFrZS1zaWduYXR1cmU=' }]] });
+  const levelOf = (body: unknown) => (body as { generationConfig?: { thinkingConfig?: { thinkingLevel?: string } } }).generationConfig?.thinkingConfig?.thinkingLevel;
+
+  it.each([
+    [CARBON, [], 'medium'],
+    [HELIUM, [`--halugraph-model=${HELIUM}`], 'high'],
+  ] as const)('a tool step on %s: the strict fake takes every request, and the file reaches the model', async (model, choice, level) => {
+    const f = await files();
+    f.gemini.script(readNotes());
+    // a title of its own: no request for one takes the scripted answer
+    const r = await f.run([...choice, 'run', '--title', 'notes', 'read notes.txt']);
+    expect(r.status, `${r.stdout}\n${r.stderr}`.slice(-3000)).toBe(0);
+    expect(r.stdout).toContain('Hello from the fake Gemini.');
+    expect(f.gemini.requests.map((q) => [q.model, q.status, levelOf(q.body)])).toEqual([
+      [model, 200, level],
+      [model, 200, level],
+    ]);
+    expect(AI_KNOWN_LEVELS[model]).toContain(level);
+    expect(JSON.stringify(f.gemini.requests[1].body)).toContain('the notes say seventeen');
+    expect(zen.hits).toEqual([]);
+  });
+
+  it('a title is written by the cheaper model', async () => {
+    const f = await files();
+    const r = await f.run(['run', 'say hi']);
+    expect(r.status, r.stderr.slice(-3000)).toBe(0);
+    expect(new Set(f.gemini.requests.map((q) => q.model))).toEqual(new Set([CARBON, HELIUM]));
+    expect(f.gemini.requests.every((q) => q.status === 200)).toBe(true);
+  });
+
+  it('a model that is not offered: nothing starts', async () => {
+    const f = await files();
+    const r = await f.run(['--halugraph-model=gemini-4-neon', 'run', 'say hi']);
+    expect(r).toMatchObject({ status: 2, stdout: '' });
+    expect(f.gemini.requests).toEqual([]);
+  });
+
+  it('a fact: OpenCode refuses thinkingLevel xhigh itself, so the file never has it', async () => {
+    const f = await files();
+    expect(await fsp.readFile(f.config, 'utf8')).not.toContain('"thinkingLevel":"xhigh"');
+    const config = JSON.parse(await fsp.readFile(f.config, 'utf8'));
+    config.provider.halugraph.models[HELIUM].options.thinkingConfig.thinkingLevel = 'xhigh';
+    await fsp.writeFile(f.config, JSON.stringify(config));
+    const r = await f.run([`--halugraph-model=${HELIUM}`, 'run', '--title', 'x', 'say hi']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('invalid google provider options');
+    expect(f.gemini.requests).toEqual([]);
+  });
+
+  it('a fact: OpenCode sends function calls and responses without an id', async () => {
+    const f = await files({ requireCallIds: true });
+    f.gemini.script(readNotes());
+    await f.run(['run', '--title', 'notes', 'read notes.txt']);
+    expect(f.gemini.requests.map((q) => q.status)).toEqual([200, 400]);
   });
 });

@@ -783,14 +783,22 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
           contextTokens: opts.contextTokens,
           maxOutputTokens: opts.maxOutputTokens,
           ...(opts.price !== undefined ? { price: opts.price } : {}),
+          ...(opts.models !== undefined ? { models: opts.models } : {}),
           ...(names ? { aiName: names.aiName } : {}),
         });
-        const script = aiOpencodeLauncher({ configPath: opencodeConfig, model: opts.model, baseUrl, keyFile: path.join(dir, AI_KEY_FILE) });
+        const script = aiOpencodeLauncher({
+          configPath: opencodeConfig,
+          model: opts.model,
+          ...(opts.models !== undefined ? { models: opts.models } : {}),
+          baseUrl,
+          keyFile: path.join(dir, AI_KEY_FILE),
+          ...(names ? { aiName: names.aiName } : {}),
+        });
         if (!there) await fsp.mkdir(dir, { mode: 0o700 });
         await writeAiFile(dir, AI_KEY_FILE, aiKeyText, 0o600, o.aiWriteHooks);
         await writeAiFile(dir, AI_CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, 0o600, o.aiWriteHooks);
         await writeAiFile(dir, AI_LAUNCHER_FILE, script, 0o700, o.aiWriteHooks);
-        return { model: opts.model, opencodeConfig, launcher };
+        return { model: opts.model, ...(opts.models !== undefined ? { models: opts.models.map((m) => m.model) } : {}), opencodeConfig, launcher };
       } catch (err) {
         log(`supervisor: ai: the OpenCode files could not be written (${(err as Error).message}); this project start has no halugraph AI`);
         return undefined;

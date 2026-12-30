@@ -25,7 +25,7 @@ import type { ActivityResponse, GitErrorCode, GitOperation, GitPullResult, GitRe
 import type { AdminAuditResponse, AdminOverviewResponse, AdminUserRow, AuditEntry, CloudAiInfo, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, CloudZipCheckResponse, FeaturedState, FeaturedUnpinReason, GithubReposResponse } from '../shared/cloudApi';
 import type { Brand } from '../shared/brand';
 import type { OfferedAi } from '../shared/offeredAgents';
-import type { AiPrice } from '../shared/halugraphAi';
+import type { AiPrice, AiThinking } from '../shared/halugraphAi';
 import type { SiteRefusal } from '../shared/sitePaths';
 import type { ZipRefusalInfo, ZipWarning } from '../shared/zipRules';
 import type { CloudUsage, HostedInfo } from '../shared/types';
@@ -185,10 +185,12 @@ export interface AiConfig {
   dailyBudgetMicroUsd: number;
   /** `daily_usd_total` × 1e6 (default 15 USD): all users together, per UTC day. */
   totalBudgetMicroUsd: number;
-  /** `AI_MODEL_RE`; default `gemini-3.8-flash`. */
+  /** `AI_MODEL_RE`; default `gemini-3.8-flash`. With `models`: the first one's. */
   model: string;
-  /** Set on every request (default `medium`). */
-  thinking: 'low' | 'medium' | 'high';
+  /** Set on every request (default `medium`). With `models`: the first one's. */
+  thinking: AiThinking;
+  /** The models users may choose from, the default first; only when cloud.yaml lists them. Read with `aiModelsOf`. */
+  models?: AiModelConfig[];
   /** How the broker reaches Google (default `ipv6`: the key restricted to ornio's IPv6 address). */
   upstreamIp: 'ipv6' | 'ipv4';
   /** Sorted by (model, from); none for the model on a day = off that day (`priceFor`). */
@@ -203,6 +205,16 @@ export interface AiConfig {
   concurrencyPerUser: number;
   /** Requests in flight in all, 1…64 (default 12). */
   concurrencyTotal: number;
+}
+
+/** *(halugraph AI, spec §13.17 Configuration)* One model users may choose. */
+export interface AiModelConfig {
+  /** `AI_MODEL_RE`. */
+  model: string;
+  /** Set on every request for this model. */
+  thinking: AiThinking;
+  /** A few words shown beside it, 1 to 80 characters. */
+  note?: string;
 }
 
 /** cloud.yaml `publish_domain` + `publishing:` (spec §13.13 Configuration). */
@@ -742,14 +754,17 @@ export interface SupervisorStartOptions {
 
 /** *(halugraph AI)* `SupervisorStartOptions.ai` (spec §13.17 Start options): checked by `asStartOptions` (a bad field → 400). */
 export interface AiStartOptions {
-  /** `AI_MODEL_RE`. */
+  /** `AI_MODEL_RE`; the default. */
   model: string;
+  /** Always one of these three: a running older supervisor refuses the start with another level. */
   thinking: 'low' | 'medium' | 'high';
   /** OpenCode's `limit.context` and `limit.output` for the model. */
   contextTokens: number;
   maxOutputTokens: number;
   /** Today's price in USD per 1M tokens, for OpenCode's own cost display only (the broker meters); absent when none. */
   price?: { input: number; output: number; cachedInput: number };
+  /** Every model offered today, the default first, each with its real level. An older supervisor drops this field. */
+  models?: { model: string; thinking: AiThinking; price?: { input: number; output: number; cachedInput: number }; note?: string }[];
 }
 
 /** A template's repository as the supervisor gets it (spec §13.8 New project from a template). */

@@ -356,6 +356,62 @@ describe('halugraph AI rules (spec §13.17 doctor; pure: every OS)', () => {
       });
       expect(aiConfigFinding(AI_ON, { now: day('2027-01-01'), runtime: 'runc' }).detail).toContain("today's price (from 2027-01-01): $1.50 input, $7.50 output, $0.15 cached input per 1M tokens");
     });
+    describe('several models', () => {
+      const HELIUM = { ...P2026, model: 'gemini-helium', from: '2026-12-18', inputPico: 1_500_000, outputPico: 7_500_000, audioInputPico: 1_500_000 };
+      const CARBON = { ...P2026, model: 'gemini-4-carbon', from: '2026-12-01', inputPico: 4_000_000, outputPico: 20_000_000, cachedInputPico: 200_000, audioInputPico: 4_000_000 };
+      const TWO: AiConfig = { ...AI_ON, model: 'gemini-helium', models: [{ model: 'gemini-helium', thinking: 'medium' }, { model: 'gemini-4-carbon', thinking: 'high' }], prices: [CARBON, HELIUM] };
+      const at = (ai: AiConfig, iso: string) => aiConfigFinding(ai, { now: day(iso), runtime: 'runc' });
+
+      it('each with its thinking and price', () => {
+        expect(at({ ...TWO, prices: [CARBON, HELIUM, { ...HELIUM, from: '2027-01-12', cacheWritePico: 1_875_000 }, { ...CARBON, from: '2027-01-12', cacheWritePico: 5_000_000 }] }, '2026-12-30')).toEqual({
+          status: 'pass',
+          detail:
+            "gemini-helium, thinking medium, today's price (from 2026-12-18): $1.50 input, $7.50 output, $0.075 cached input per 1M tokens; gemini-4-carbon, thinking high, today's price (from 2026-12-01): $4.00 input, $20.00 output, $0.20 cached input per 1M tokens; access everyone; $5.00 per user and $15.00 in all per UTC day; upstream_ip ipv6",
+        });
+      });
+      it('one without a price today warns, none fails', () => {
+        const some = at(TWO, '2026-12-10');
+        expect(some).toMatchObject({ status: 'warn', detail: expect.stringContaining('gemini-helium has no price on 2026-12-10: it is not offered') });
+        expect(at(TWO, '2026-11-01')).toMatchObject({ status: 'fail', detail: expect.stringMatching(/^no price for any of gemini-helium, gemini-4-carbon on 2026-11-01: halugraph AI is off/) });
+      });
+      const W_HELIUM = { ...HELIUM, from: '2027-01-12', cacheWritePico: 1_875_000 };
+      const W_CARBON = { ...CARBON, from: '2027-01-12', cacheWritePico: 5_000_000 };
+      const READY: AiConfig = { ...TWO, prices: [CARBON, W_CARBON, HELIUM, W_HELIUM] };
+      it('from 2027-01-12 a Gemini 4 price without cache_write warns, Gemini Helium included; 3.8 Flash never', () => {
+        const f = at(TWO, '2027-01-12');
+        expect(f).toMatchObject({ status: 'warn', fix: expect.stringContaining("Google's input price as input and 1.25 times that as cache_write") });
+        expect(f.detail).toContain('on all Gemini 4 models, Gemini Helium included, from 2027-01-12: the meter counts too little for gemini-helium and gemini-4-carbon');
+        const one = at({ ...TWO, prices: [CARBON, HELIUM, W_HELIUM] }, '2027-01-12');
+        expect(one.detail).toContain('the meter counts too little for gemini-4-carbon');
+        expect(one.detail).toContain('$0.075 cached input, $1.875 cache write per 1M tokens');
+        expect(at(READY, '2027-01-12').status).toBe('pass');
+        for (const day of ['2027-01-11', '2027-01-12']) expect(at(AI_ON, day).status).toBe('pass');
+      });
+      it('a cache_write below 1.25 times input warns; exactly that, or a rounded one, does not', () => {
+        for (const cacheWritePico of [1_500_000, 187_500, 1_874_999]) {
+          const f = at({ ...READY, prices: [CARBON, W_CARBON, { ...W_HELIUM, cacheWritePico }] }, '2027-01-12');
+          expect(f).toMatchObject({ status: 'warn', detail: expect.stringContaining('the meter counts too little for gemini-helium') });
+        }
+        // 1.25 x 1 500 001 has a fraction no price in cloud.yaml can hold
+        expect(at({ ...READY, prices: [CARBON, W_CARBON, { ...W_HELIUM, inputPico: 1_500_001, cacheWritePico: 1_875_001 }] }, '2027-01-12').status).toBe('pass');
+      });
+      it('before that day the price of that day is checked, so the entry is not forgotten', () => {
+        expect(at(READY, '2026-12-30').status).toBe('pass');
+        const f = at(TWO, '2026-12-30');
+        expect(f).toMatchObject({ status: 'warn', fix: expect.stringContaining('from 2027-01-12') });
+        expect(f.detail).toContain('from 2027-01-12: the meter will count too little for gemini-helium and gemini-4-carbon');
+      });
+      it('a thinking level Google does not document for the model warns; a model it does not know is not checked', () => {
+        const f = at({ ...TWO, models: [TWO.models![0], { model: 'gemini-4-carbon', thinking: 'xhigh' }] }, '2026-12-30');
+        expect(f).toMatchObject({ status: 'warn', detail: expect.stringContaining("gemini-4-carbon has no thinking level xhigh (low, medium, high; Google's documentation, read 2026-12-30)") });
+        expect(at({ ...AI_ON, model: 'gemini-9', thinking: 'xhigh', prices: [{ ...P2026, model: 'gemini-9' }] }, '2026-10-01').status).toBe('pass');
+      });
+      it('a per-user budget below a model\'s smallest request warns: it can never start', () => {
+        const f = at({ ...TWO, dailyBudgetMicroUsd: 500_000 }, '2026-12-30');
+        expect(f).toMatchObject({ status: 'warn', detail: expect.stringContaining('daily_usd_per_user ($0.50) is below the smallest request of gemini-4-carbon ($0.66): it can never start') });
+        expect(f.detail).not.toContain('smallest request of gemini-helium');
+      });
+    });
     it('daily_usd_per_user: 0 → skip (off for everyone)', () => {
       expect(aiConfigFinding({ ...AI_ON, dailyBudgetMicroUsd: 0 }, { now: NOW_AI, runtime: 'runc' })).toEqual({ status: 'skip', detail: 'halugraph AI is off for everyone (daily_usd_per_user: 0)' });
     });
@@ -616,7 +672,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
 
   it('warnings only → exit 2; an expiring certificate warns; a wrong App id fails', async () => {
     const soon = await cert(['halugraph.example'], 10);
-    const r = await doctor(deps({ texts: { '/etc/halugraph/tls/origin-halugraph.example.pem': soon } }), { configPath: '/x', probe: false });
+    // openssl counts the days from the real date, so doctor's clock is the real one here
+    const r = await doctor(deps({ now: Date.now, texts: { '/etc/halugraph/tls/origin-halugraph.example.pem': soon } }), { configPath: '/x', probe: false });
     expect(r.findings.find((f) => f.id === 'tls-public')?.status).toBe('warn');
     expect(r.exitCode).toBe(2);
     const wrong = await doctor(deps({ githubApp: () => ({ appInfo: async () => ({ id: 43, slug: 'halugraph' }) }) as never }), { configPath: '/x', probe: false });
@@ -1802,7 +1859,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     });
 
     it('tls-publish: the Origin CA certificate must name the domain and its wildcard, and not expire', async () => {
-      const r = async (pem: string | null) => find(await run({ texts: { '/etc/halugraph/tls/origin-halugraph.cc.pem': pem } }), 'tls-publish');
+      const r = async (pem: string | null) => find(await run({ now: Date.now, texts: { '/etc/halugraph/tls/origin-halugraph.cc.pem': pem } }), 'tls-publish');
       expect(await r(null)).toMatchObject({ status: 'fail', detail: '/etc/halugraph/tls/origin-halugraph.cc.pem is missing', fix: expect.stringMatching(/Origin CA/) });
       expect(await r(await cert(['halugraph.cc'], 365))).toMatchObject({ status: 'fail', detail: 'does not name *.halugraph.cc' });
       expect(await r(await cert(['halugraph.cc', '*.halugraph.cc'], 10))).toMatchObject({ status: 'warn', detail: expect.stringMatching(/^expires /) });
@@ -2417,8 +2474,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     const STATUS = (groups: string) => `Name:\tnode\nUmask:\t0022\nState:\tS (sleeping)\nPid:\t1234\nUid:\t998\t998\t998\t998\nGid:\t998\t998\t998\t998\nGroups:\t${groups}\n`;
     const NET_UNIX = NET_UNIX_HEAD + unixRow('/run/systemd/private') + unixRow(`${RUN}/ws/7/ai/gemini.sock`) + unixRow(`${RUN}/ws/7/ai/gemini.sock`, { flags: '00000000', st: '03', inode: 88201 });
     const ROUTE = 'default via fe80::1 dev eno1 proto ra metric 100 expires 1797sec pref medium\n';
-    const HELLO = (state: { on: true } | { on: false; reason: string } = { on: true }, over: { model?: string; version?: string } = {}) =>
-      encodeControlAnswer({ protocol: 1, version: over.version ?? '0.7.0', state, model: over.model ?? 'gemini-3.8-flash', day: '2026-10-01' });
+    const HELLO = (state: { on: true } | { on: false; reason: string } = { on: true }, over: { model?: string; models?: string[]; version?: string } = {}) =>
+      encodeControlAnswer({ protocol: 1, version: over.version ?? '0.7.0', state, model: over.models?.[0] ?? over.model ?? 'gemini-3.8-flash', ...(over.models ? { models: over.models } : {}), day: '2026-10-01' });
     const usageFile = (schema: number, day: string) =>
       JSON.stringify({ schema, day, total: { microUsd: 0, reservedMicroUsd: 0, requests: 0, chargedAsReserved: { requests: 0, microUsd: 0 }, estimateBelowActual: 0 }, users: {}, usedUp: { total: false, users: [] }, summarized: false, damaged: false });
     const dirInfo = (mode: number, uid = 0, gid = 0): FileInfo => ({ uid, gid, mode: 0o40000 | mode, size: 4096, isFile: false, isDir: true });
@@ -2537,6 +2594,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       expect(find(r, 'ai-usage').detail).toBe('halugraph-ai 0700; 2 usage files, none of a newer schema; nothing damaged today');
       expect(r.facts.ai).toEqual({
         model: 'gemini-3.8-flash',
+        models: [{ model: 'gemini-3.8-flash', thinking: 'medium', price: P2026 }],
         thinking: 'medium',
         access: 'everyone',
         upstreamIp: 'ipv6',
@@ -2659,6 +2717,9 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       }
       const model = find((await run({ hello: async () => HELLO({ on: true }, { model: 'gemini-3-pro-preview' }) })).r, 'ai-broker');
       expect(model).toMatchObject({ status: 'warn', detail: expect.stringContaining('the broker runs gemini-3-pro-preview, cloud.yaml says gemini-3.8-flash'), fix: expect.stringContaining('sudo systemctl restart halugraph-ai') });
+      expect(find((await run({ hello: async () => HELLO({ on: true }, { models: ['gemini-3.8-flash'] }) })).r, 'ai-broker').status).toBe('pass');
+      const models = find((await run({ hello: async () => HELLO({ on: true }, { models: ['gemini-3.8-flash', 'gemini-4-carbon'] }) })).r, 'ai-broker');
+      expect(models).toMatchObject({ status: 'warn', detail: expect.stringContaining('the broker runs gemini-3.8-flash, gemini-4-carbon, cloud.yaml says gemini-3.8-flash'), fix: expect.stringContaining('sudo systemctl restart halugraph-ai') });
       const version = find((await run({ hello: async () => HELLO({ on: true }, { version: '0.6.0' }) })).r, 'ai-broker');
       expect(version).toMatchObject({ status: 'warn', detail: expect.stringContaining('the broker runs 0.6.0, this is 0.7.0') });
     });

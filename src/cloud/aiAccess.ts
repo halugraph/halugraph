@@ -8,11 +8,13 @@
  *   (the broker's total still caps the day).
  * * `aiNoBudgetCode`: the refusal of a budget of 0 — `off` (for everyone) or `not-allowed` (this user).
  * * `aiState`: the broker's state for a day; the first failing condition wins, in this order: no `ai:`; a default of
- *   0; the `gemini-api-key` credential missing or malformed; the usage store's reason; no price for the model that
- *   day. In every off state the broker's listeners answer 403 `off` (they stay up).
+ *   0; the `gemini-api-key` credential missing or malformed; the usage store's reason; no price that day for any
+ *   listed model. In every off state the broker's listeners answer 403 `off` (they stay up).
+ * * `aiModelsOf`: the configured models, the default first. `aiOffered`: those with a price that day; the others are not
+ *   offered. `aiDefaultModel`: what every place shows and starts when nobody chose.
  */
-import { priceFor, type AiPrice } from '../shared/halugraphAi';
-import type { AclDecision, AiConfig } from './contracts';
+import { minReserveMicroUsd, priceFor, type AiPrice, type AiThinking } from '../shared/halugraphAi';
+import type { AclDecision, AiConfig, AiModelConfig } from './contracts';
 
 /** The user's budget for a day in micro-USD; 0 = no halugraph AI for this user. */
 export function aiBudgetFor(ai: AiConfig | null | undefined, decision: AclDecision): number {
@@ -29,7 +31,32 @@ export function aiNoBudgetCode(ai: AiConfig, budget: number): 'off' | 'not-allow
   return ai.dailyBudgetMicroUsd === 0 ? 'off' : 'not-allowed';
 }
 
-export type AiState = { on: true; price: AiPrice } | { on: false; reason: string };
+/** The configured models in their order. */
+export function aiModelsOf(ai: AiConfig): AiModelConfig[] {
+  return ai.models ?? [{ model: ai.model, thinking: ai.thinking }];
+}
+
+/** A model users can choose on a day, and its price then. */
+export interface AiOffered {
+  config: AiModelConfig;
+  price: AiPrice;
+}
+
+/** The configured models that have a price on `day` (`YYYY-MM-DD`), in their order. */
+export function aiOffered(ai: AiConfig, day: string): AiOffered[] {
+  return aiModelsOf(ai).flatMap((config) => {
+    const price = priceFor(ai.prices, config.model, day);
+    return price ? [{ config, price }] : [];
+  });
+}
+
+/** The default model of a day: the first one offered, or the first configured one when none is. */
+export function aiDefaultModel(ai: AiConfig, day: string): string {
+  return aiOffered(ai, day)[0]?.config.model ?? ai.model;
+}
+
+/** `offered` is never empty. */
+export type AiState = { on: true; offered: AiOffered[] } | { on: false; reason: string };
 
 /** The broker's state for a day (`YYYY-MM-DD`, UTC); `store` is the usage store's `state()` ('ok' or its reason). */
 export function aiState(o: { config: AiConfig | null; unlisted?: boolean; key: 'ok' | 'missing' | 'malformed'; store: 'ok' | string; day: string }): AiState {
@@ -39,7 +66,26 @@ export function aiState(o: { config: AiConfig | null; unlisted?: boolean; key: '
   if (o.key === 'missing') return { on: false, reason: 'no gemini-api-key credential' };
   if (o.key === 'malformed') return { on: false, reason: 'the gemini-api-key credential is malformed' };
   if (o.store !== 'ok') return { on: false, reason: o.store };
-  const price = priceFor(o.config.prices, o.config.model, o.day);
-  if (!price) return { on: false, reason: `no price for ${o.config.model} on ${o.day}` };
-  return { on: true, price };
+  const offered = aiOffered(o.config, o.day);
+  if (offered.length === 0) {
+    const names = aiModelsOf(o.config).map((m) => m.model);
+    return { on: false, reason: `no price for ${names.length > 1 ? 'any of ' : ''}${names.join(', ')} on ${o.day}` };
+  }
+  return { on: true, offered };
 }
+
+/** The smallest reservation of any of the models: a budget is used up when not even this fits (spec §13.17 One request, step 10). */
+export function aiMinReserve(offered: readonly AiOffered[], maxOutputTokens: number): number {
+  return Math.min(...offered.map((o) => minReserveMicroUsd(o.price, maxOutputTokens)));
+}
+
+/**
+ * The thinking levels Google documents per model (read 2026-12-30). Only for doctor's warnings: a level Google adds later needs no
+ * release, and a model not listed here is not checked.
+ */
+export const AI_KNOWN_LEVELS: Readonly<Record<string, readonly AiThinking[]>> = {
+  'gemini-helium': ['minimal', 'low', 'medium', 'high', 'xhigh'],
+  'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+  'gemini-4-carbon': ['low', 'medium', 'high'],
+  'gemini-3.8-flash': ['low', 'medium', 'high'],
+};

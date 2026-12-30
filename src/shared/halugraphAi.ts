@@ -14,7 +14,7 @@
  *
  * Pure: no Node or DOM dependencies, no clock (callers pass milliseconds), no locale.
  */
-import type { CloudAiInfo } from './cloudApi';
+import type { CloudAiInfo, CloudAiModel } from './cloudApi';
 
 export const HALUGRAPH_AI = 'halugraph AI';
 /** The OpenCode provider id of the workspace's `opencode.json` (`halugraph/<model>`). */
@@ -43,6 +43,14 @@ export const AI_MODEL_RE = /^(?=[a-z0-9.-]{1,64}$)gemini-[a-z0-9]+(?:[.-][a-z0-9
 
 export function isAiModel(v: unknown): v is string {
   return typeof v === 'string' && AI_MODEL_RE.test(v);
+}
+
+/** Gemini's thinking levels. Not every model has every level; the broker sends the configured one as it is. */
+export const AI_THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+export type AiThinking = (typeof AI_THINKING_LEVELS)[number];
+
+export function isAiThinking(v: unknown): v is AiThinking {
+  return (AI_THINKING_LEVELS as readonly unknown[]).includes(v);
 }
 
 // ---------------------------------------------------------------------------
@@ -163,14 +171,39 @@ export const AI_OFF_TEXT = OFF_TEXT;
 const RETRIED_TAIL = 'OpenCode retries a few times; if it stops, send your message again in a minute';
 const MIB = 1024 * 1024;
 
+/** `text`, unless a model's name in it (a digit run such as `0524` or `500`) would make OpenCode retry: then `plain`. */
+const unlessRetried = (text: string, plain: string) => (opencodeRetriesOrCompacts(text, JSON.stringify(text)) ? plain : text);
+
 /**
- * The refusal of another model: `halugraph AI offers <model> only.` (the configured model) — or, when that text would
- * make OpenCode retry (a model name with a digit run such as `0524` or `500`), `halugraph AI does not offer this model.`
+ * The refusal of another model, naming the offered ones: `halugraph AI offers <model> only.`, with several also how to
+ * choose. When a name would make OpenCode retry: `halugraph AI does not offer this model.`
  */
-export function aiModelText(model: string): string {
-  const text = `halugraph AI offers ${model} only.`;
-  return opencodeRetriesOrCompacts(text, JSON.stringify(text)) ? 'halugraph AI does not offer this model.' : text;
+export function aiModelText(models: string | readonly string[]): string {
+  const plain = 'halugraph AI does not offer this model.';
+  const list = typeof models === 'string' ? [models] : models;
+  if (list.length === 0) return plain;
+  const last = list[list.length - 1];
+  if (list.length === 1) return unlessRetried(`halugraph AI offers ${last} only.`, plain);
+  return unlessRetried(`halugraph AI offers ${list.slice(0, -1).join(', ')} and ${last} only. Choose one with /models; if it is not there, restart your workspace.`, plain);
 }
+
+/**
+ * `budget-request`: this step does not fit what is left of the user's budget (`user`) or of everyone's (`total`).
+ * `named`: the model it was for, and a cheaper offered one the step does fit.
+ */
+export function aiBudgetRequestText(of: 'user' | 'total', named?: { model: string; cheaper: string }): string {
+  const left = of === 'user' ? 'This step needs more of your halugraph AI budget than you have left today' : "This step needs more than is left of halugraph AI's budget for everyone today";
+  const plain = `${left}. Start a new session (/new) to send less, or use your own AI.`;
+  if (!named) return plain;
+  return unlessRetried(`${left} with ${geminiDisplayName(named.model)}. Choose ${geminiDisplayName(named.cheaper)} (/models), start a new session (/new) to send less, or use your own AI.`, plain);
+}
+
+/** `upstream-quota` where several models are offered: Google counts a day's requests per model. */
+export function aiModelQuotaText(model: string): string {
+  const text = (name: string) => `${name} has reached Google's daily limit for this site; it comes back by 08:00 UTC. Choose another model (/models) or use your own AI.`;
+  return unlessRetried(text(geminiDisplayName(model)), text('This Gemini model'));
+}
+
 /** The refusal of a body over `max_request_mb` (whole MiB, rounded down: the cap is never overstated). */
 export function aiTooBigText(maxRequestBytes: number): string {
   return `This request is bigger than the ${Math.floor(maxRequestBytes / MIB)} MiB halugraph AI takes.`;
@@ -179,7 +212,8 @@ export function aiTooBigText(maxRequestBytes: number): string {
 /**
  * Spec §13.17 Errors. `request` and `upstream-invalid` normally carry their own sentence (the scanner's or the
  * check's; "Gemini: " + Google's cleaned message); their texts here are the fallbacks. `model` and `too-big` name the
- * configured model and size (`aiModelText`, `aiTooBigText`); the texts here are those of the defaults.
+ * configured model and size (`aiModelText`, `aiTooBigText`); the texts here are those of the defaults. `budget-request` and
+ * `upstream-quota` have texts of their own where several models are offered (`aiBudgetRequestText`, `aiModelQuotaText`).
  */
 export const AI_REFUSALS: Readonly<Record<AiRefusalCode, AiRefusal>> = {
   'budget-user': { http: 403, status: 'PERMISSION_DENIED', retried: false, text: AI_BUDGET_USER_TEXT },
@@ -188,7 +222,7 @@ export const AI_REFUSALS: Readonly<Record<AiRefusalCode, AiRefusal>> = {
     http: 403,
     status: 'PERMISSION_DENIED',
     retried: false,
-    text: 'This step needs more of your halugraph AI budget than you have left today. Start a new session (/new) to send less, or use your own AI.',
+    text: aiBudgetRequestText('user'),
   },
   'not-allowed': { http: 403, status: 'PERMISSION_DENIED', retried: false, text: 'halugraph AI is not available to your account. You can still use your own AI.' },
   off: { http: 403, status: 'PERMISSION_DENIED', retried: false, text: OFF_TEXT },
@@ -274,6 +308,8 @@ export interface AiPrice {
   cachedInputPico: number;
   /** cloud.yaml `input_audio`; absent there = `input`. */
   audioInputPico: number;
+  /** What Google charges for an input token it writes to its cache; absent = nothing beyond `inputPico`. */
+  cacheWritePico?: number;
 }
 
 /** Token counts of one request (Gemini's `usageMetadata`). */
@@ -358,20 +394,38 @@ function microOf(pico: bigint): number {
 }
 
 /**
+ * The price of an input token that was not read from the cache. Google does not report how many of them it wrote to
+ * its cache, so where writes cost extra every one counts as written: never too little, and 25 % too much at most.
+ */
+function uncachedPico(p: AiPrice): number {
+  return Math.max(p.inputPico, p.cacheWritePico ?? 0);
+}
+
+/**
  * The cost of a request in micro-USD, rounded up (spec §13.17 Metering; BigInt products, exact for every count):
  * `audioIn = max(0, audioPrompt − audioCached)`, `textIn = max(0, prompt − cached − audioIn)`,
- * `textIn·input + audioIn·audioInput + cached·cachedInput + (candidates + thoughts)·output + toolPrompt·input`.
+ * `uncached = max(input, cacheWrite)`, `textIn·uncached + audioIn·max(audioInput, uncached) + cached·cachedInput +
+ * (candidates + thoughts)·output + toolPrompt·input`.
  */
 export function costMicroUsd(t: AiTokens, p: AiPrice): number {
   const audioIn = Math.max(0, t.audioPrompt - t.audioCached);
   const textIn = Math.max(0, t.prompt - t.cached - audioIn);
   const pico =
-    big(textIn) * big(p.inputPico) +
-    big(audioIn) * big(p.audioInputPico) +
+    big(textIn) * big(uncachedPico(p)) +
+    big(audioIn) * big(Math.max(p.audioInputPico, uncachedPico(p))) +
     big(t.cached) * big(p.cachedInputPico) +
     (big(t.candidates) + big(t.thoughts)) * big(p.outputPico) +
     big(t.toolPrompt) * big(p.inputPico);
   return microOf(pico);
+}
+
+/**
+ * The most a request can cost (spec §13.17 The bound and admission): `input` tokens at the dearest input price +
+ * `maxOutputTokens` × output, micro-USD rounded up. Never below `costMicroUsd` of a usage within both counts.
+ */
+export function costBoundMicroUsd(input: number, maxOutputTokens: number, p: AiPrice): number {
+  const dearest = Math.max(uncachedPico(p), p.audioInputPico, p.cachedInputPico);
+  return microOf(big(input) * big(dearest) + big(maxOutputTokens) * big(p.outputPico));
 }
 
 /**
@@ -387,12 +441,12 @@ export function priceFor(prices: readonly AiPrice[], model: string, day: string)
 }
 
 /**
- * The smallest reservation (spec §13.17 One request, step 10): `maxOutputTokens × output + 4096 × input`, micro-USD
- * rounded up — "used up" for a day means that not even this fits any more ($0.123 at 2026's prices with 32 000 output
+ * The smallest reservation (spec §13.17 One request, step 10): `maxOutputTokens × output + 4096 × input` (the uncached
+ * price), micro-USD rounded up — "used up" for a day means that not even this fits any more ($0.123 at 2026's prices with 32 000 output
  * tokens).
  */
 export function minReserveMicroUsd(p: AiPrice, maxOutputTokens: number): number {
-  return microOf(big(maxOutputTokens) * big(p.outputPico) + 4096n * big(p.inputPico));
+  return microOf(big(maxOutputTokens) * big(p.outputPico) + 4096n * big(uncachedPico(p)));
 }
 
 // ---------------------------------------------------------------------------
@@ -488,4 +542,31 @@ export function isCloudAiInfo(v: unknown): v is CloudAiInfo {
     if (!e || typeof e !== 'object' || !isAiRefusalCode(e.code) || !isAiText(e.text) || !isIsoInstant(e.at)) return false;
   }
   return true;
+}
+
+/** `/me` `ai.models`: 1 to 4 well-formed models, none twice, the first one `model`. */
+function isCloudAiModels(v: unknown, model: string): v is CloudAiModel[] {
+  if (!Array.isArray(v) || v.length < 1 || v.length > 4) return false;
+  const seen = new Set<string>();
+  for (const m of v as unknown[]) {
+    if (!m || typeof m !== 'object') return false;
+    const o = m as Record<string, unknown>;
+    if (!isAiModel(o.model) || seen.has(o.model) || !isAiThinking(o.thinking)) return false;
+    if (o.note !== undefined && (o.note === '' || !isAiText(o.note, 80))) return false;
+    if (o.costFactor !== undefined && !(typeof o.costFactor === 'number' && Number.isFinite(o.costFactor) && o.costFactor >= 1)) return false;
+    if (o.blocked !== undefined && o.blocked !== 'user' && o.blocked !== 'total') return false;
+    seen.add(o.model);
+  }
+  return (v[0] as CloudAiModel).model === model;
+}
+
+/**
+ * `/me`'s `ai` as a page may use it: null when malformed (`isCloudAiInfo`). Malformed `models` alone are left out, so a
+ * bad list never hides the budget.
+ */
+export function cloudAiInfoOf(v: unknown): CloudAiInfo | null {
+  if (!isCloudAiInfo(v)) return null;
+  if (!('models' in v) || isCloudAiModels(v.models, v.model)) return v;
+  const { models: _bad, ...rest } = v;
+  return rest;
 }

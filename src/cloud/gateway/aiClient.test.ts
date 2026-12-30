@@ -8,7 +8,7 @@ import fsp from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { AI_OFF_TEXT, type AiPrice } from '../../shared/halugraphAi';
+import { AI_OFF_TEXT, cloudAiInfoOf, type AiPrice } from '../../shared/halugraphAi';
 import { aiKeyOf } from '../aiKey';
 import {
   AI_EVENT_TYPES,
@@ -21,6 +21,7 @@ import {
   type UserAnswer,
 } from '../ai/protocol';
 import type { AclDecision, AclLoad, AclSource, AiConfig, CloudConfig, GithubIdentity } from '../contracts';
+import { asStartOptions } from '../workspace/protocol';
 import { manualClock, memoryAudit, memoryUserStore, profile, testConfig } from '../testing/serviceFakes';
 import { AI_NO_BROKER_TEXT, AI_UNREACHABLE_REASON, aiAuditEntryOf, aiStartOptionsFor, createAiClient, socketTransport, type AiClientOptions } from './aiClient';
 
@@ -215,6 +216,11 @@ describe('aiStartOptionsFor (spec §13.17 Start options: the capability, the sam
     expect(aiStartOptionsFor(aiConfig({ thinking: 'high', maxOutputTokens: 8192, contextTokens: 65_536 }), DAY)).toMatchObject({ thinking: 'high', maxOutputTokens: 8192, contextTokens: 65_536 });
   });
 
+  it('the old thinking field stays low, medium or high: a running older supervisor refuses another one', () => {
+    const got = (['minimal', 'low', 'medium', 'high', 'xhigh'] as const).map((thinking) => aiStartOptionsFor(aiConfig({ thinking }), DAY)?.thinking);
+    expect(got).toEqual(['low', 'low', 'medium', 'high', 'high']);
+  });
+
   it("the price of the UTC day: 2026-12-31T23:59:59.999Z is 2026's, 2027-01-01T00:00:00.000Z 2027's", () => {
     expect(aiStartOptionsFor(aiConfig(), Date.parse('2026-12-31T23:59:59.999Z'))?.price).toEqual({ input: 0.75, output: 3.75, cachedInput: 0.075 });
     expect(aiStartOptionsFor(aiConfig(), Date.parse('2027-01-01T00:00:00.000Z'))?.price).toEqual({ input: 1.5, output: 7.5, cachedInput: 0.15 });
@@ -229,6 +235,93 @@ describe('aiStartOptionsFor (spec §13.17 Start options: the capability, the sam
   it('a price of 6 decimals comes out exactly', () => {
     const p: AiPrice = { model: 'gemini-3.8-flash', from: '2026-01-01', inputPico: 123_457, outputPico: 1_000_000_000, cachedInputPico: 1, audioInputPico: 123_457 };
     expect(aiStartOptionsFor(aiConfig({ prices: [p] }), DAY)?.price).toEqual({ input: 0.123457, output: 1000, cachedInput: 0.000001 });
+  });
+});
+
+const price = (model: string, from: string, input: number, output: number, cached: number, write?: number): AiPrice => ({ model, from, inputPico: input * 1e6, outputPico: output * 1e6, cachedInputPico: cached * 1e6, audioInputPico: input * 1e6, ...(write === undefined ? {} : { cacheWritePico: write * 1e6 }) });
+/** Helium and Carbon as cloud.yaml lists them, Helium first. */
+const TWO_MODELS: Partial<AiConfig> = {
+  model: 'gemini-helium',
+  thinking: 'medium',
+  models: [
+    { model: 'gemini-helium', thinking: 'medium' },
+    { model: 'gemini-4-carbon', thinking: 'medium', note: 'strongest reasoning' },
+  ],
+  prices: [
+    price('gemini-4-carbon', '2026-12-01', 4, 20, 0.2),
+    price('gemini-4-carbon', '2027-01-12', 4, 20, 0.2, 5),
+    price('gemini-helium', '2026-12-18', 1.5, 7.5, 0.075),
+    price('gemini-helium', '2027-01-12', 1.5, 7.5, 0.075, 1.875),
+  ],
+};
+const BOTH_DAY = Date.parse('2026-12-30T10:00:00.000Z');
+/** Carbon has a price then, Helium not yet. */
+const CARBON_DAY = Date.parse('2026-12-10T10:00:00.000Z');
+const WRITE_DAY = Date.parse('2027-01-12T00:00:00.000Z');
+
+/** The supervisor's check of `ai` at release 3228b6f (before several models), copied: a running workspace still has it. */
+function oldAsAiStartOptions(v: any): object | string {
+  const within = (x: unknown, lo: number, hi: number) => typeof x === 'number' && Number.isSafeInteger(x) && x >= lo && x <= hi;
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return 'ai';
+  if (!/^(?=[a-z0-9.-]{1,64}$)gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(v.model)) return 'ai.model';
+  if (!['low', 'medium', 'high'].includes(v.thinking)) return 'ai.thinking';
+  if (!within(v.contextTokens, 32_768, 2_097_152)) return 'ai.contextTokens';
+  if (!within(v.maxOutputTokens, 1024, 65_536)) return 'ai.maxOutputTokens';
+  const usd = (x: unknown) => typeof x === 'number' && Number.isFinite(x) && x > 0 && x <= 1000;
+  if (v.price !== undefined && !(usd(v.price?.input) && usd(v.price?.output) && usd(v.price?.cachedInput))) return 'ai.price';
+  return { model: v.model };
+}
+
+describe('aiStartOptionsFor with several models', () => {
+  const helium = { input: 1.5, output: 7.5, cachedInput: 0.075 };
+  const carbon = { input: 4, output: 20, cachedInput: 0.2 };
+
+  it('the old fields describe the default; models has every offered one with its level, price and note', () => {
+    expect(aiStartOptionsFor(aiConfig(TWO_MODELS), BOTH_DAY)).toEqual({
+      model: 'gemini-helium',
+      thinking: 'medium',
+      contextTokens: 1_048_576,
+      maxOutputTokens: 32_000,
+      price: helium,
+      models: [
+        { model: 'gemini-helium', thinking: 'medium', price: helium },
+        { model: 'gemini-4-carbon', thinking: 'medium', price: carbon, note: 'strongest reasoning' },
+      ],
+    });
+  });
+
+  it('the input price is what the meter charges: with a cache-write price, that one', () => {
+    const o = aiStartOptionsFor(aiConfig(TWO_MODELS), WRITE_DAY)!;
+    expect(o.price).toEqual({ ...helium, input: 1.875 });
+    expect(o.models!.map((m) => m.price!.input)).toEqual([1.875, 5]);
+  });
+
+  it('a model without a price that day is left out and the next one is the default; none → the first, without price and models', () => {
+    const o = aiStartOptionsFor(aiConfig(TWO_MODELS), CARBON_DAY)!;
+    expect(o).toMatchObject({ model: 'gemini-4-carbon', price: carbon });
+    expect(o.models!.map((m) => m.model)).toEqual(['gemini-4-carbon']);
+    expect(aiStartOptionsFor(aiConfig(TWO_MODELS), DAY)).toEqual({ model: 'gemini-helium', thinking: 'medium', contextTokens: 1_048_576, maxOutputTokens: 32_000 });
+  });
+
+  it('a supervisor of the release before and the current one both take them, whatever the level', () => {
+    for (const thinking of ['minimal', 'low', 'medium', 'high', 'xhigh'] as const) {
+      const models = TWO_MODELS.models!.map((m) => ({ ...m, thinking }));
+      const o = aiStartOptionsFor(aiConfig({ ...TWO_MODELS, thinking, models }), WRITE_DAY)!;
+      expect(o.models!.map((m) => m.thinking)).toEqual([thinking, thinking]);
+      expect(oldAsAiStartOptions(o)).toEqual({ model: 'gemini-helium' });
+      const now = asStartOptions(
+        {
+          hosted: { publicUrl: 'https://h.example/alice/p', basePath: '/alice/p', storageScope: 'alice.p', login: 'alice', project: 'p', dashboardUrl: 'https://h.example/', signInUrl: 'https://h.example/', version: '1' },
+          previewBaseUrl: 'https://p.example/',
+          publicOrigin: 'https://h.example',
+          maxAttachmentMb: 50,
+          codexSandbox: 'none',
+          ai: o,
+        },
+        'p',
+      );
+      expect(now.ok ? now.value.ai : now.error).toEqual(o);
+    }
   });
 });
 
@@ -692,6 +785,37 @@ describe("createAiClient — /me's ai (spec §13.17 The gateway's side, Dashboar
     s.client.close();
   });
 
+  it('several models: the offered ones, how much faster each uses the budget, and what the broker says is blocked', async () => {
+    const s = setup({ ai: aiConfig(TWO_MODELS) });
+    s.clock.advance(BOTH_DAY - DAY);
+    s.broker.users.set(1, { usedMicroUsd: 4_600_000, reservedMicroUsd: 0, requests: 9, blocked: [{ model: 'gemini-4-carbon', by: 'user' }, { model: 'gemini-9', by: 'total' }] });
+    const info = await s.client.infoFor(alice, s.acl.decide(alice));
+    expect(info).toMatchObject({ model: 'gemini-helium', usedMicroUsd: 4_600_000 });
+    expect(info!.models).toEqual([
+      { model: 'gemini-helium', thinking: 'medium', costFactor: 1 },
+      { model: 'gemini-4-carbon', thinking: 'medium', note: 'strongest reasoning', costFactor: 2.7, blocked: 'user' },
+    ]);
+    expect(cloudAiInfoOf(info)).toEqual(info);
+    // an older broker says nothing about models: none is blocked; a silent one: the list stays, too
+    await advance(s, 5_000);
+    s.broker.users.delete(1);
+    expect((await s.client.infoFor(alice, s.acl.decide(alice)))!.models!.some((m) => m.blocked)).toBe(false);
+    await advance(s, 5_000);
+    s.broker.fail = new Error('EACCES');
+    const off = await s.client.infoFor(alice, s.acl.decide(alice));
+    expect(off).toMatchObject({ model: 'gemini-helium', problem: { code: 'off' } });
+    expect(off!.models!.map((m) => m.model)).toEqual(['gemini-helium', 'gemini-4-carbon']);
+    s.client.close();
+  });
+
+  it('several models: one without a price that day is not listed and not the default; none offered → no list', async () => {
+    const s = setup({ ai: aiConfig(TWO_MODELS) });
+    expect(await s.client.infoFor(alice, s.acl.decide(alice))).toEqual({ model: 'gemini-helium', usedMicroUsd: 0, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' });
+    s.clock.advance(CARBON_DAY - DAY);
+    expect(await s.client.infoFor(alice, s.acl.decide(alice))).toMatchObject({ model: 'gemini-4-carbon', models: [{ model: 'gemini-4-carbon', costFactor: 1 }] });
+    s.client.close();
+  });
+
   it('a refusal, a malformed answer or a thrown transport → problem off', async () => {
     for (const make of [
       (s: Setup) => (s.broker.raw = encodeControlRefusal('stopping', 'busy')),
@@ -735,6 +859,19 @@ describe('createAiClient — the admin page (spec §13.17 Dashboard and admin)',
     s.broker.overview = overviewAnswer({ state: { on: false, reason: 'no price for gemini-3.8-flash on 2026-10-11' } });
     await advance(s, 5_000);
     expect(await s.client.adminOverview()).toMatchObject({ service: 'running', on: false, reason: 'no price for gemini-3.8-flash on 2026-10-11' });
+    s.client.close();
+  });
+
+  it('several models: the use per model as the broker counts it; the default of the day when it does not answer', async () => {
+    const s = setup({ ai: aiConfig(TWO_MODELS) });
+    s.clock.advance(CARBON_DAY - DAY);
+    s.broker.overview = overviewAnswer({ model: 'gemini-helium', models: [{ model: 'gemini-helium', thinking: 'xhigh', microUsd: 1_200_000, requests: 14 }] });
+    expect(await s.client.adminOverview()).toMatchObject({ model: 'gemini-helium', models: [{ model: 'gemini-helium', thinking: 'xhigh', usedMicroUsd: 1_200_000, requests: 14 }] });
+    await advance(s, 5_000);
+    s.broker.fail = new Error('EACCES');
+    const off = await s.client.adminOverview();
+    expect(off).toMatchObject({ service: 'unreachable', model: 'gemini-4-carbon' });
+    expect(off).not.toHaveProperty('models');
     s.client.close();
   });
 

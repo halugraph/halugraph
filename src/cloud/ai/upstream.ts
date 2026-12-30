@@ -43,7 +43,7 @@ import https from 'node:https';
 import { AI_MODEL_RE, aiErrorBody, cleanAiText, opencodeRetriesOrCompacts, type AiRefusalCode } from '../../shared/halugraphAi';
 
 /**
- * Google's Gemini API: passed only by `runAiBroker` (the CLI), with `remoteUpstream: true` (spec §13.17 Secrets and
+ * Google's Gemini API: passed only by `runAiBroker`, with `remoteUpstream: true`, and `runAiPreflight` (the CLI) (spec §13.17 Secrets and
  * environment).
  */
 export const GOOGLE_GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com';
@@ -273,7 +273,7 @@ interface GoogleError {
 }
 
 /** Google's `{error: {…}}` (also the first of an array, as a JSON stream answers), or null. */
-function googleError(body: string): GoogleError | null {
+export function googleError(body: string): GoogleError | null {
   let v: unknown;
   try {
     v = JSON.parse(body);

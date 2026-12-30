@@ -93,6 +93,23 @@ describe.skipIf(linuxOnly)('halugraph-cloud ai usage (spec §13.17 The broker) �
     expect(err).toEqual([]);
   });
 
+  it('the use per model, only when the file has it; a name that is no Gemini id is never printed', async () => {
+    const m = { microUsd: 1_240_000, requests: 9, inputTokens: 2_000_000, cachedTokens: 1_500_000, outputTokens: 30_000, chargedAsReserved: 1 };
+    const file = path.join(stateDir, 'usage-2026-10-11.json');
+    const args = ['usage', '--state-dir', stateDir, '--config', path.join(dir, 'missing.yaml')];
+    await fsp.writeFile(file, JSON.stringify(usageFile('2026-10-11')));
+    expect(await runAiUsage(args, io())).toBe(0);
+    expect(out.join('\n')).not.toContain('by model');
+    out = [];
+    await fsp.writeFile(file, JSON.stringify(usageFile('2026-10-11', { models: { 'gemini-4-carbon': m, 'evil\u001b[31m': m } })));
+    expect(await runAiUsage(args, io())).toBe(0);
+    expect(out.join('\n')).toMatch(/^ {2}by model:\n {4}gemini-4-carbon: \$1\.24 · 9 requests · in .*cached .*out .* · charged as reserved: 1$/m);
+    expect(out.join('\n')).not.toContain('evil');
+    out = [];
+    expect(await runAiUsage([...args, '--json'], io())).toBe(0);
+    expect(JSON.parse(out.join('\n')).models).toEqual([{ model: 'gemini-4-carbon', ...m }]);
+  });
+
   it("--json: the file as read, with each row's login (null when unknown) and the damaged copies", async () => {
     await writeConfig();
     await fsp.writeFile(path.join(stateDir, 'usage-2026-10-10.json'), JSON.stringify(usageFile('2026-10-10', { summarized: true })));

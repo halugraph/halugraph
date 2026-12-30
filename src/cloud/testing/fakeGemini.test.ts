@@ -428,3 +428,57 @@ describe('hangs and close', () => {
     expect(f.requests[0].sentAt.length).toBeLessThan(3);
   });
 });
+
+describe('the fake Gemini as Google documents the Gemini 4 models', () => {
+  const at = (model: string, rpc = 'streamGenerateContent?alt=sse') => `/v1beta/models/${model}:${rpc}`;
+  const HELIUM = 'gemini-helium';
+  const PING = { tools: [{ functionDeclarations: [{ name: 'ping' }, { name: 'pong' }] }] };
+
+  it('models: serves each under its own name, 404 for another', async () => {
+    const f = await start({ model: 'gemini-x', models: [HELIUM, 'gemini-4-carbon'] });
+    for (const m of [HELIUM, 'gemini-4-carbon']) expect(events((await post(f, at(m))).text)[0].modelVersion).toBe(m);
+    for (const m of ['gemini-3.8-flash', 'gemini-x']) expect((await post(f, at(m))).status).toBe(404);
+  });
+
+  it.each([
+    ['an unknown member', { nope: 1 }, /Unknown name "nope"/],
+    ['a store that is no boolean', { store: 'false' }, /store/],
+    ['a last turn from the model', { contents: [...BODY.contents, { role: 'model', parts: [{ text: 'hi' }] }] }, /last turn/],
+    ['candidateCount', { generationConfig: { candidateCount: 1 } }, /candidateCount/],
+    ['a level the model does not have', { generationConfig: { thinkingConfig: { thinkingLevel: 'xhigh' } } }, /xhigh/],
+    ['a function response without a name', { contents: [{ role: 'user', parts: [{ functionResponse: { response: {} } }] }] }, /name/i],
+  ])('strict: %s is a 400, which the default fake takes', async (_name, over, message) => {
+    const model = 'gemini-4-carbon';
+    const strict = await start({ models: [model], strict: true });
+    const a = await post(strict, at(model), { ...BODY, ...over });
+    expect(a.status).toBe(400);
+    expect(errorOf(a).error.message).toMatch(message);
+    expect((await post(strict, at(model), { ...BODY, store: false, labels: { a: 'b' } })).status).toBe(200);
+    const lax = await start({ models: [model] });
+    expect((await post(lax, at(model), { ...BODY, ...over })).status).toBe(200);
+  });
+
+  it('strict: temperature, topP and topK are ignored, not refused, as Google documents', async () => {
+    const strict = await start({ models: [HELIUM], strict: true });
+    expect((await post(strict, at(HELIUM), { ...BODY, generationConfig: { temperature: 1, topP: 0.9, topK: 64 } })).status).toBe(200);
+  });
+
+  it('a forced function call is answered with one: an id, a signature, the allowed function', async () => {
+    const f = await start({ models: [HELIUM] });
+    const body = { ...BODY, ...PING, toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['pong'] } } };
+    const part = (cand(events((await post(f, at(HELIUM), body)).text)[0]).content.parts as unknown[])[0];
+    expect(part).toEqual({ functionCall: { id: expect.stringMatching(/^call-\d+$/), name: 'pong', args: {} }, thoughtSignature: expect.any(String) });
+    // not forced: text as always; scripted parts win
+    expect(cand(events((await post(f, at(HELIUM), { ...BODY, ...PING })).text)[0]).content.parts[0].text).toEqual(expect.any(String));
+    f.script({ parts: [[{ text: 'a', thought: true }], [{ text: 'b' }]] });
+    expect(events((await post(f, at(HELIUM), body)).text).map((e) => cand(e).content.parts)).toEqual([[{ text: 'a', thought: true }], [{ text: 'b' }]]);
+  });
+
+  it('requireCallIds: a call or a response without an id is a 400, also inside countTokens', async () => {
+    const f = await start({ models: [HELIUM], requireCallIds: true });
+    const turns = (id: object) => ({ contents: [...BODY.contents, { role: 'model', parts: [{ functionCall: { ...id, name: 'ping', args: {} } }] }, { role: 'user', parts: [{ functionResponse: { ...id, name: 'ping', response: {} } }] }] });
+    expect((await post(f, at(HELIUM), turns({}))).status).toBe(400);
+    expect((await post(f, at(HELIUM), turns({ id: 'a' }))).status).toBe(200);
+    expect((await post(f, at(HELIUM, 'countTokens'), { generateContentRequest: { model: `models/${HELIUM}`, ...turns({}) } })).status).toBe(400);
+  });
+});

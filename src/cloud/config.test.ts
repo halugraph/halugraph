@@ -1124,7 +1124,7 @@ describe('ai: halugraph AI (spec §13.17 Configuration)', () => {
     ['ai: { key: secret }', 'unknown key "ai.key"'],
     ['ai: { access: public }', '"ai.access" must be one of everyone, acl'],
     ['ai: { access: ACL }', '"ai.access" must be one of everyone, acl'],
-    ['ai: { thinking: minimal }', '"ai.thinking" must be one of low, medium, high'],
+    ['ai: { thinking: max }', '"ai.thinking" must be one of minimal, low, medium, high, xhigh'],
     ['ai: { upstream_ip: v6 }', '"ai.upstream_ip" must be one of ipv6, ipv4'],
     ['ai: { model: models/gemini-3.8-flash }', MODEL('ai.model')],
     ['ai: { model: claude-x }', MODEL('ai.model')],
@@ -1141,9 +1141,9 @@ describe('ai: halugraph AI (spec §13.17 Configuration)', () => {
     ['ai: { daily_usd_total: 0 }', '"ai.daily_usd_total" must be at least 0.01'],
     ['ai: { daily_usd_total: 100000.01 }', '"ai.daily_usd_total" must be at most 100000'],
     ['ai: { daily_usd_total: 15.005 }', '"ai.daily_usd_total" must have at most 2 decimals (cents)'],
-    ['ai: { prices: {} }', '"ai.prices" must be a list of prices (model, from, input, output, cached_input, input_audio)'],
-    ['ai: { prices: gemini }', '"ai.prices" must be a list of prices (model, from, input, output, cached_input, input_audio)'],
-    ['ai: { prices: [x] }', '"ai.prices[0]" must be a mapping (model, from, input, output, cached_input, input_audio)'],
+    ['ai: { prices: {} }', '"ai.prices" must be a list of prices (model, from, input, output, cached_input, input_audio, cache_write)'],
+    ['ai: { prices: gemini }', '"ai.prices" must be a list of prices (model, from, input, output, cached_input, input_audio, cache_write)'],
+    ['ai: { prices: [x] }', '"ai.prices[0]" must be a mapping (model, from, input, output, cached_input, input_audio, cache_write)'],
     [`ai: ${PRICE(`${OK_PRICE}, cache: 0.075`)}`, 'unknown key "ai.prices[0].cache"'],
     [`ai: ${PRICE('from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075')}`, '"ai.prices[0].model" is required'],
     [`ai: ${PRICE('model: claude-x, from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075')}`, MODEL('ai.prices[0].model')],
@@ -1186,6 +1186,68 @@ describe('ai: halugraph AI (spec §13.17 Configuration)', () => {
     expect(refusal(`${MIN}${line}\n`)).toBe(message);
   });
 
+  describe('models: several Gemini models (the first is the default)', () => {
+    const LIST = 'models: [ { model: gemini-helium }, { model: gemini-4-carbon, thinking: high, note: strongest reasoning } ]';
+
+    it('model and thinking are the first one\'s; a thinking left out is ai.thinking\'s', () => {
+      expect(parse(AI(`{ ${LIST} }`)).ai).toEqual({
+        ...DEFAULTS,
+        model: 'gemini-helium',
+        thinking: 'medium',
+        models: [{ model: 'gemini-helium', thinking: 'medium' }, { model: 'gemini-4-carbon', thinking: 'high', note: 'strongest reasoning' }],
+      });
+      const c = parse(AI(`{ thinking: xhigh, ${LIST} }`));
+      expect(c.ai).toMatchObject({ thinking: 'xhigh', models: [{ thinking: 'xhigh' }, { thinking: 'high' }] });
+      expect(cloudConfigProblem(c)).toBeNull();
+      expect(parse(AI('{ models: [ { model: gemini-helium, thinking: minimal } ] }')).ai).toMatchObject({ thinking: 'minimal' });
+    });
+
+    it('the single model: key as before: no models in the result, null counts as absent', () => {
+      for (const text of [`{ model: ${FLASH} }`, `{ model: ${FLASH}, models: null }`]) {
+        const { ai } = parse(AI(text));
+        expect(ai).toEqual({ ...DEFAULTS, model: FLASH });
+        expect(ai).not.toHaveProperty('models');
+      }
+      expect(parse(AI(`{ model: null, ${LIST} }`)).ai?.model).toBe('gemini-helium');
+    });
+
+    it.each([
+      [`model: ${FLASH}, ${LIST}`, '"ai.model" and "ai.models" cannot both be set: list every model in ai.models'],
+      ['models: []', '"ai.models" must be a list of 1 to 4 models (model, thinking, note)'],
+      ['models: gemini-helium', '"ai.models" must be a list of 1 to 4 models (model, thinking, note)'],
+      [`models: [${[1, 2, 3, 4, 5].map((n) => `{ model: gemini-${n} }`).join(', ')}]`, '"ai.models" must be a list of 1 to 4 models (model, thinking, note)'],
+      ['models: [gemini-helium]', '"ai.models[0]" must be a mapping (model, thinking, note)'],
+      ['models: [ { model: gemini-helium }, { model: gemini-helium } ]', '"ai.models[1].model" gemini-helium is listed twice'],
+      ['models: [ { model: gemini-helium, price: 1 } ]', 'unknown key "ai.models[0].price"'],
+      ['models: [ { model: claude-x } ]', MODEL('ai.models[0].model')],
+      ['models: [ { model: gemini-helium, thinking: max } ]', '"ai.models[0].thinking" must be one of minimal, low, medium, high, xhigh'],
+      ['models: [ { model: gemini-helium, note: "" } ]', '"ai.models[0].note" must be a text of 1 to 80 characters without control characters'],
+      [`models: [ { model: gemini-helium, note: ${'x'.repeat(81)} } ]`, '"ai.models[0].note" must be a text of 1 to 80 characters without control characters'],
+      ['models: [ { model: gemini-helium, note: "a\\u001bb" } ]', '"ai.models[0].note" must be a text of 1 to 80 characters without control characters'],
+    ])('refuses %j', (text, message) => {
+      expect(() => parse(AI(`{ ${text} }`))).toThrow(new CloudConfigError(message));
+    });
+
+    it('a note of 80 characters is fine; aiConfig({models}) takes model and thinking from the first', () => {
+      expect(parse(AI(`{ models: [ { model: gemini-helium, note: ${'x'.repeat(80)} } ] }`)).ai?.models?.[0].note).toHaveLength(80);
+      const ai = aiConfig({ models: [{ model: 'gemini-4-carbon', thinking: 'high' }] });
+      expect(ai).toMatchObject({ model: 'gemini-4-carbon', thinking: 'high' });
+      expect(cloudConfigProblem({ ...parse(DEV), ai })).toBeNull();
+    });
+  });
+
+  it('cache_write: optional, in pico-USD; the price of the day changes at 2027-01-12', () => {
+    const helium = (rest: string) => `{ model: gemini-helium, ${rest}, input: 1.5, output: 7.5, cached_input: 0.075 }`;
+    const { prices } = parse(AI(`{ prices: [ ${helium('from: 2026-12-18')}, ${helium('from: 2027-01-12, cache_write: 1.875')} ] }`)).ai!;
+    expect(prices[0]).not.toHaveProperty('cacheWritePico');
+    expect(prices[1].cacheWritePico).toBe(1_875_000);
+    expect(priceFor(prices, 'gemini-helium', '2027-01-11')).toBe(prices[0]);
+    expect(priceFor(prices, 'gemini-helium', '2027-01-12')).toBe(prices[1]);
+    expect(parse(AI(`{ prices: [ ${helium('from: 2026-12-18, cache_write: null')} ] }`)).ai!.prices[0]).not.toHaveProperty('cacheWritePico');
+    expect(() => parse(AI(`{ prices: [ ${helium('from: 2026-12-18, cache_write: 0')} ] }`))).toThrow('"ai.prices[0].cache_write" must be more than 0');
+    expect(aiPrice({ model: FLASH, from: '2026-09-02', input: 0.75, output: 3.75, cachedInput: 0.075, cacheWrite: 0.9375 })).toEqual({ ...P2026, cacheWritePico: 937_500 });
+  });
+
   describe('cloudConfigProblem holds an ai configuration built in code (the harness, halugraph-cloud dev) to the same rules', () => {
     const base = () => parse(EXAMPLE_AI);
     const withAi = (over: Record<string, unknown>) => ({ ...base(), ai: { ...base().ai!, ...over } as AiConfig });
@@ -1201,7 +1263,7 @@ describe('ai: halugraph AI (spec §13.17 Configuration)', () => {
     });
 
     it.each([
-      ['not an object', 'on', '"ai" must be a halugraph AI configuration (access, dailyBudgetMicroUsd, totalBudgetMicroUsd, model, thinking, upstreamIp, prices, maxOutputTokens, contextTokens, maxRequestBytes, concurrencyPerUser, concurrencyTotal)'],
+      ['not an object', 'on', '"ai" must be a halugraph AI configuration (access, dailyBudgetMicroUsd, totalBudgetMicroUsd, model, thinking, models?, upstreamIp, prices, maxOutputTokens, contextTokens, maxRequestBytes, concurrencyPerUser, concurrencyTotal)'],
       ['another access', { access: 'all' }, '"ai.access" must be one of everyone, acl'],
       ['a float budget', { dailyBudgetMicroUsd: 5.5 }, '"ai.daily_usd_per_user" must be whole micro-USD from 0 to 1000000000 (dailyBudgetMicroUsd)'],
       ['a negative budget', { dailyBudgetMicroUsd: -1 }, '"ai.daily_usd_per_user" must be whole micro-USD from 0 to 1000000000 (dailyBudgetMicroUsd)'],
@@ -1210,7 +1272,14 @@ describe('ai: halugraph AI (spec §13.17 Configuration)', () => {
       ['no total', { totalBudgetMicroUsd: 0 }, '"ai.daily_usd_total" must be whole micro-USD from 1 to 100000000000 (totalBudgetMicroUsd)'],
       ['a float total', { totalBudgetMicroUsd: 1.5 }, '"ai.daily_usd_total" must be whole micro-USD from 1 to 100000000000 (totalBudgetMicroUsd)'],
       ['a NaN total', { totalBudgetMicroUsd: Number.NaN }, '"ai.daily_usd_total" must be whole micro-USD from 1 to 100000000000 (totalBudgetMicroUsd)'],
-      ['an unknown thinking', { thinking: 'minimal' }, '"ai.thinking" must be one of low, medium, high'],
+      ['an unknown thinking', { thinking: 'max' }, '"ai.thinking" must be one of minimal, low, medium, high, xhigh'],
+      ['no model in a list', { models: [] }, '"ai.models" must be a list of 1 to 4 models (model, thinking, note)'],
+      ['a first model that is not the default', { models: [{ model: 'gemini-helium', thinking: 'medium' }] }, '"ai.models[0]" must be the default model: the same as "ai.model" and "ai.thinking"'],
+      ['a first model with another thinking', { models: [{ model: FLASH, thinking: 'xhigh' }] }, '"ai.models[0]" must be the default model: the same as "ai.model" and "ai.thinking"'],
+      ['a listed model without a thinking', { models: [{ model: FLASH }] }, '"ai.models[0].thinking" must be one of minimal, low, medium, high, xhigh'],
+      ['a model listed twice', { models: [{ model: FLASH, thinking: 'medium' }, { model: FLASH, thinking: 'medium' }] }, `"ai.models[1].model" ${FLASH} is listed twice`],
+      ['a note with a line break', { models: [{ model: FLASH, thinking: 'medium', note: 'a\nb' }] }, '"ai.models[0].note" must be a text of 1 to 80 characters without control characters'],
+      ['a zero cache write price', { prices: [{ ...P2026, cacheWritePico: 0 }] }, '"ai.prices[0].cache_write" must be whole pico-USD per token from 1 to 1000000000 (cacheWritePico)'],
       ['another upstream', { upstreamIp: 'v6' }, '"ai.upstream_ip" must be one of ipv6, ipv4'],
       ['a model path', { model: 'models/gemini-3.8-flash' }, MODEL('ai.model')],
       ['prices that are no list', { prices: {} }, '"ai.prices" must be a list of prices (model, from, inputPico, outputPico, cachedInputPico, audioInputPico)'],

@@ -13,7 +13,7 @@ import { isValidBranchName, isValidSlug, LOGIN_RE } from '../../shared/cloudName
 import type { HostedInfo } from '../../shared/types';
 import type { CloudZipPartSize } from '../../shared/cloudApi';
 import { AGENT_FILES_LIMITS, MAX_ZIP_UPLOAD_MB, ZIP_HISTORY_PROBLEMS, ZIP_SKIP_REASONS, asAgentFilesInfo, type ZipHistoryProblem, type ZipSkipReason } from '../../shared/zipRules';
-import { isAiModel } from '../../shared/halugraphAi';
+import { isAiModel, isAiText, isAiThinking } from '../../shared/halugraphAi';
 import { parseOffer } from '../../shared/offeredAgents';
 import type { AiStartOptions, SupervisorActivity, SupervisorClient, SupervisorDiskState, SupervisorProject, SupervisorStartOptions, SupervisorZipCheck } from '../contracts';
 
@@ -361,6 +361,39 @@ export const AI_START_LIMITS = { contextTokens: [32_768, 2_097_152], maxOutputTo
 
 const AI_THINKING: readonly unknown[] = ['low', 'medium', 'high'];
 
+type AiStartPrice = NonNullable<AiStartOptions['price']>;
+type AiStartModel = NonNullable<AiStartOptions['models']>[number];
+
+function asAiPrice(p: unknown): AiStartPrice | null {
+  const usd = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0 && x <= AI_START_LIMITS.maxPrice;
+  return isObj(p) && usd(p.input) && usd(p.output) && usd(p.cachedInput) ? { input: p.input, output: p.output, cachedInput: p.cachedInput } : null;
+}
+
+/** The offered models: 1 to 4, none twice, the first one `first`; or the name of the first bad field. */
+function asAiStartModels(v: unknown, first: string): AiStartModel[] | string {
+  if (!Array.isArray(v) || v.length < 1 || v.length > 4) return 'ai.models';
+  const out: AiStartModel[] = [];
+  for (const [i, m] of (v as unknown[]).entries()) {
+    const at = `ai.models[${i}]`;
+    if (!isObj(m)) return at;
+    const { model } = m;
+    if (!isAiModel(model) || (i === 0 && model !== first) || out.some((o) => o.model === model)) return `${at}.model`;
+    if (!isAiThinking(m.thinking)) return `${at}.thinking`;
+    const entry: AiStartModel = { model, thinking: m.thinking };
+    if (m.price !== undefined) {
+      const price = asAiPrice(m.price);
+      if (!price) return `${at}.price`;
+      entry.price = price;
+    }
+    if (m.note !== undefined) {
+      if (m.note === '' || !isAiText(m.note, 80)) return `${at}.note`;
+      entry.note = m.note;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
 /**
  * *(halugraph AI, spec §13.17 Start options)* `SupervisorStartOptions.ai` checked field by field → a fresh object with
  * only the known fields (a newer gateway's extra field is dropped), or the name of the first bad field.
@@ -374,10 +407,14 @@ function asAiStartOptions(v: unknown): AiStartOptions | string {
   if (!within(v.maxOutputTokens, AI_START_LIMITS.maxOutputTokens)) return 'ai.maxOutputTokens';
   const out: AiStartOptions = { model: v.model, thinking: v.thinking as AiStartOptions['thinking'], contextTokens: v.contextTokens, maxOutputTokens: v.maxOutputTokens };
   if (v.price !== undefined) {
-    const p = v.price;
-    const usd = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0 && x <= AI_START_LIMITS.maxPrice;
-    if (!isObj(p) || !usd(p.input) || !usd(p.output) || !usd(p.cachedInput)) return 'ai.price';
-    out.price = { input: p.input, output: p.output, cachedInput: p.cachedInput };
+    const price = asAiPrice(v.price);
+    if (!price) return 'ai.price';
+    out.price = price;
+  }
+  if (v.models !== undefined) {
+    const models = asAiStartModels(v.models, v.model);
+    if (typeof models === 'string') return models;
+    out.models = models;
   }
   return out;
 }

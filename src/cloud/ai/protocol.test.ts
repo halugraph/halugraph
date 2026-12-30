@@ -64,6 +64,7 @@ const EVENTS: AiEvent[] = [
 const ANSWERS: { [V in ControlVerb]: ControlAnswers[V][] } = {
   hello: [
     { protocol: 1, version: '0.12.0', state: { on: true }, model: 'gemini-3.8-flash', day: '2026-10-11' },
+    { protocol: 1, version: '0.13.0', state: { on: true }, model: 'gemini-helium', models: ['gemini-helium', 'gemini-4-carbon'], day: '2026-12-30' },
     { protocol: 1, version: '0.12.0-dev', state: { on: false, reason: 'no price for gemini-3.8-flash on 2026-10-11' }, model: 'gemini-3.8-flash', day: '2026-10-11' },
   ],
   sync: [
@@ -73,12 +74,14 @@ const ANSWERS: { [V in ControlVerb]: ControlAnswers[V][] } = {
   user: [
     { usedMicroUsd: 420_000, reservedMicroUsd: 123_072, requests: 12 },
     { usedMicroUsd: 4_950_000, reservedMicroUsd: 0, requests: 80, problem: { code: 'budget-user', text: AI_BUDGET_USER_TEXT }, lastError: { code: 'budget-request', text: 'This step needs more …', at: AT } },
+    { usedMicroUsd: 4_600_000, reservedMicroUsd: 0, requests: 80, blocked: [{ model: 'gemini-4-carbon', by: 'user' }] },
     { usedMicroUsd: 0, reservedMicroUsd: 0, requests: 0, problem: { code: 'off', text: AI_OFF_TEXT } },
   ],
   overview: [
     {
       state: { on: true },
       model: 'gemini-3.8-flash',
+      models: [{ model: 'gemini-3.8-flash', thinking: 'medium', microUsd: 3_000_000, requests: 210 }, { model: 'gemini-4-carbon', thinking: 'high', microUsd: 100_000, requests: 2 }],
       day: '2026-10-11',
       totalBudgetMicroUsd: 15_000_000,
       usedMicroUsd: 3_100_000,
@@ -303,7 +306,12 @@ describe('answers (spec §13.1)', () => {
     expect(malformed('hello', { ...hello, state: { on: false, reason: 'a\u0000' } })).toMatch(/state/);
     expect(malformed('hello', { ...hello, state: 'on' })).toMatch(/state/);
     expect(malformed('hello', { ...hello, version: 'x'.repeat(65) })).toMatch(/version/);
+    for (const models of [[], 'gemini-3.8-flash', ['models/x'], [hello.model, hello.model], ['gemini-helium', hello.model], [hello.model, ...[1, 2, 3, 4].map((n) => `gemini-${n}`)]]) {
+      expect(malformed('hello', { ...hello, models })).toMatch(/models/);
+    }
     const [user] = ANSWERS.user;
+    const b = { model: 'gemini-helium', by: 'user' };
+    for (const blocked of ['x', [b, b], [{ ...b, by: 'site' }], [{ ...b, model: 'x' }]]) expect(malformed('user', { ...user, blocked })).toMatch(/blocked/);
     for (const k of ['usedMicroUsd', 'reservedMicroUsd', 'requests']) {
       for (const v of [-1, 1.5, 2 ** 53, '1', undefined]) expect(malformed('user', { ...user, [k]: v })).toMatch(new RegExp(k));
     }
@@ -312,6 +320,10 @@ describe('answers (spec §13.1)', () => {
     expect(malformed('user', { ...user, lastError: { code: 'nope', text: 'x', at: AT } })).toMatch(/lastError/);
     expect(malformed('user', { ...user, lastError: { code: 'busy', text: 'x', at: 'now' } })).toMatch(/lastError/);
     const [overview] = ANSWERS.overview;
+    const row = overview.models![0];
+    for (const models of ['x', [row, row], [{ ...row, thinking: 'max' }], [{ ...row, microUsd: -1 }], [{ ...row, requests: 1.5 }], Array.from({ length: 17 }, (_, i) => ({ ...row, model: `gemini-${i}` }))]) {
+      expect(malformed('overview', { ...overview, models })).toMatch(/models/);
+    }
     expect(malformed('overview', { ...overview, chargedAsReserved: { requests: 1 } })).toMatch(/chargedAsReserved/);
     expect(malformed('overview', { ...overview, estimateBelowActual: -1 })).toMatch(/estimateBelowActual/);
     expect(malformed('overview', { ...overview, upstreamProblem: { at: AT, text: 'a\u0000' } })).toMatch(/upstreamProblem/);

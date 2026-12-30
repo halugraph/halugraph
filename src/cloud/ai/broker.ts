@@ -24,23 +24,26 @@
  *   3  Host 127.0.0.1 / localhost / [::1], any port → else 400 request
  *   4  an Origin header → 400 request
  *   5  the raw path: exactly …/models/<model>:streamGenerateContent?alt=sse or …:generateContent; `key=` in the query
- *      → 400 request (never logged); another model → 404 model; anything else → 404 route
+ *      → 400 request (never logged); a model that is not configured → 404 model; anything else → 404 route
  *   6  x-goog-api-key = the workspace's halugraph AI key (`aiKeyMatches`) → else 403 key
  *   7  Content-Type application/json (optionally ; charset=utf-8) → else 400 request
  *   8  Content-Length over max_request_mb → 413 too-big (OpenCode compacts)
- *   9  off (`aiState`) → 403 off; this user's budget 0 → 403 off / not-allowed
- *   10 settled + minReserve over the user's budget → 403 budget-user; over the total → 403 budget-total
+ *   9  off (`aiState`) → 403 off; a configured model without a price today → 404 model; this user's budget 0 → 403 off /
+ *      not-allowed
+ *   10 settled + minReserve over the user's budget → 403 budget-user; over the total → 403 budget-total. minReserve is the
+ *      smallest over the offered models: a day is used up when not even the cheapest one fits, whichever was asked
  *   11 room: the user's slot and in-flight body bytes (as promised: Content-Length, or max_request_mb when chunked),
  *      the `ai-bytes` bucket, a global AI_INFLIGHT_BYTES that is not full → 503 busy
  *   12 the body, within 10 s + 1 s per 8 MiB (100-continue is answered only now) → 413 too-big / 408 busy; the global
  *      AI_INFLIGHT_BYTES counts the bytes as they arrive (a promise that sends nothing holds none of it) → 503 busy
  *   13 the scan (scan.ts) → 400 request with its sentence
- *   14 the rewrite: slices of the raw body + small fresh parts (thinking forced, the output capped, the safety id)
+ *   14 the rewrite: slices of the raw body + small fresh parts (the model's thinking forced, the output capped, the safety
+ *      id, `store: false`)
  *   15 the total slot (taken only now: a user trickling bodies blocks nobody) → 503 busy
  *   16 the bound and admission (spec §13.17): the input bound priced at the dearest input price + the output
  *      allowance; when that does not fit and the `ai-count` bucket allows, Google's free countTokens refines it
  *      (min(bound, count × 1.02 + 256)); `tryReserve` checks and reserves in one step → 403 budget-user /
- *      budget-request / budget-total, or 503 busy (others' requests in flight; Retry-After 5)
+ *      budget-total / budget-request (it names a cheaper offered model that fits), or 503 busy (others' requests in flight; Retry-After 5)
  *   17 the reservation made durable → ENOSPC / EROFS: 403 off; another error: 503 busy
  *   18 forward (upstream.ts): Google's key, nothing of the client's; the answer streamed back with backpressure (30 s
  *      of a client not reading aborts); usage read on the side as the element-wise maximum
@@ -77,10 +80,13 @@ import {
   AI_DEFAULT_MODEL,
   AI_OFF_TEXT,
   AI_REFUSALS,
+  aiBudgetRequestText,
   aiErrorBody,
+  aiModelQuotaText,
   aiModelText,
   aiTooBigText,
   cleanAiText,
+  costBoundMicroUsd,
   costMicroUsd,
   maxTokens,
   minReserveMicroUsd,
@@ -90,7 +96,7 @@ import {
   type AiRefusalCode,
   type AiTokens,
 } from '../../shared/halugraphAi';
-import { aiNoBudgetCode, aiState, type AiState } from '../aiAccess';
+import { aiDefaultModel, aiMinReserve, aiModelsOf, aiNoBudgetCode, aiOffered, aiState, type AiOffered, type AiState } from '../aiAccess';
 import { siteAi } from '../brandAgents';
 import { aiKeyMatches, aiSafetyId, googleKeyProblem } from '../aiKey';
 import { readIfExists, writeFileAtomic } from '../auth/files';
@@ -99,6 +105,7 @@ import type { AiConfig, Clock, CloudConfig, RateLimiter } from '../contracts';
 import {
   AI_CONTROL_PROTOCOL,
   AI_MAX_EVENTS,
+  AI_MAX_MODEL_ROWS,
   AI_MAX_ROWS,
   AI_MAX_TEXT,
   aiSocketPath,
@@ -106,9 +113,11 @@ import {
   encodeControlAnswer,
   encodeControlRefusal,
   parseControlRequest,
+  type AiBlockedModel,
   type AiListening,
   type AiSyncEntry,
   type HelloAnswer,
+  type OverviewModel,
   type OverviewAnswer,
   type SyncAnswer,
   type UserAnswer,
@@ -131,6 +140,11 @@ export const AI_DRAIN_MS = 30_000;
 export const AI_REQUEST_MAX_MS = 15 * 60_000;
 /** `labels.safety_identifier` (spec §13.17 The rewrite — the owner said on): false turns it off. */
 export const AI_SEND_SAFETY_ID = true;
+/**
+ * `"store":false` on every request (spec §13.17 The rewrite): Google does not log it, whatever the project's own setting. Google may
+ * still cache parts of a session; that is another matter.
+ */
+export const AI_SEND_STORE_FALSE = true;
 
 export interface AiBrokerTimeouts {
   /** Until Google's answer headers (300 s). */
@@ -233,7 +247,7 @@ const LAST_ERROR_MS = 24 * 3_600_000;
 const STREAK_MS = 3 * 60_000;
 const STREAK_COUNT = 6;
 const UPSTREAM_EVENT_MS = 10 * 60_000;
-const BELOW_ACTUAL_LOG_MS = 3_600_000;
+const HOURLY_LOG_MS = 3_600_000;
 const SOCKET_PATH_MAX = 100;
 const NO_AI_DIR = 'no ai/ folder (a workspace started by an older wsd, or before user halugraph-ai existed: restart it)';
 const ATTACHMENTS = 'attachments.json';
@@ -242,7 +256,7 @@ const SALT = 'safety-salt';
 /** Codes whose refusals are `ai-refused` audit events (spec §13.17 Audit and the journal). */
 const EVENT_CODES: ReadonlySet<AiRefusalCode> = new Set<AiRefusalCode>(['key', 'request', 'route', 'model', 'too-big', 'not-allowed']);
 /** Refusals that stop OpenCode at once (spec §13.17 Mapping Google's answers: `lastError`). */
-const STOPPING_CODES: ReadonlySet<AiRefusalCode> = new Set<AiRefusalCode>(['budget-user', 'budget-total', 'budget-request', 'not-allowed', 'off', 'key', 'request', 'too-big', 'upstream-quota', 'upstream-refused', 'upstream-invalid']);
+const STOPPING_CODES: ReadonlySet<AiRefusalCode> = new Set<AiRefusalCode>(['budget-user', 'budget-total', 'budget-request', 'not-allowed', 'off', 'key', 'request', 'model', 'too-big', 'upstream-quota', 'upstream-refused', 'upstream-invalid']);
 /** Refusals OpenCode retries: six in a row within 3 minutes stop it too. */
 const RETRIED_CODES: ReadonlySet<AiRefusalCode> = new Set<AiRefusalCode>(['busy', 'upstream-rate', 'upstream-busy']);
 
@@ -381,6 +395,12 @@ class StreamMeter {
   }
 }
 
+/** The cheapest offered model by output price, if it is cheaper than `asked` and `fits`; else null. */
+function cheaperModel(offered: readonly AiOffered[], asked: AiOffered, fits: (p: AiPrice) => boolean): string | null {
+  const best = offered.reduce((a, b) => (b.price.outputPico < a.price.outputPico ? b : a));
+  return best.price.outputPico < asked.price.outputPico && fits(best.price) ? best.config.model : null;
+}
+
 /** Read a request body of at most `cap` bytes within `ms`. */
 function readBody(req: http.IncomingMessage, length: number | null, cap: number, ms: number, take: (n: number) => boolean): Promise<BodyResult> {
   return new Promise<BodyResult>((resolve) => {
@@ -513,7 +533,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   const { config, clock, log } = o;
   const ai: AiConfig | null = siteAi(config);
   const { names } = siteBrand(config);
-  const model = ai?.model ?? AI_DEFAULT_MODEL;
+  const configured = ai ? aiModelsOf(ai).map((m) => m.model) : [AI_DEFAULT_MODEL];
   const maxRequestBytes = ai?.maxRequestBytes ?? 50 * MIB;
   const t: AiBrokerTimeouts = { ...TIMEOUTS, ...(o.timeouts ?? {}) };
   const inflightLimit = o.limits?.inflightBytes ?? AI_INFLIGHT_BYTES;
@@ -548,6 +568,8 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   // -----------------------------------------------------------------------------------------------------------
 
   const day = () => utcDay(clock.now());
+  const defaultModel = () => (ai ? aiDefaultModel(ai, day()) : AI_DEFAULT_MODEL);
+  const offeredNames = () => (ai ? aiOffered(ai, day()).map((m) => m.config.model) : []);
   const iso = (ms = clock.now()) => new Date(ms).toISOString();
   function state(): AiState {
     const s = usage ? usage.state() : storeProblem;
@@ -723,6 +745,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   let upstreamProblem: { at: string; text: string } | null = null;
   let lastUpstreamEvent = -Infinity;
   let lastBelowLog = -Infinity;
+  let lastNoInputLog = -Infinity;
   function upstreamNotice(notice: string, status: number, googleStatus: string | undefined): void {
     const now = clock.now();
     upstreamProblem = { at: iso(now), text: cleanAiText(notice).slice(0, AI_MAX_TEXT) };
@@ -806,7 +829,12 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     const m = PATH_RE.exec(q >= 0 ? url.slice(0, q) : url);
     const rpc = m?.[2];
     if (!m || (rpc !== 'streamGenerateContent' && rpc !== 'generateContent')) return refuse(ctx, { status: 404, code: 'route', close: true });
-    if (m[1] !== model) return refuse(ctx, { status: 404, code: 'model', message: aiModelText(model), close: true });
+    const model = m[1];
+    const noModel = (): Answer => {
+      const names = offeredNames();
+      return { status: 404, code: 'model', message: aiModelText(names.length > 0 ? names : configured), close: true };
+    };
+    if (!configured.includes(model)) return refuse(ctx, noModel());
     if (rpc === 'streamGenerateContent' ? query !== 'alt=sse' : query !== null) return refuse(ctx, { status: 404, code: 'route', close: true });
     // 6. the workspace's key
     const given = req.headers['x-goog-api-key'];
@@ -819,14 +847,21 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     if (length !== null && !(Number.isSafeInteger(length) && length >= 0)) return refuse(ctx, { status: 400, code: 'request', close: true });
     if (length !== null && length > maxRequestBytes) return refuse(ctx, { status: 413, code: 'too-big', message: aiTooBigText(maxRequestBytes), close: true });
     // 9. on, and a budget for this user
-    const st = state();
-    if (!st.on || !ai || !usage) return refuse(ctx, { status: 403, code: 'off', close: true });
+    const offer = (): { ok: true; offered: AiOffered[]; asked: AiOffered; minReserve: number } | { ok: false; answer: Answer } => {
+      const st = state();
+      if (!st.on || !ai || !usage) return { ok: false, answer: { status: 403, code: 'off', close: true } };
+      const asked = st.offered.find((x) => x.config.model === model);
+      if (!asked) return { ok: false, answer: noModel() }; // no price today
+      return { ok: true, offered: st.offered, asked, minReserve: aiMinReserve(st.offered, ai.maxOutputTokens) };
+    };
+    const first = offer();
+    if (!first.ok) return refuse(ctx, first.answer);
+    if (!ai || !usage) return; // never: `offer` says off
+    let today = first;
     if (b.budgetMicroUsd <= 0) return refuse(ctx, { status: 403, code: aiNoBudgetCode(ai, 0) ?? 'not-allowed', close: true });
     // 10. the quick budget: settled use only (in-flight reservations are step 16's busy)
-    const price = st.price;
-    const minReserve = minReserveMicroUsd(price, ai.maxOutputTokens);
-    if (usage.userToday(ctx.userId).usedMicroUsd + minReserve > b.budgetMicroUsd) return refuse(ctx, { status: 403, code: 'budget-user', message: AI_BUDGET_USER_TEXT, close: true });
-    if (usage.totalToday().usedMicroUsd + minReserve > ai.totalBudgetMicroUsd) return refuse(ctx, { status: 403, code: 'budget-total', message: AI_BUDGET_TOTAL_TEXT, close: true });
+    if (usage.userToday(ctx.userId).usedMicroUsd + today.minReserve > b.budgetMicroUsd) return refuse(ctx, { status: 403, code: 'budget-user', message: AI_BUDGET_USER_TEXT, close: true });
+    if (usage.totalToday().usedMicroUsd + today.minReserve > ai.totalBudgetMicroUsd) return refuse(ctx, { status: 403, code: 'budget-total', message: AI_BUDGET_TOTAL_TEXT, close: true });
     // 11. room before the body
     const expected = length ?? maxRequestBytes;
     const room = roomOf(ctx.userId);
@@ -857,7 +892,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     const scan = scanAiRequest(job.raw!);
     if (!scan.ok) return refuse(ctx, { status: 400, code: 'request', message: scan.message });
     // 14. the rewrite
-    const rewrite: AiRewriteOptions = { maxOutputTokens: ai.maxOutputTokens, thinking: ai.thinking, ...(AI_SEND_SAFETY_ID ? { safetyId: aiSafetyId(salt, ctx.userId) } : {}) };
+    const rewrite: AiRewriteOptions = { maxOutputTokens: ai.maxOutputTokens, thinking: today.asked.config.thinking, ...(AI_SEND_SAFETY_ID ? { safetyId: aiSafetyId(salt, ctx.userId) } : {}), ...(AI_SEND_STORE_FALSE ? { store: false } : {}) };
     job.slices = buildAiRequest(job.raw!, scan, rewrite);
     // 15. the total slot, only now
     if (totalSlots >= ai.concurrencyTotal) return refuse(ctx, busy(5));
@@ -867,26 +902,34 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     // 16. the bound and admission (spec §13.17)
     const maxOut = aiMaxOutputTokens(scan, ai.maxOutputTokens);
     const bound = inputBound(scan, { contextTokens: ai.contextTokens });
-    const costOf = (input: number) => boundCost(input, maxOut, price);
     let input = bound;
-    let cost = costOf(input);
     let counted = false;
-    const reserve = () => usage!.tryReserve(ctx.userId, cost, input, b.budgetMicroUsd, ai.totalBudgetMicroUsd, minReserve);
+    // the store charges the day it is now: 00:00 UTC may have passed since step 9 (the body, Google's count), and with it a price
+    const reserve = () => {
+      const now = offer();
+      if (!now.ok) return { ok: false as const, code: 'refused' as const, answer: now.answer };
+      today = now;
+      return usage!.tryReserve(ctx.userId, costBoundMicroUsd(input, maxOut, now.asked.price), input, b.budgetMicroUsd, ai.totalBudgetMicroUsd, now.minReserve, model);
+    };
     let r = reserve();
-    if (!r.ok && r.code !== 'budget-user' && limiter.take('ai-count', key).ok) {
-      const n = await countTokens(job.raw!, scan, rewrite, ctx);
+    if (!r.ok && r.code !== 'refused' && r.code !== 'budget-user' && limiter.take('ai-count', key).ok) {
+      const n = await countTokens(job.raw!, scan, rewrite, ctx, model);
       if (res.destroyed || closed) return;
       if (n !== null) {
         input = Math.min(bound, Math.ceil((n * 102) / 100) + 256);
-        cost = costOf(input);
         counted = true;
         r = reserve();
       }
     }
     if (!r.ok) {
+      if (r.code === 'refused') return refuse(ctx, r.answer);
       if (r.code === 'busy') return refuse(ctx, busy(5));
-      const message = r.code === 'budget-user' ? AI_BUDGET_USER_TEXT : r.code === 'budget-total' ? AI_BUDGET_TOTAL_TEXT : undefined;
-      return refuse(ctx, { status: 403, code: r.code, ...(message ? { message } : {}) });
+      if (r.code !== 'budget-request') return refuse(ctx, { status: 403, code: r.code, message: r.code === 'budget-user' ? AI_BUDGET_USER_TEXT : AI_BUDGET_TOTAL_TEXT });
+      const cheaper = cheaperModel(today.offered, today.asked, (p) => {
+        const c = costBoundMicroUsd(input, maxOut, p);
+        return usage!.userToday(ctx.userId).usedMicroUsd + c <= b.budgetMicroUsd && usage!.totalToday().usedMicroUsd + c <= ai.totalBudgetMicroUsd;
+      });
+      return refuse(ctx, { status: 403, code: r.code, message: aiBudgetRequestText(r.of, cheaper === null ? undefined : { model, cheaper }) });
     }
     const reservation = r.reservation;
     // 17. durable before forwarding
@@ -903,11 +946,11 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
       return;
     }
     // 18–19. forward, settle, the journal line
-    await forward(ctx, job, { rpc, scan, reservation, price, maxOut, counted });
+    await forward(ctx, job, { model, several: today.offered.length > 1, rpc, scan, reservation, price: today.asked.price, maxOut, counted });
   }
 
   /** Google's count for the refinement (spec §13.17 The bound and admission), or null. Never charged. */
-  async function countTokens(raw: Buffer, scan: ScanResult, rewrite: AiRewriteOptions, ctx: Ctx): Promise<number | null> {
+  async function countTokens(raw: Buffer, scan: ScanResult, rewrite: AiRewriteOptions, ctx: Ctx, model: string): Promise<number | null> {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), t.countMs);
     const onClose = () => ac.abort();
@@ -938,6 +981,9 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   }
 
   interface Flight {
+    model: string;
+    /** Several models were offered: Google's daily quota is then the model's, not the site's. */
+    several: boolean;
     rpc: GeminiMethod;
     scan: ScanResult;
     reservation: AiReservation;
@@ -976,7 +1022,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
           origin: o.upstream.origin,
           family: o.upstream.family,
           key: googleKey ?? '',
-          model,
+          model: f.model,
           method: f.rpc,
           body: job.slices ?? [],
           signal: ac.signal,
@@ -1010,13 +1056,14 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
       if (status < 200 || status > 299) {
         const text = await readSome(up, ERROR_BODY_MAX, t.chunkMs);
         const c = classifyGoogleError(status, text);
-        if (c.notice) upstreamNotice(c.notice, status, c.googleStatus);
+        if (c.notice) upstreamNotice(configured.length > 1 ? `${c.notice} for ${f.model}` : c.notice, status, c.googleStatus);
+        const message = c.code === 'upstream-quota' && f.several ? aiModelQuotaText(f.model) : c.message;
         code = c.code;
         if (!why) {
           status = AI_REFUSALS[c.code].http;
           // a Google text OpenCode would retry or compact on is answered with the fixed one; the user's
           // lastError keeps Google's (cleaned) — never the journal
-          refuse(ctx, { status, code: c.code, ...(c.message ? { message: c.message } : {}), ...(c.code === 'upstream-rate' ? { retryAfter: c.retryAfterSec ?? 10 } : {}) }, c.googleMessage);
+          refuse(ctx, { status, code: c.code, ...(message ? { message } : {}), ...(c.code === 'upstream-rate' ? { retryAfter: c.retryAfterSec ?? 10 } : {}) }, c.googleMessage);
         }
         return;
       }
@@ -1027,8 +1074,13 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
       const ended = await relay(ctx, up, sse, type, meter, kill, () => why);
       tokens = meter.usage;
       if (ended === 'ended' && meter.finished && !meter.unknown) {
-        // finished normally: its usage, or the whole reservation when Google sent none
-        charge = tokens ? costMicroUsd(tokens, f.price) : f.reservation.microUsd;
+        // finished normally: its usage, or the whole reservation when Google sent none, or one without input tokens (never true)
+        const metered = tokens !== null && tokens.prompt > 0;
+        charge = tokens && metered ? costMicroUsd(tokens, f.price) : f.reservation.microUsd;
+        if (!metered && clock.now() - lastNoInputLog >= HOURLY_LOG_MS) {
+          lastNoInputLog = clock.now();
+          log(`ai: no input tokens in Google's usage for ${f.model}: charged the whole reservation (${ctx.login} #${ctx.seq}) — report it`);
+        }
       } else {
         // any other end after the body was sent (spec §13.17 Metering): the input + the whole output allowance
         if (!why) why = ended !== 'ended' ? ended : meter.unknown ? 'usage-unknown' : 'no-finish';
@@ -1143,18 +1195,18 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     }
     if (below) {
       const now = clock.now();
-      if (now - lastBelowLog >= BELOW_ACTUAL_LOG_MS) {
+      if (now - lastBelowLog >= HOURLY_LOG_MS) {
         lastBelowLog = now;
         log(`ai: Google billed more input than halugraph AI's bound: ${s.tokens!.prompt} > ${f.reservation.inputTokens} tokens (${ctx.login} #${ctx.seq}) — report it`);
       }
     }
     if (s.status >= 200 && s.status <= 299 && !s.asReserved) streaks.delete(ctx.userId);
-    // ai: <login> #<n> <method> → <status>[ <code>] in=… cached=… out=… $<cost> (reserved $<r>[, counted]) <ms> ms[ charged-as-reserved][ dropped: …]
+    // ai: <login> #<n> <model> <method> → <status>[ <code>] in=… cached=… out=… $<cost> (reserved $<r>[, counted]) <ms> ms[ charged-as-reserved][ dropped: …]
     const u = s.tokens;
     const dropped = f.scan.dropped.filter((n) => NAME_RE.test(n)).slice(0, 10);
     const tag = s.code ?? (s.why === 'client' ? 'client-closed' : s.why);
     log(
-      `ai: ${ctx.login} #${ctx.seq} ${f.rpc} → ${s.status || '-'}${tag ? ` ${tag}` : ''} in=${u?.prompt ?? 0} cached=${u?.cached ?? 0} out=${u ? u.candidates + u.thoughts : 0} ${dollars(s.charge)} (reserved ${dollars(f.reservation.microUsd)}${f.counted ? ', counted' : ''}) ${Math.round(performance.now() - ctx.t0)} ms${s.asReserved ? ' charged-as-reserved' : ''}${dropped.length ? ` dropped: ${dropped.join(',')}` : ''}`,
+      `ai: ${ctx.login} #${ctx.seq} ${f.model} ${f.rpc} → ${s.status || '-'}${tag ? ` ${tag}` : ''} in=${u?.prompt ?? 0} cached=${u?.cached ?? 0} out=${u ? u.candidates + u.thoughts : 0} ${dollars(s.charge)} (reserved ${dollars(f.reservation.microUsd)}${f.counted ? ', counted' : ''}) ${Math.round(performance.now() - ctx.t0)} ms${s.asReserved ? ' charged-as-reserved' : ''}${dropped.length ? ` dropped: ${dropped.join(',')}` : ''}`,
     );
   }
 
@@ -1309,13 +1361,28 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     const s = state();
     if (!s.on || !ai || !usage) a.problem = { code: 'off', text: siteRefusalText(names, 'off', AI_OFF_TEXT) };
     else {
-      const min = minReserveMicroUsd(s.price, ai.maxOutputTokens);
+      const total = usage.totalToday().usedMicroUsd;
+      const min = aiMinReserve(s.offered, ai.maxOutputTokens);
       if (u.usedMicroUsd + min > budget) a.problem = { code: 'budget-user', text: siteRefusalText(names, 'budget-user', AI_BUDGET_USER_TEXT) };
-      else if (usage.totalToday().usedMicroUsd + min > ai.totalBudgetMicroUsd) a.problem = { code: 'budget-total', text: siteRefusalText(names, 'budget-total', AI_BUDGET_TOTAL_TEXT) };
+      else if (total + min > ai.totalBudgetMicroUsd) a.problem = { code: 'budget-total', text: siteRefusalText(names, 'budget-total', AI_BUDGET_TOTAL_TEXT) };
+      const blocked = s.offered.flatMap(({ config: { model }, price }): AiBlockedModel[] => {
+        const own = minReserveMicroUsd(price, ai.maxOutputTokens);
+        return u.usedMicroUsd + own > budget ? [{ model, by: 'user' }] : total + own > ai.totalBudgetMicroUsd ? [{ model, by: 'total' }] : [];
+      });
+      if (blocked.length > 0) a.blocked = blocked;
     }
     const e = lastErrors.get(userId);
     if (e && clock.now() - e.at <= LAST_ERROR_MS) a.lastError = { code: e.code, text: e.text, at: iso(e.at) };
     return a;
+  }
+
+  /** The models offered today, then those only used today (a removed model's own level is not known any more: the site's stands in). */
+  function overviewModels(): OverviewModel[] {
+    if (!ai) return [];
+    const used = new Map((usage ? usage.models() : []).map((m) => [m.model, m]));
+    const levels = new Map(aiModelsOf(ai).map((m) => [m.model, m.thinking]));
+    const names = new Set([...offeredNames(), ...used.keys()]);
+    return [...names].slice(0, AI_MAX_MODEL_ROWS).map((model) => ({ model, thinking: levels.get(model) ?? ai.thinking, microUsd: used.get(model)?.microUsd ?? 0, requests: used.get(model)?.requests ?? 0 }));
   }
 
   function overviewAnswer(): OverviewAnswer {
@@ -1325,9 +1392,11 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     const rows = new Map<number, OverviewAnswer['rows'][number]>();
     for (const r of usage ? usage.rows() : []) rows.set(r.userId, { userId: r.userId, usedMicroUsd: r.usedMicroUsd, requests: r.requests, listening: listenState.get(r.userId)?.ok ?? false });
     for (const e of desired) if (!rows.has(e.userId)) rows.set(e.userId, { userId: e.userId, usedMicroUsd: 0, requests: 0, listening: listenState.get(e.userId)?.ok ?? false });
+    const models = overviewModels();
     const a: OverviewAnswer = {
       state: stateAnswer(state()),
-      model,
+      model: defaultModel(),
+      ...(models.length > 0 ? { models } : {}),
       day: day(),
       totalBudgetMicroUsd: ai?.totalBudgetMicroUsd ?? 0,
       usedMicroUsd: tt.usedMicroUsd,
@@ -1349,8 +1418,10 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     try {
       const q = r.request;
       switch (q.verb) {
-        case 'hello':
-          return encodeControlAnswer({ protocol: AI_CONTROL_PROTOCOL, version, state: stateAnswer(state()), model, day: day() } satisfies HelloAnswer);
+        case 'hello': {
+          const models = offeredNames();
+          return encodeControlAnswer({ protocol: AI_CONTROL_PROTOCOL, version, state: stateAnswer(state()), model: defaultModel(), ...(models.length > 0 ? { models } : {}), day: day() } satisfies HelloAnswer);
+        }
         case 'sync': {
           if (draining) return encodeControlRefusal('halugraph AI is stopping', 'busy');
           desired = q.workspaces.map((e) => ({ ...e }));
@@ -1423,14 +1494,4 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   await reconcile();
 
   return { control, reconcile, drain, close };
-}
-
-/**
- * The cost bound of a request (spec §13.17 The bound and admission): `input` at the dearest input price + `maxOut` ×
- * output, µUSD rounded up.
- */
-function boundCost(input: number, maxOut: number, p: AiPrice): number {
-  const dearest = Math.max(p.inputPico, p.audioInputPico, p.cachedInputPico);
-  const pico = BigInt(Math.max(0, Math.ceil(input))) * BigInt(dearest) + BigInt(Math.max(0, Math.ceil(maxOut))) * BigInt(p.outputPico);
-  return Number((pico + 999_999n) / 1_000_000n);
 }

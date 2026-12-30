@@ -7,6 +7,25 @@
 - **OpenCode with halugraph AI starts in a workspace again.** Docker mounted `/tmp` so that nothing there may run, and the
   launcher ended with "Permission denied". Spec §13.4 says `exec` now, and `doctor`'s probe workspace runs a program from
   `/tmp`. A workspace gets it at its next restart.
+- **The ground for two Gemini models to choose from** ("do the work for the new google models"). Spec §13.17 *Several models*, *Metering*,
+  *Errors*. The shared contracts can name up to four models, the texts for choosing
+  another one are written, and the meter can charge cache writes, for which Google asks 1.25 times the input price on all Gemini 4 models,
+  Gemini Helium included, from 2027-01-12.
+- **`cloud.yaml` can list up to four Gemini models** (`ai.models`, each with `thinking` and a `note`), and a price can have `cache_write`; the
+  thinking levels `minimal` and `xhigh` are accepted. Spec §13.17 *Configuration*, *The broker*, *One request*. The broker checks and prices each request by
+  its own model. A day is used up only when not even the cheapest model fits; a step that is too dear for one model names a cheaper one that
+  does fit. `halugraph-cloud ai usage` shows the use by model, and `doctor` checks each model's price and thinking level.
+- **`halugraph-cloud ai preflight --key-file <file>`** asks Google whether the configured models work before users can reach them. It uses the real
+  key and costs a little.
+- **Two cases in which the meter counted too little are fixed**: a request that is still being sent at 00:00 UTC is charged at the new day's price, and an answer of Google without a count of
+  its input is charged its whole reservation. `doctor` warns before 2027-01-12 when a Gemini 4 price has no `cache_write` for that day, or one that is too low.
+- **Also on a site with one `model:`**, which needs no change in `cloud.yaml`: requests tell Google not to store them (`store: false`) and carry no
+  `temperature`, `topP` or `topK`; a small `context_tokens` no longer lowers what a request reserves; a step that is too big for what is left of everyone's
+  budget is refused as such, not as "used up"; the broker's journal line names the model.
+- **A workspace can offer several Gemini models in OpenCode.** Spec §13.17 *The gateway's side*, *The workspace's side*. Where a site
+  lists models, `/models` in OpenCode switches between them, titles and summaries go to the cheapest one, and the launcher takes
+  `--halugraph-model=<model>`. `/me` and the admin overview carry the models. A site with a single `model` gets the same launcher as before; its
+  `opencode.json` only disables two more variant names.
 
 ### Assistants
 

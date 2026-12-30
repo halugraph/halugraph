@@ -809,6 +809,11 @@ export interface AgentLaunchRequest {
    * this project server has no halugraph AI (`AgentCliInfo.halugraphAi` absent) or the default shell is not POSIX.
    */
   ai?: 'halugraph';
+  /**
+   * *(halugraph AI)* The Gemini model to start with, one of `AgentCliInfo.halugraphAi.models`; only with `ai`. Absent: the
+   * default.
+   */
+  aiModel?: string;
 }
 export interface AgentLaunchResponse {
   terminal: TerminalInfo;
@@ -820,6 +825,8 @@ export interface AgentLaunchResponse {
   firstPrompt?: false;
   /** *(halugraph AI)* Echoes the request's `ai`: the terminal runs OpenCode with halugraph AI (`TerminalInfo.ai`). */
   ai?: 'halugraph';
+  /** *(halugraph AI)* The model it was started with (`TerminalInfo.aiModel`). */
+  aiModel?: string;
 }
 
 /**
