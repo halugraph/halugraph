@@ -72,7 +72,7 @@ const AGENTS = '**Claude Code**, **Codex** or **OpenCode**';
 
 /**
  * *(halugraph AI, spec §13.17 The launcher)* Hosted step 10's OpenCode sentence: with `me.ai` (this user has a
- * budget) halugraph AI first — chosen in the Agent panel, where its first start always is — and the sign-in for
+ * budget) halugraph AI first — it starts by itself (`launcher/autoStart.ts`) — and the sign-in for
  * your own; without it, today's sentence. The site is the page's own host.
  */
 function hostedOpenCodeSentence(): string {
@@ -80,8 +80,8 @@ function hostedOpenCodeSentence(): string {
   if (!ai) return 'OpenCode asks nothing, but it needs a model: sign in with `opencode auth login` in a terminal tab first.';
   const site = halugraphAiSite();
   return (
-    say`OpenCode needs a model: choose **halugraph AI** in the Agent panel (no sign-in; Gemini paid for by ${site}, up to ${formatUsd(ai.budgetMicroUsd)} a day), ` +
-    say('or sign in to your own with `opencode auth login` in a terminal tab. The first halugraph AI start is from the Agent panel.')
+    say`OpenCode needs a model: **halugraph AI** (no sign-in; Gemini paid for by ${site}, up to ${formatUsd(ai.budgetMicroUsd)} a day) starts by itself when you open a project. ` +
+    say('To use your own instead, choose it in the Agent panel and sign in with `opencode auth login` in a terminal tab.')
   );
 }
 

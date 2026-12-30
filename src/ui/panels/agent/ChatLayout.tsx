@@ -16,6 +16,7 @@ import type { AgentMessageRequest } from '../../../shared/api';
 import type { DialogEntry, StatusEntry } from '../../../shared/types';
 import { AgentLauncher } from '../../launcher/AgentLauncher';
 import { AiStoppedNotice } from '../../launcher/AiStoppedNotice';
+import { AutoStartNotice, useLaunchDone } from '../../launcher/AutoStartNotice';
 import { offerConnect, useConnect } from '../../launcher/connect';
 import { useLauncher } from '../../launcher/state';
 import { BRAND } from '../../brand';
@@ -145,6 +146,7 @@ export function ChatLayout({ rootRef, composer, items, pending, problems, more, 
   useEffect(() => {
     if (connected) setChoosing(false);
   }, [connected]);
+  useLaunchDone(() => setChoosing(false));
   // a message waits and nobody is there to get it (an agent that is running may only be quiet)
   useEffect(() => {
     if (sentAlone > 0) offerConnect();
@@ -244,6 +246,7 @@ export function ChatLayout({ rootRef, composer, items, pending, problems, more, 
           <OpenQuestions dialogs={hidden.filter((d) => d.source !== 'agent')} now={now} />
           <StatusErrors statuses={statuses} />
           <AiStoppedNotice />
+          <AutoStartNotice />
         </Box>
         <Composer ref={composer} onSend={onSend} agentConnected={connected} chat={{ first }} />
         <AgentLine

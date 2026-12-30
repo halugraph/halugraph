@@ -12,6 +12,8 @@ import { resetWorkbenchForTests } from '../../state/workbench';
 import { resetLaunchTerminalForTests } from '../../terminal/launchTerminal';
 import { makeCompile, makeDialog, makeServerState } from '../../test/fixtures';
 import { createAppTheme } from '../../theme';
+import { resetAutoStartForTests } from '../../launcher/autoStart';
+import { useAutoStart } from '../../launcher/autoStartState';
 import { CHAT_STEPS } from '../../tutorial/chatSteps';
 import { __resetTutorialForTests, bootTutorial, dispatch, startChatTutorial, useTutorial } from '../../tutorial/controller';
 import { loadProject } from '../../tutorial/testing';
@@ -45,6 +47,7 @@ afterEach(() => {
   resetDialogHistoryForTests();
   resetLaunchTerminalForTests();
   resetViewForTests();
+  resetAutoStartForTests();
 });
 
 const setServer = (patch: Partial<ServerState>) => act(() => useStore.setState({ server: makeServerState(patch) }));
@@ -170,4 +173,19 @@ it('an agent started by hand that went quiet: the launcher is behind a button, b
   await press('Start it again');
   expect(screen.getAllByTestId('agent-launcher')).toHaveLength(1);
   expect(card()).not.toContainElement(screen.getByTestId('agent-launcher'));
+});
+
+it('*(auto start)* the launcher comes only once nothing starts by itself', () => {
+  useAutoStart.setState({ phase: 'waiting', coming: null });
+  open({ log: [said], pendingEvents: 1 });
+  goTo('chat-connect');
+  expect(card()).toHaveTextContent('Looking for an AI');
+  act(() => useAutoStart.setState({ phase: 'asking' }));
+  expect(card()).toHaveTextContent('halugraph AI is starting');
+  expect(screen.queryByTestId('agent-launcher')).toBeNull();
+  act(() => useAutoStart.setState({ phase: 'done', coming: 't1' }));
+  expect(card()).toHaveTextContent('halugraph AI is starting');
+  act(() => useAutoStart.setState({ phase: 'done', coming: null }));
+  expect(card()).toHaveTextContent('Choose the AI');
+  expect(within(card()).getByTestId('agent-launcher')).toBeInTheDocument();
 });

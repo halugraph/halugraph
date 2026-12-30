@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AlreadyRunningError, StartupError, startServer, type RunningServer, type StartOptions } from '../../server/server';
 import { removeTree } from '../../server/testSpawn';
-import { readAgentFilesRecord, removeAgentFilesRecord, writeAgentFilesRecord } from './agentFiles';
+import { readAgentFilesRecord, recordPulledAgentFiles, removeAgentFilesRecord, writeAgentFilesRecord } from './agentFiles';
 import { diskRefusal } from '../../shared/cloudNames';
 import { usageGate } from '../gateway/usage';
 import { createAgentCompileGate, DISK_STATE_MAX_AGE_MS, hostedStartOptions, parseProjectServerSpec, readDiskState, runProjectServer, type StatfsNumbers } from './projectServer';
@@ -91,7 +91,7 @@ describe('the project-server spec (spec §13.1)', () => {
       uiDir: null,
       allowOrigins: ['https://halugraph.com'],
       maxAttachmentMb: 50,
-      hosted: { info: s.hosted, previewBaseUrl: s.previewBaseUrl, codexSandbox: 'none', agentFiles: readAgentFilesRecord, dismissAgentFiles: removeAgentFilesRecord, agentCompileGate: expect.any(Function) },
+      hosted: { info: s.hosted, previewBaseUrl: s.previewBaseUrl, codexSandbox: 'none', agentFiles: readAgentFilesRecord, dismissAgentFiles: removeAgentFilesRecord, pulledAgentFiles: recordPulledAgentFiles, agentCompileGate: expect.any(Function) },
       log,
     });
   });
@@ -113,6 +113,7 @@ describe('the project-server spec (spec §13.1)', () => {
     const hosted = hostedStartOptions(parsed, () => undefined).hosted!;
     expect(hosted.agentFiles).toBe(readAgentFilesRecord);
     expect(hosted.dismissAgentFiles).toBe(removeAgentFilesRecord);
+    expect(hosted.pulledAgentFiles).toBe(recordPulledAgentFiles);
     const root = path.join(dir, 'p');
     await fsp.mkdir(path.join(root, '.git'), { recursive: true });
     expect(await hosted.agentFiles!(root)).toBeNull();

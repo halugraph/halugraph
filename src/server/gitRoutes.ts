@@ -123,6 +123,8 @@ export interface GitRemoteServiceOptions {
   maxOperations?: number;
   /** After a push or pull changed refs or HEAD (server.ts: refresh the HEAD tracker). */
   onChange?: () => void;
+  /** *(auto start, spec §13.15 Agent files)* A pull changed these files (paths in the project), before its operation is done. */
+  pulled?: (paths: readonly string[]) => Promise<void>;
   /** A line for the server log (server.ts: the bridge's log). */
   log?: (text: string, level?: 'info' | 'warning' | 'error') => void;
   platform?: NodeJS.Platform;
@@ -742,11 +744,25 @@ export class GitRemoteService {
         const after = (await this.resolveRef('HEAD')) ?? '';
         const merged = after !== '' && after !== before;
         const result: GitPullResult = { merged, fastForward: merged && after === theirs, head: after };
+        if (merged) await this.notePulled(before, after);
         this.finish(op, { result });
         this.opts.log?.(merged ? `Pulled ${branch} from ${remote}${result.fastForward ? '' : ' (merged)'} → ${after.slice(0, 7)}` : `Nothing new on ${remote}/${branch}`);
       });
     });
     return structuredClone(op);
+  }
+
+  /** Tells `pulled` what changed between the two commits. The pull itself is done: a failure is only logged. */
+  private async notePulled(before: string | null, after: string): Promise<void> {
+    if (!this.opts.pulled) return;
+    try {
+      const args = before ? ['diff', '--name-only', '--no-renames', '--relative', '-z', before, after] : ['ls-tree', '-r', '-z', '--name-only', after];
+      const list = await this.out(args);
+      if (list === null) throw new Error('git could not list them');
+      await this.opts.pulled(list.split('\0').filter(Boolean));
+    } catch (err) {
+      this.opts.log?.(`The files of the pull could not be checked for agent files: ${err instanceof Error ? err.message : String(err)}`, 'warning');
+    }
   }
 
   /** The full sha of a ref's commit, or null. */

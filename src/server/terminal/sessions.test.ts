@@ -16,7 +16,7 @@ import { isStoreError } from '../paths';
 import { loadPtyBackend, type PtyBackend, type PtyExit, type PtyProcess } from './backend';
 import { pidAlive, type OrphanSweep } from './killTree';
 import { pythonPtyBackend } from './pyhelper';
-import { MAX_EXITED_SESSIONS, ORPHAN_WINDOW_MS, REPLAY_FRAME_BYTES, TerminalManager, type CreateSessionOptions } from './sessions';
+import { MAX_EXITED_SESSIONS, ORPHAN_WINDOW_MS, REPLAY_FRAME_BYTES, TerminalManager, isTerminalReply, type CreateSessionOptions } from './sessions';
 import { findGitBash, currentShellSystem } from './shells';
 import { POSIX_DIALECT, Recorder, WINDOWS_DIALECTS, createProcessScript, pidsWithCommandLine, shellChildren, waitFor, type Dialect } from './testTerminal';
 
@@ -1125,5 +1125,85 @@ describe('lastIoAt (M7)', () => {
     f.ptys[0].emit('c');
     await m.delete(a);
     expect(m.lastIoAt()).toBe(new Date(T0 + 60_000).toISOString());
+  });
+});
+
+describe('(auto start, spec §13.4) a session that started by itself', () => {
+  const T0 = Date.UTC(2026, 11, 30, 9, 0, 0);
+  const iso = (ms: number) => new Date(ms).toISOString();
+  function started() {
+    const clock = { now: T0 };
+    const f = fakeBackend();
+    const m = manager(f.backend, { now: () => clock.now });
+    const id = m.createSession({ cols: 80, rows: 24, kind: 'agent', agent: 'opencode', ai: 'halugraph', auto: true }).id;
+    return { clock, f, m, s: m.get(id)! };
+  }
+
+  it('says so, and its redrawing keeps nothing awake until somebody uses it', () => {
+    const { clock, f, m, s } = started();
+    expect(s.info().auto).toBe(true);
+    for (let i = 0; i < 5; i++) {
+      clock.now += 20_000;
+      f.ptys[0].emit('\x1b[2Jframe');
+    }
+    s.input('\x1b[?62;c');
+    expect([m.lastIoAt(), m.autoUnused()]).toEqual([null, true]);
+    expect(m.list()[0].lastIoAt).toBe(iso(clock.now));
+    s.input('h');
+    expect([m.lastIoAt(), m.autoUnused()]).toEqual([iso(clock.now), false]);
+    clock.now += 20_000;
+    f.ptys[0].emit('frame');
+    expect(m.lastIoAt()).toBe(iso(clock.now));
+  });
+
+  it('says once when somebody uses it', () => {
+    const { m, s } = started();
+    const used = vi.fn();
+    m.on('used', used);
+    s.input('\x1b[I');
+    expect(used).not.toHaveBeenCalled();
+    s.input('h');
+    s.input('i');
+    m.autoUsed();
+    expect(used).toHaveBeenCalledOnce();
+  });
+
+  it('something for the agent is use too', () => {
+    const { clock, f, m } = started();
+    f.ptys[0].emit('frame');
+    m.autoUsed();
+    clock.now += 1;
+    f.ptys[0].emit('frame');
+    expect([m.lastIoAt(), m.autoUnused()]).toEqual([iso(clock.now), false]);
+  });
+
+  it('a session started by hand counts from its first byte', () => {
+    const f = fakeBackend();
+    const m = manager(f.backend, { now: () => T0 });
+    m.createSession({ cols: 80, rows: 24, kind: 'agent', agent: 'opencode', ai: 'halugraph' });
+    expect(m.list()[0].auto).toBeUndefined();
+    f.ptys[0].emit('x');
+    expect([m.lastIoAt(), m.autoUnused()]).toEqual([iso(T0), false]);
+  });
+
+  it.each([
+    ['\x1b[?62;4;22c', true],
+    ['\x1b[>0;276;0c\x1b[12;40R', true],
+    ['\x1b[?2026;2$y', true],
+    ['\x1b[?1u', true],
+    ['\x1b[I', true],
+    ['\x1b]11;rgb:1e1e/1e1e/1e1e\x07\x1b]10;rgb:ffff/ffff/ffff\x1b\\', true],
+    ['\x1bP>|xterm.js(6.0.0)\x1b\\', true],
+    ['a', false],
+    ['\r', false],
+    ['\x1b', false],
+    ['\x1b[A', false],
+    ['\x1b[Ihello', false],
+    ['\x1b[200~pasted\x1b[201~', false],
+    ['\x1b[<0;5;5M', false],
+    ['', false],
+  ])('%j is the terminal\'s own answer: %s', (data, own) => {
+    expect(isTerminalReply(data)).toBe(own);
+    expect(isTerminalReply(Buffer.from(data))).toBe(own);
   });
 });

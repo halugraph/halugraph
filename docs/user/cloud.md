@@ -411,12 +411,20 @@ a project safe either ([New project from a .zip](#new-project-from-a-zip)).
 ## halugraph AI
 
 halugraph.com can run OpenCode with **halugraph AI**: Google's Gemini 3.8 Flash, paid for by halugraph.com, up to a
-daily budget (on your dashboard; $5.00 a day unless the operator set another; it resets at 00:00 UTC). In a project's
-**Agent** panel choose **OpenCode**, then **halugraph AI** under **Model for OpenCode**, then **Start**. Nothing to sign
-in to. Not there? Restart your workspace (**File → Restart workspace…**). The other choice, **Your own AI**, is
-OpenCode with a model provider of yours, as above. The first halugraph AI start is always from the **Agent** panel,
-whose note says what goes where; after that, the one-click starts (Welcome, the status bar) use what you chose for the
-project.
+daily budget (on your dashboard; $5.00 a day unless the operator set another; it resets at 00:00 UTC). Nothing to sign
+in to: **it starts by itself when you open a project**, and you can write your first message right away. To start it by hand,
+in a project's **Agent** panel choose **OpenCode**, then **halugraph AI** under **Model for OpenCode**, then **Start**. Not there? Restart your workspace (**File → Restart workspace…**). The other choice, **Your own AI**, is
+OpenCode with a model provider of yours, as above.
+
+* **Use my own AI.** The chat and the **Agent** panel say when halugraph AI started by itself, and what goes where. Press **Use my
+  own AI** there to stop it and choose another one, or to connect one by hand. halugraph.com remembers that for the project,
+  on all your devices, until you start halugraph AI by hand. A message the agent has not taken yet waits for the next one. Once you
+  hid the note, the same choice is in the agent's menu below the chat (**⋯**) and at the top of the Agent panel.
+* **When it does not start by itself:** you chose another AI for the project, today's budget is used up, you stopped it (it stays
+  stopped until your workspace starts again), or the project was imported, or changed by **Pull and merge**, with agent files that differ from halugraph's own:
+  read the Agent panel's note first, then start it there. halugraph does not notice files that you fetch with `git pull` in a terminal.
+* **What a start uses.** A few small requests of your budget. While it waits for your first message it uses nothing more, and
+  it does not keep your workspace awake.
 
 * **What goes where.** Everything OpenCode works with — your messages, the project files it reads, the output of the
   commands it runs — goes through halugraph.com to Google's Gemini API. halugraph.com uses Google's paid tier: Google

@@ -30,7 +30,8 @@
  * real agent); a pin update checks the list again.
  *
  * **The record** (`<project>/.git/halugraph-agent-files.json` = `{"v": 1, "source", "changed", "count"}`, ≤ 64 KiB,
- * 0644): written by an import whose check found `count > 0` (`writeAgentFilesRecord`), read by the hosted project
+ * 0644): written by an import whose check found `count > 0` (`writeAgentFilesRecord`) and by a pull that brought such files
+ * (`recordPulledAgentFiles`), read by the hosted project
  * server (`readAgentFilesRecord`: `.git` a real folder, the file opened `O_NOFOLLOW`, ≤ 64 KiB, shape-checked —
  * missing → null; present but unreadable or invalid → `{changed: [], count: 0, unknown: true}`), removed by **Hide this
  * note** (`removeAgentFilesRecord`). A download never carries it; an uploaded `.git` is never written as files.
@@ -339,8 +340,10 @@ async function gitFolder(root: string): Promise<string | null | 'link'> {
   return st.isDirectory() ? dir : null;
 }
 
+type AgentFilesSource = NonNullable<AgentFilesInfo['source']>;
+
 /** The record's JSON (≤ 64 KiB: paths dropped from the end until it fits; `count` stays). */
-export function agentFilesRecordText(info: { changed: readonly string[]; count: number }, source: 'upload' | 'github'): string {
+export function agentFilesRecordText(info: { changed: readonly string[]; count: number }, source: AgentFilesSource): string {
   const changed = info.changed.slice(0, AGENT_FILES_LIMITS.listed);
   const count = Math.max(info.count, changed.length);
   for (;;) {
@@ -354,7 +357,7 @@ export function agentFilesRecordText(info: { changed: readonly string[]; count: 
  * Write the record into `<root>/.git` (a real folder; else an error): `O_CREAT | O_TRUNC | O_NOFOLLOW`, 0644. The
  * caller (an import, in its staging folder) writes it only when `count > 0`.
  */
-export async function writeAgentFilesRecord(root: string, info: { changed: readonly string[]; count: number }, source: 'upload' | 'github'): Promise<void> {
+export async function writeAgentFilesRecord(root: string, info: { changed: readonly string[]; count: number }, source: AgentFilesSource): Promise<void> {
   const dir = await gitFolder(root);
   if (dir === null || dir === 'link') throw new Error('the project has no .git folder for the agent-files record');
   const file = path.join(dir, AGENT_FILES_RECORD);
@@ -403,7 +406,7 @@ export async function readAgentFilesRecord(root: string): Promise<AgentFilesInfo
       return { ...UNKNOWN, changed: [] };
     }
     const rec = json as Record<string, unknown> | null;
-    if (typeof rec !== 'object' || rec === null || rec.v !== 1 || (rec.source !== 'upload' && rec.source !== 'github')) return { ...UNKNOWN, changed: [] };
+    if (typeof rec !== 'object' || rec === null || rec.v !== 1 || (rec.source !== 'upload' && rec.source !== 'github' && rec.source !== 'pull')) return { ...UNKNOWN, changed: [] };
     const info = asAgentFilesInfo({ changed: rec.changed, count: rec.count, source: rec.source });
     return info ?? { ...UNKNOWN, changed: [] };
   } catch {
@@ -411,6 +414,27 @@ export async function readAgentFilesRecord(root: string): Promise<AgentFilesInfo
   } finally {
     await fh.close().catch(() => undefined);
   }
+}
+
+/**
+ * *(auto start)* After a pull that changed `paths` (`HostedStartOptions.pulledAgentFiles`): the agent files among them that are not
+ * halugraph's own go into the record, so that halugraph AI does not start on them by itself. A record nobody has dealt with keeps
+ * its source and gets them too; one that cannot be read stays as it is.
+ */
+export async function recordPulledAgentFiles(root: string, paths: readonly string[]): Promise<void> {
+  const mine = new Set(paths.filter(isAgentFilePath));
+  if (mine.size === 0) return;
+  const check = await agentFilesCheck(root, { paths: mine });
+  // a missing opencode.json is listed by every check: it counts only when the pull took it away
+  const unasked = check.changed.includes('opencode.json') && !mine.has('opencode.json') ? 1 : 0;
+  const changed = check.changed.filter((p) => mine.has(p));
+  const count = check.count - unasked;
+  if (count <= 0) return;
+  const before = await readAgentFilesRecord(root);
+  if (before?.unknown) return;
+  const fresh = changed.filter((p) => !before?.changed.includes(p));
+  const all = [...(before?.changed ?? []), ...fresh].sort(comparePaths);
+  await writeAgentFilesRecord(root, { changed: all, count: before ? before.count + fresh.length : count }, before?.source ?? 'pull');
 }
 
 /** Hide this note: remove the record (a link there is removed, never followed); nothing when `.git` is no real folder. */

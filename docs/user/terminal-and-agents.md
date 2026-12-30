@@ -88,6 +88,18 @@ refuses a copy, halugraph says so.
 *Toggle terminal screen reader mode* from the command palette (`Ctrl+Shift+P`). The terminals then read
 out their text and announce new output. This browser remembers the choice.
 
+### Hiding
+
+**Hide** puts the terminal away. Nothing ends: the program runs on, and you get the same terminal back.
+
+| where | hide it | show it again |
+|---|---|---|
+| Full editor | **Hide**, at the right end of the terminal's row of tabs. In a narrow panel it is only a line | **View → Terminal** or `` Ctrl+` `` |
+| [Simple view](editor.md#simple-view) | **Terminal** in the top bar, or **Hide** above the terminal | **Terminal** in the top bar |
+| Phone | **Hide** at the top right; it leads to the chat | **More → Terminal** |
+
+The ✕ on a tab and **Close** below the terminal are different: they end what runs in it.
+
 ### Closing, reloading and restarting
 
 * **Close a terminal** with the ✕ on its tab, a middle-click on the tab, or **Close terminal** in its
@@ -281,6 +293,7 @@ OpenCode Zen yourself. To turn it off for good, add this to your own OpenCode se
 
 On halugraph.com the OpenCode card also offers **halugraph AI** (see [halugraph AI](cloud.md#halugraph-ai)): no
 sign-in, a daily budget, and the line `/tmp/halugraph-ai/opencode --prompt "Read AGENTS.md and strictly follow it."`.
+It starts by itself when you open a project ([more](cloud.md#halugraph-ai)).
 You choose it under **Model for OpenCode**; the other choice, **Your own AI**, is the model you set up here.
 
 ## Claude Code, Codex or OpenCode?

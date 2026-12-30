@@ -15,7 +15,7 @@ import { CLIENT, answerInstructions, cancelInstructions, compileInstructions, co
 import { StoreError } from '../paths';
 import { checkArguments } from './schema';
 import { CONNECTION_CLOSED, type RequestContext } from './protocol';
-import { PROGRESS_INTERVAL_MS, agentNameFor, attachmentPath, awaitWaiter, blockMs, diagnosticFromArgs, errorResult, halugraphTools, mcpHint, okResult, toolErrorResult, type McpServices } from './tools';
+import { PROGRESS_INTERVAL_MS, agentNameFor, attachmentPath, awaitWaiter, blockMs, diagnosticFromArgs, errorResult, halugraphTools, mcpHint, okResult, toolErrorResult, UNUSED_WAIT_MS, type McpServices } from './tools';
 
 /** The tools as definitions (no services needed to list them). */
 const tools = halugraphTools({} as McpServices, { waitCapSeconds: () => 50, greeted: () => undefined, clientInfo: () => undefined, isOpen: () => true });
@@ -636,5 +636,68 @@ describe('(background tasks) task_start, task_update, task_show (spec §6.5, §6
     expect((await run('task_show', {})).structuredContent).toEqual({ tasks: [task] });
     ops.taskUpdate.mockRejectedValueOnce(new StoreError(409, `task ${T} was cancelled`, 'Stop working on it now. A background worker ends its turn; the lead goes on with its loop.'));
     expect(await run('task_update', { id: T, text: 'a' })).toMatchObject({ isError: true, structuredContent: { error: `task ${T} was cancelled`, hint: 'Stop working on it now. A background worker ends its turn; the lead goes on with its loop.', status: 409 } });
+  });
+});
+
+describe('(auto start, spec §6.5) the wait of a halugraph AI that started by itself', () => {
+  /** What the bridge was asked to wait for, in ms. */
+  async function asked(over: { unused?: boolean; client?: string; token?: boolean; timeout?: number }): Promise<number> {
+    const b = new AgentBridge({ root: '/r' });
+    const wait = vi.spyOn(b, 'wait');
+    const ac = new AbortController();
+    const tool = halugraphTools({ bridge: b, autoUnused: () => over.unused ?? true } as unknown as McpServices, {
+      waitCapSeconds: () => 540,
+      greeted: () => undefined,
+      clientInfo: () => ({ name: over.client ?? 'opencode' }),
+      isOpen: () => true,
+    }).find((t) => t.name === 'wait_for_event')!;
+    const call = tool.call(over.timeout === undefined ? {} : { timeout_s: over.timeout }, { ...ctxWith(ac.signal), hasProgressToken: over.token ?? true });
+    await Promise.resolve();
+    ac.abort();
+    await call;
+    b.shutdown();
+    return wait.mock.calls[0][0];
+  }
+  it('is held while unused: a wait that times out costs a model request', async () => {
+    expect(await asked({})).toBe(UNUSED_WAIT_MS);
+    expect(await asked({ timeout: 540 })).toBe(UNUSED_WAIT_MS);
+    // Node's timers end at 2^31 − 1 ms
+    expect(UNUSED_WAIT_MS).toBeLessThan(2 ** 31);
+  });
+  it('typing into its terminal brings the client\'s cap back, also for the wait that is open', async () => {
+    vi.useFakeTimers();
+    try {
+      const b = new AgentBridge({ root: '/r' });
+      let used = (): void => undefined;
+      const off = vi.fn();
+      const services = { bridge: b, autoUnused: () => true, onAutoUsed: (fn: () => void) => ((used = fn), off) } as unknown as McpServices;
+      const tool = halugraphTools(services, { waitCapSeconds: () => 540, greeted: () => undefined, clientInfo: () => ({ name: 'opencode' }), isOpen: () => true }).find((t) => t.name === 'wait_for_event')!;
+      let result: unknown;
+      void tool.call({}, { ...ctxWith(), hasProgressToken: true }).then((r) => (result = r.structuredContent));
+      await vi.advanceTimersByTimeAsync(60_000);
+      used();
+      await vi.advanceTimersByTimeAsync(479_000);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(result).toMatchObject({ type: 'timeout' });
+      expect(off).toHaveBeenCalledOnce();
+      // used after the cap: over at once
+      result = undefined;
+      void tool.call({}, { ...ctxWith(), hasProgressToken: true }).then((r) => (result = r.structuredContent));
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(result).toBeUndefined();
+      used();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toMatchObject({ type: 'timeout' });
+      b.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps the client\'s cap once used, for another client, without progress, and a poll stays a poll', async () => {
+    expect(await asked({ unused: false })).toBe(540_000);
+    expect(await asked({ client: 'claude-code' })).toBe(540_000);
+    expect(await asked({ token: false })).toBe(540_000);
+    expect(await asked({ timeout: 0 })).toBe(0);
   });
 });

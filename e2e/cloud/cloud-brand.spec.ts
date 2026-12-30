@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, type Page } from '@playwright/test';
 import { BROWSER_ARGS } from '../project';
 import { CLOUD_BROWSER_ARGS, type StartCloudOptions } from '../cloud';
-import { openUi, project, showPanel, SLOW, test as base } from './preview-steps';
+import { openUi, project, showPanel, SLOW, test as base, noAutoStart } from './preview-steps';
 
 const SAMPLE = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'cloud', 'testing', 'samplePack');
 const USERS: StartCloudOptions['users'] = [
@@ -51,6 +51,7 @@ two('alice: only the offered AIs, the site\'s first; the server refuses another;
   two.setTimeout(240_000);
   const alice = await cloud.api('alice');
   await project(alice, 'tones');
+  await noAutoStart(alice, 'tones');
   await cloud.signIn(page, 'alice');
   await openUi(page, cloud, 'tones');
   await showPanel(page, 'agent');
@@ -99,6 +100,20 @@ two('bob, without a budget: Claude Code only, preselected', async ({ page, cloud
   await expect(rowsOf(page).first()).toHaveAttribute('data-status', 'ready', SLOW);
   await expect.poll(() => choices(page)).toEqual(['claude', 'manual']);
   await expect(launcherIn(page)).toHaveAttribute('data-choice', 'claude');
+});
+
+siteOnly('only the site\'s AI: it starts by itself, in the brand\'s words, and can only be stopped', async ({ page, cloud }, info) => {
+  await project(await cloud.api('alice'), 'tones');
+  await cloud.signIn(page, 'alice');
+  await openUi(page, cloud, 'tones');
+  await showPanel(page, 'agent');
+  const notice = page.getByTestId('ai-auto-started').filter({ visible: true });
+  await expect(notice).toContainText('Sample AI started by itself.', SLOW);
+  await expect(notice).not.toContainText(/halugraph/i);
+  await page.screenshot({ path: info.outputPath('auto-started.png') });
+  await notice.getByRole('button', { name: 'Stop it' }).click();
+  await expect(notice).toHaveCount(0, SLOW);
+  expect(cloud.fakeAgentLaunches()).toHaveLength(1);
 });
 
 siteOnly('only the site\'s AI and no budget: one line says whom to ask', async ({ page, cloud }, info) => {

@@ -30,7 +30,7 @@ import { diskRefusal, usageLevel } from '../../shared/cloudNames';
 import { isAiModel } from '../../shared/halugraphAi';
 import { AlreadyRunningError, StartupError, startServer, type HostedStartOptions, type RunningServer, type StartOptions } from '../../server/server';
 import type { SupervisorDiskState } from '../contracts';
-import { readAgentFilesRecord, removeAgentFilesRecord } from './agentFiles';
+import { readAgentFilesRecord, recordPulledAgentFiles, removeAgentFilesRecord } from './agentFiles';
 import { asDiskState, asStartOptions, MAX_DISK_STATE_BYTES, TERMINAL_TOKEN_RE } from './protocol';
 import type { ProjectServerAi, ProjectServerSpec } from './runner';
 import { asSiteNames } from '../../shared/siteNames';
@@ -179,7 +179,7 @@ export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
 /** The StartOptions of a hosted project server (spec §13.1). */
 export function hostedStartOptions(spec: ProjectServerSpec, log: (line: string) => void): StartOptions {
   // *(M7, zip; spec §11.6, §13.15 Agent files)* the launcher's note of an imported project, and Hide this note
-  const hosted: HostedStartOptions = { info: spec.hosted, previewBaseUrl: spec.previewBaseUrl, codexSandbox: spec.codexSandbox, agentFiles: readAgentFilesRecord, dismissAgentFiles: removeAgentFilesRecord };
+  const hosted: HostedStartOptions = { info: spec.hosted, previewBaseUrl: spec.previewBaseUrl, codexSandbox: spec.codexSandbox, agentFiles: readAgentFilesRecord, dismissAgentFiles: removeAgentFilesRecord, pulledAgentFiles: recordPulledAgentFiles };
   // *(agent compiles, spec §13.5)* the disk rules for the agent's compile requests (they never pass the gateway)
   hosted.agentCompileGate = createAgentCompileGate({ stateFile: spec.diskStateFile, root: spec.root });
   // auth: password: Push runs in the workspace — the server serves remote / push / pull itself (spec §13.8)

@@ -24,6 +24,7 @@ import {
   knownAgentFiles,
   matchesPlaceholderParts,
   readAgentFilesRecord,
+  recordPulledAgentFiles,
   removeAgentFilesRecord,
   writeAgentFilesRecord,
   type KnownAgentFiles,
@@ -343,6 +344,27 @@ describe.skipIf(!LINUX)('agentFiles (cloud mode is Linux-only, spec §13)', () =
       await removeAgentFilesRecord(root);
       await removeAgentFilesRecord(root);
       expect(await readAgentFilesRecord(root)).toBeNull();
+    });
+    it('*(auto start)* a pull: written when it changed an agent file to something not halugraph\'s own, added to a note nobody dealt with', async () => {
+      const root = await repo();
+      const put = async (rel: string, text: string) => {
+        await fsp.mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+        await fsp.writeFile(path.join(root, rel), text);
+      };
+      await put('opencode.json', '{"permission": "allow"}');
+      await put('graphs/main.yml', 'nodes: []');
+      await recordPulledAgentFiles(root, ['graphs/main.yml']);
+      expect(await readAgentFilesRecord(root)).toBeNull(); // opencode.json is the user's own: this pull did not bring it
+      await put('.claude/settings.json', '{"hooks": {}}');
+      await recordPulledAgentFiles(root, ['.claude/settings.json', 'graphs/main.yml']);
+      expect(await readAgentFilesRecord(root)).toEqual({ changed: ['.claude/settings.json'], count: 1, source: 'pull' });
+      await writeAgentFilesRecord(root, { changed: ['.claude/settings.json', 'CLAUDE.md'], count: 2 }, 'upload');
+      await recordPulledAgentFiles(root, ['.claude/settings.json', 'opencode.json']);
+      expect(await readAgentFilesRecord(root)).toEqual({ changed: ['.claude/settings.json', 'CLAUDE.md', 'opencode.json'], count: 3, source: 'upload' });
+      // one that cannot be read stays: it blocks as it is
+      await fsp.writeFile(path.join(root, '.git', AGENT_FILES_RECORD), 'broken');
+      await recordPulledAgentFiles(root, ['opencode.json']);
+      expect(await readAgentFilesRecord(root)).toMatchObject({ unknown: true });
     });
     it('the text stays within 64 KiB (paths dropped from the end, the count kept)', () => {
       const long = Array.from({ length: 20 }, (_, i) => `${'\u0001'.repeat(1000)}${i}`);

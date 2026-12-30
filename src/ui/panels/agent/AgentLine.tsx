@@ -7,6 +7,8 @@ import { useId, useState } from 'react';
 import { Box, Button, IconButton, Menu, MenuItem, Tooltip } from '@mui/material';
 import MoreHoriz from '@mui/icons-material/MoreHoriz';
 import { useNow } from '../compiles/CompileStateChip';
+import { useAutoStarting } from '../../launcher/autoStart';
+import { switchFromAuto, useHalugraphAiTerminal, useOwnAiOffer } from '../../launcher/AutoStartNotice';
 import { AGENT_LABEL, agentPlace, launchPhase } from '../../launcher/model';
 import { openAgentTerminal, useAgentTerminals, useLauncher } from '../../launcher/state';
 import { openTasks } from '../../state/selectors';
@@ -14,7 +16,7 @@ import { useStore } from '../../state/store';
 import { agentName } from '../../terminal/terminals';
 import { useCloudSession } from '../../cloud/session';
 import { agentLine, type AgentLineView } from './lineState';
-import { say } from '../../brand';
+import { BRAND, say } from '../../brand';
 
 const DOT: Record<AgentLineView['state'], string> = {
   lost: 'text.disabled',
@@ -38,6 +40,10 @@ export function AgentLine({ choosing, onChoose }: { /** The launcher is open: no
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const menuId = useId();
 
+  const starting = useAutoStarting(now);
+  const siteAi = useHalugraphAiTerminal();
+  const own = useOwnAiOffer();
+
   const running = terminals.find((t) => t.running);
   const phase = launchPhase(pending, server?.terminals, server?.agent, now);
   const terminal = ('terminal' in phase ? phase.terminal : undefined) ?? running;
@@ -47,6 +53,7 @@ export function AgentLine({ choosing, onChoose }: { /** The launcher is open: no
     launch: { phase: phase.phase, name: pending ? AGENT_LABEL[pending.agent] : '' },
     terminalName: running ? (agentName(running.agent) ?? 'The agent') : null,
     place: agentPlace(server?.agent, server?.terminals),
+    ...(starting ? { autoStarting: BRAND.aiName } : {}),
     openQuestion: server?.dialogs.some((d) => d.state === 'open' && d.source === 'agent') ?? false,
     openTasks: openTasks(server),
     statuses: server?.statuses ?? [],
@@ -110,6 +117,17 @@ export function AgentLine({ choosing, onChoose }: { /** The launcher is open: no
             >
               How to connect
             </MenuItem>
+            {siteAi && (
+              <MenuItem
+                dense
+                onClick={() => {
+                  close();
+                  void switchFromAuto(siteAi.id, own);
+                }}
+              >
+                {own.label}
+              </MenuItem>
+            )}
           </Menu>
         </>
       )}

@@ -313,6 +313,8 @@ export interface BridgeOptions {
 export interface Waiter<T> {
   promise: Promise<T>;
   cancel(opts?: { activity?: boolean }): void;
+  /** *(auto start)* An event wait: from now on it lasts at most this long (0: it times out at once). */
+  endIn?(ms: number): void;
 }
 
 export interface WaitOptions {
@@ -517,6 +519,7 @@ export class AgentBridge extends EventEmitter {
     else this.queue.push(full);
     this.dispatch();
     this.changed();
+    this.emit('enqueued');
     return copy(full);
   }
 
@@ -650,6 +653,11 @@ export class AgentBridge extends EventEmitter {
       cancel: (cancelOpts) => {
         if (waiter.done) return;
         this.removeWaiter(waiter, cancelOpts?.activity !== false);
+      },
+      endIn: (left) => {
+        if (waiter.done) return;
+        if (waiter.timer) clearTimeout(waiter.timer);
+        waiter.timer = setTimeout(() => this.finishWaiter(waiter, this.systemEvent('timeout')), left);
       },
     };
   }

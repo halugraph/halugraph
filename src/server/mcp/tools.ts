@@ -88,7 +88,18 @@ export interface McpServices {
   logError?(message: string, err: unknown): void;
   /** *(M7)* The agent's activity for the cloud's idle rule (`GET /api/activity`, spec §13.4): session.ts notes tool calls. */
   agentActivity?: AgentActivity;
+  /** *(auto start, spec §6.5)* halugraph AI started by itself and nobody has used it yet (`TerminalManager.autoUnused`). */
+  autoUnused?(): boolean;
+  /** *(auto start)* Calls back once somebody uses it (`TerminalManager` `'used'`); the answer stops that. */
+  onAutoUsed?(fn: () => void): () => void;
 }
+
+/**
+ * *(auto start, spec §6.5)* How long OpenCode's wait is held while halugraph AI, started by itself, is unused: every wait that ends
+ * with `timeout` costs the site a model request. OpenCode has no overall maximum while progress arrives. Once somebody types into its
+ * terminal the wait gets the client's cap back, counted from its start: what was typed may wait for its end.
+ */
+export const UNUSED_WAIT_MS = 24 * 60 * 60_000;
 
 /** What the tools need from their connection (session.ts). */
 export interface ToolSession {
@@ -458,13 +469,19 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       outputSchema: output({ id: STR, type: STR, createdAt: STR, instructions: STR }, ['id', 'type', 'createdAt', 'instructions']),
       annotations: WRITE,
       async run(args, ctx) {
-        const ms = blockMs(args.timeout_s, session.waitCapSeconds());
+        const asked = blockMs(args.timeout_s, session.waitCapSeconds());
+        const held = asked > 0 && ctx.hasProgressToken && session.clientInfo()?.name?.trim().toLowerCase() === 'opencode' && services.autoUnused?.() === true;
+        const ms = held ? UNUSED_WAIT_MS : asked;
         session.greeted();
         // every wait_for_event (a poll too: it takes the queued event) supersedes the call still blocked here
         const slot = claimBlocking();
+        let offUsed: (() => void) | undefined;
         try {
           // an agent resuming without hello (the relay reconnected after a crash) is named after its client
           const waiter = bridge.wait(ms, { alive: alive(ctx, slot), transport: 'mcp', name: agentNameFor(session.clientInfo()), consumer });
+          const end = Date.now() + asked;
+          // (a clock that was set back never makes it longer than the cap)
+          if (held) offUsed = services.onAutoUsed?.(() => waiter.endIn?.(Math.min(asked, Math.max(0, end - Date.now()))));
           const event = await awaitWaiter(ctx, waiter, { totalMs: ms, intervalMs, message: 'Waiting for the next event from the artist', undelivered: requeue, isOpen: session.isOpen, superseded: slot.signal });
           // superseded: the time-is-up result, so a client still listening reads a clean "call it again"
           if (!event) return slot.signal.aborted ? { ...bridge.inDialect(bridge.noEvent(), 'mcp') } : null;
@@ -472,6 +489,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
           ctx.onDropped(() => requeue(event));
           return { ...bridge.inDialect(event, 'mcp') };
         } finally {
+          offUsed?.();
           releaseBlocking(slot);
         }
       },

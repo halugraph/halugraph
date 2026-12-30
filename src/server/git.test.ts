@@ -1248,6 +1248,22 @@ describe("(plugins) Claude Code's personal files never reach a save (spec §2, �
   });
 });
 
+describe('(auto start, spec §13.17) may halugraph AI start by itself', () => {
+  it('yes until this clone says no; only a change is written; a folder without a repository keeps nothing', async () => {
+    const { dir, git, env } = await repo('[halugraph]\n\tautoStart = off\n');
+    expect(await git.autoStartAllowed()).toBe(true); // the global value is not this clone's
+    await git.setAutoStartAllowed(true);
+    expect(rawGit(dir, env, 'config', '--local', '--list')).not.toMatch(/autostart/i);
+    await git.setAutoStartAllowed(false);
+    expect([await git.autoStartAllowed(), rawGit(dir, env, 'config', '--local', '--get', 'halugraph.autoStart').trim()]).toEqual([false, 'off']);
+    await git.setAutoStartAllowed(true);
+    expect(await git.autoStartAllowed()).toBe(true);
+    fs.rmSync(path.join(dir, '.git'), { recursive: true });
+    await git.setAutoStartAllowed(false);
+    expect(await git.autoStartAllowed()).toBe(true);
+  });
+});
+
 describe('(tracked prompts, spec §6.7) the choice in the git config, and everCommitted', () => {
   it('on, off, no value, another value; written once even when the key stood twice; only this clone\'s own config counts', async () => {
     const { dir, git, env } = await repo('[halugraph]\n\tconversation = on\n');

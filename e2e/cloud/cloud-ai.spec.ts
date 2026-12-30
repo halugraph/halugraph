@@ -25,6 +25,9 @@
  *  5. bob, whose ACL budget (`ai_daily_usd: 0.1`) is below one request's smallest reservation: the card shows the used-up
  *     text and disables Start for halugraph AI only; **Your own AI** starts (no `OPENCODE_CONFIG`).
  *
+ * *(auto start)* Its projects turned the automatic start off (`noAutoStart`): that is `cloud-ai-autostart.spec.ts`. bob's needs no
+ * such thing: with a used-up budget nothing starts.
+ *
  * Money: the harness's price is set here (`PRICE`: $0.75 / $3.75 / $0.075 per 1M tokens) and the arithmetic is the
  * shared meter's (`costMicroUsd`, `minReserveMicroUsd`), so the spec says what the broker must charge.
  */
@@ -32,7 +35,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import { BROWSER_ARGS } from '../project';
 import { CLOUD_BROWSER_ARGS, type Cloud, type CloudApiSession } from '../cloud';
 import { recordTexts } from '../transient';
-import { SLOW, openUi, project, showPanel, test } from './preview-steps';
+import { SLOW, noAutoStart, openUi, project, showPanel, test } from './preview-steps';
 import { DEFAULT_USAGE, FAKE_GEMINI_KEY } from '../../src/cloud/testing/fakeGemini';
 import { AI_BUDGET_USER_TEXT, AI_REFUSALS, costMicroUsd, minReserveMicroUsd, usageFromMetadata, type AiPrice } from '../../src/shared/halugraphAi';
 
@@ -161,6 +164,7 @@ test('halugraph AI from the Agent panel: the choice, the blocker, a start, the c
   const ai = cloud.ai!;
   const alice = await cloud.api('alice');
   await project(alice, 'ai-synth');
+  await noAutoStart(alice, 'ai-synth');
   await cloud.signIn(page, 'alice');
   await openUi(page, cloud, 'ai-synth');
 
@@ -288,6 +292,7 @@ test('(case 4) halugraph AI stops OpenCode mid-compile: the toast and the notice
   const ai = cloud.ai!;
   const alice = await cloud.api('alice');
   await project(alice, 'ai-compile');
+  await noAutoStart(alice, 'ai-compile');
   await cloud.signIn(page, 'alice');
   await openUi(page, cloud, 'ai-compile');
   await shortenAiPoll(page, POLL_HOOK_MS);

@@ -12,7 +12,8 @@ import { resetCompileGroupsForTests } from './compileGroupState';
 import { createAppTheme } from '../../theme';
 import { AgentPanel } from '../AgentPanel';
 import { onUiEvent, type UiEvents } from '../../state/events';
-import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../../launcher/state';
+import { showConnect } from '../../launcher/connect';
+import { resetLauncherForTests, setLauncherFetchForTests, startAgent, useLauncher } from '../../launcher/state';
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../../terminal/terminals';
 import type { AgentCli, TerminalInfo } from '../../../shared/types';
 import { makeCloudMe, makeHosted, makeProject } from '../../test/fixtures';
@@ -239,6 +240,20 @@ describe('AgentPanel — launcher (M5)', () => {
     expect(screen.queryByTestId('agent-launcher')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'How to connect' }));
     expect(screen.getByTestId('launcher-connected-warning')).toHaveTextContent('Claude is already connected');
+  });
+
+  it('*(auto start)* asked for while the agent that ended still counts as connected: the launcher shows, and goes once the new one is there', async () => {
+    withTerminals({ agent: { connected: true, waiting: false, name: 'OpenCode' } });
+    renderPanel();
+    act(() => showConnect());
+    expect(screen.getByTestId('agent-launcher')).toBeInTheDocument();
+    const pending = { agent: 'claude' as const, startedAt: Date.now(), knownIds: [], wasConnected: false, terminalId: 't9' };
+    act(() => useLauncher.setState({ pending: { ...pending, failure: 'error' } }));
+    act(() => useLauncher.setState({ pending: null }));
+    expect(screen.getByTestId('agent-launcher')).toBeInTheDocument();
+    act(() => useLauncher.setState({ pending }));
+    act(() => useLauncher.setState({ pending: null }));
+    expect(screen.queryByTestId('agent-launcher')).toBeNull();
   });
 
   it('the agent terminal is one click away while connected', async () => {
@@ -964,7 +979,7 @@ describe('AgentPanel — open questions', () => {
 
   // *(Agent says)* spec §7.6: messages to read are listed with Read, and the title says what is waiting
   it('postponed messages: "Messages to read" with Read; mixed with questions: "Open questions and messages"', async () => {
-    const say = (id: string, title: string) => makeDialog(id, { title, actions: ['OK'], kind: 'say' });
+    const say = (id: string, title: string) => makeDialog(id, { title, actions: ['OK'], kind: 'say', createdAt: new Date().toISOString() });
     setServer({ dialogs: [say('m1', 'What I changed'), makeDialog('q1', { title: 'Which color?', kind: 'ask' })] });
     useUi.setState({ hiddenDialogs: ['m1'] });
     const user = userEvent.setup();

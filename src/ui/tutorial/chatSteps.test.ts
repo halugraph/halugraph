@@ -75,6 +75,22 @@ describe('while the AI works', () => {
       });
     expect(card('chat-connect', { log: [said], terminals: [terminal] }, { launching: true }).launcher).toBe(true);
   });
+  it('*(auto start)* halugraph AI that started by itself: the guide waits with the user, there is nothing to choose', () => {
+    for (const id of ['chat-connect', 'chat-talk']) {
+      const c = card(id, { log: [said], terminals: [{ ...terminal, agent: 'opencode', ai: 'halugraph', auto: true }] });
+      expect(c, id).toMatchObject({ title: 'halugraph AI is starting', body: 'It needs a moment. Messages wait until it is connected.', launcher: false });
+      expect(c.connect, id).toBeUndefined();
+    }
+  });
+  it('*(auto start)* while the page does not know whether it starts, or asks for it: no launcher that would go again', () => {
+    for (const id of ['chat-connect', 'chat-talk', 'chat-compile'])
+      for (const auto of ['maybe', 'yes'] as const) expect(card(id, { log: [said], pendingEvents: 1 }, { auto }).launcher, `${id} ${auto}`).toBe(false);
+    expect(card('chat-connect', { log: [said] }, { auto: 'yes' }).title).toBe('halugraph AI is starting');
+    expect(card('chat-connect', { log: [said] }, { auto: 'maybe' }).title).toBe('Looking for an AI');
+    // an agent of the user's own on its way says more
+    expect(card('chat-connect', { log: [said], terminals: [terminal] }, { auto: 'maybe' }).title).toBe('Claude Code is starting');
+    expect(card('chat-connect', { log: [said] }, { auto: 'maybe', launching: true }).launcher).toBe(true);
+  });
   it('an agent started by hand that went quiet is not called gone', () => {
     const agent = { connected: false, waiting: false, name: 'Codex', lastSeen: '2026-12-29T12:05:00.000Z' };
     expect(card('chat-talk', { log: [said], agent })).toEqual({

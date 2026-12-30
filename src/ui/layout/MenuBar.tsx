@@ -181,7 +181,8 @@ function Menus() {
   );
 }
 
-export function SaveButton() {
+/** `iconOnly`: a media query under which the word is left out (the tooltip names the button). */
+export function SaveButton({ iconOnly }: { iconOnly?: string } = {}) {
   const dirty = useStore((s) => s.isDirty());
   const uncommitted = useStore((s) => s.server?.uncommitted ?? false);
   const saving = useStore((s) => s.saving);
@@ -194,9 +195,11 @@ export function SaveButton() {
         color="inherit"
         onClick={() => void runCommand('file.save')}
         startIcon={saving ? <CircularProgress size={12} color="inherit" /> : <SaveOutlined sx={{ fontSize: '16px !important' }} />}
-        sx={{ color: 'text.primary', position: 'relative', pr: mark ? 2.25 : 1.25 }}
+        sx={{ color: 'text.primary', position: 'relative', pr: mark ? 2.25 : 1.25, ...(iconOnly ? { [iconOnly]: { minWidth: 0, pl: 1, pr: mark ? 2.25 : 1, '& .MuiButton-startIcon': { m: 0 } } } : {}) }}
       >
-        Save
+        <Box component="span" sx={iconOnly ? { [iconOnly]: { display: 'none' } } : undefined}>
+          Save
+        </Box>
         {mark && (
           <Box
             component="span"

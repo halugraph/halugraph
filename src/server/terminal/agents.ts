@@ -77,7 +77,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Request, Router } from 'express';
-import type { AgentFilesDismissResponse, AgentFilesInfo, AgentLaunchRequest, AgentLaunchResponse, AgentsAvailableResponse } from '../../shared/api';
+import type { AgentFilesDismissResponse, AgentFilesInfo, AgentLaunchRequest, AgentLaunchResponse, AgentsAvailableResponse, AutoStartRequest, AutoStartResponse } from '../../shared/api';
 import { HALUGRAPH_AI, isAiModel } from '../../shared/halugraphAi';
 import { mayLaunch, OFFERED_AI_NAMES, type AgentOffer, type OfferedAi } from '../../shared/offeredAgents';
 import { asAgentFilesInfo } from '../../shared/zipRules';
@@ -942,6 +942,25 @@ export function agentLaunchCommand(
 // routes
 // ---------------------------------------------------------------------------
 
+/** *(auto start, spec §13.17)* What decides, next to the launches of this run, whether halugraph AI may start by itself. */
+export interface AutoStartDeps {
+  /** An agent is connected, or was heard in this run (`AgentBridge.presence`). */
+  agentSeen(): boolean;
+  /** The user's choice for this clone (`Git.autoStartAllowed`); a failure counts as no. */
+  allowed(): Promise<boolean>;
+  setAllowed(allowed: boolean): Promise<void>;
+  /** It started (the server then looks whether something already waits for it). */
+  started?(): void;
+  /** The choice could not be written: said once until it is. It holds in this run, and later requests try again. */
+  notWritten?(err: unknown): void;
+}
+
+/** *(auto start)* Another git command may hold the lock of the configuration for a moment. */
+const CHOICE_RETRY_MS = 250;
+
+/** *(auto start)* The refusal; the page never shows it. */
+export const AUTO_START_REFUSAL = { error: 'halugraph AI does not start by itself here now', code: 'auto-start-refused' } as const;
+
 export interface AgentRoutesDeps {
   detector: AgentDetector;
   /** The terminal manager's session factory (`TerminalManager.createSession`). */
@@ -969,6 +988,8 @@ export interface AgentRoutesDeps {
    * halugraph AI launch is refused before a session starts when it is not POSIX. Absent: checked in the session only.
    */
   defaultShell?: () => TerminalShellKind | null;
+  /** *(auto start, spec §13.17)* Hosted only: halugraph AI may start by itself (`AutoStartDeps`). Absent: never. */
+  autoStart?: AutoStartDeps;
   /** *(brands, spec §13.18)* The AIs the site offers: listed in `GET /available`, and a launch of another is refused. Absent: all. */
   offer?: readonly OfferedAi[];
 }
@@ -1022,6 +1043,10 @@ export function parseLaunchRequest(body: unknown): AgentLaunchRequest {
     if (b.agent !== 'opencode') throw new StoreError(400, '"ai" is for OpenCode only', AI_BODY_HINT);
     request.ai = 'halugraph';
   }
+  if (b.auto !== undefined) {
+    if (b.auto !== true || request.ai !== 'halugraph') throw new StoreError(400, '"auto" must be true, together with "ai": "halugraph" (or left out)', AI_BODY_HINT);
+    request.auto = true;
+  }
   return request;
 }
 
@@ -1055,11 +1080,59 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
     filesCache = { at: now(), value };
     return value;
   };
+  // *(auto start)* once a launch was asked for in this run, by hand or by itself, nothing starts by itself any more
+  let launched = false;
+  let claimed = false;
+  const auto = deps.autoStart;
+  const autoAllowed = async (files: () => Promise<AgentFilesInfo | null>): Promise<boolean> =>
+    auto !== undefined && !auto.agentSeen() && (await files()) === null && (await choice()) && !auto.agentSeen();
+  /** A choice that could not be written yet; it counts before what the clone says. */
+  let unwritten: { allowed: boolean } | null = null;
+  let complained = false;
+  const writeChoice = async (): Promise<unknown> => {
+    const mine = unwritten;
+    if (!auto || !mine) return null;
+    try {
+      await auto.setAllowed(mine.allowed);
+    } catch (err) {
+      return err ?? new Error('unknown');
+    }
+    if (unwritten === mine) unwritten = null;
+    complained = false;
+    return null;
+  };
+  const setAutoAllowed = async (allowed: boolean): Promise<void> => {
+    if (!auto) return;
+    unwritten = { allowed };
+    if ((await writeChoice()) === null) return;
+    await new Promise((r) => setTimeout(r, CHOICE_RETRY_MS));
+    const err = await writeChoice();
+    if (err === null || complained) return;
+    complained = true;
+    auto.notWritten?.(err);
+  };
+  const choice = async (): Promise<boolean> => {
+    await writeChoice();
+    return unwritten ? unwritten.allowed : auto!.allowed().catch(() => false);
+  };
+  if (auto) {
+    router.post('/auto-start', async (req, res, next) => {
+      try {
+        const allowed = (req.body as Partial<AutoStartRequest> | undefined)?.allowed;
+        if (typeof allowed !== 'boolean') throw new StoreError(400, '"allowed" must be true or false', 'Send {"allowed": false}.');
+        await setAutoAllowed(allowed);
+        res.set('Cache-Control', 'no-store').json({ allowed } satisfies AutoStartResponse);
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
   router.get('/available', async (req, res, next) => {
     try {
       const refresh = wantsRefresh(req);
       const [agents, files] = await Promise.all([deps.detector.available(refresh), agentFiles(refresh)]);
-      const body: AgentsAvailableResponse = { agents: agents.map(inSiteWords), ...(files ? { agentFiles: files } : {}), ...(deps.offer ? { offered: [...deps.offer] } : {}) };
+      const mayAuto = auto !== undefined && !launched && !claimed && mayLaunch(deps.offer ?? null, 'opencode', 'halugraph') && deps.detector.halugraphAi() !== null && (await autoAllowed(async () => files)) && !launched && !claimed;
+      const body: AgentsAvailableResponse = { agents: agents.map(inSiteWords), ...(files ? { agentFiles: files } : {}), ...(deps.offer ? { offered: [...deps.offer] } : {}), ...(mayAuto ? { autoStart: true as const } : {}) };
       res.set('Cache-Control', 'no-store').json(body);
     } catch (err) {
       next(err);
@@ -1080,8 +1153,16 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
     });
   }
   router.post('/launch', async (req, res, next) => {
+    let mine = false;
+    const refused = () => new StoreError(409, say(AUTO_START_REFUSAL.error), undefined, AUTO_START_REFUSAL.code);
     try {
       const request = parseLaunchRequest(req.body);
+      if (request.auto) {
+        // taken before anything is awaited: of two pages that ask at once, one gets it
+        if (launched || claimed) throw refused();
+        claimed = mine = true;
+        if (!(await autoAllowed(() => agentFiles(true)))) throw refused();
+      }
       const notOffered = offerRefusal(deps.offer ?? null, request.agent, request.ai);
       if (notOffered) throw new StoreError(409, notOffered.error, notOffered.hint);
       // *(halugraph AI)* the capability is checked now (the files may have gone since the cached detection)
@@ -1105,6 +1186,10 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
         // (no shell at all: the session's own 400 says so)
         const shell = deps.defaultShell?.() ?? null;
         if (shell !== null && shellFamily(shell, platform) !== 'posix') throw new StoreError(409, say(HALUGRAPH_AI_SHELL_REFUSAL.error));
+        // a click that came while this was being checked wins
+        if (request.auto && launched) throw refused();
+        // an automatic start counts once it has its terminal (`claimed` keeps others away until then)
+        if (!request.auto) launched = true;
         const terminal = await deps.createSession({
           kind: 'agent',
           agent: 'opencode',
@@ -1112,9 +1197,13 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
           cols: request.cols,
           rows: request.rows,
           ai: 'halugraph',
+          ...(request.auto ? { auto: true as const } : {}),
           // a shell that turns out not to be POSIX gets nothing typed (fail closed)
           initialCommand: (s: ResolvedShell) => halugraphAiLaunchCommand(s.kind, ai.launcher, platform) ?? '',
         });
+        launched = true;
+        if (request.auto) auto?.started?.();
+        else await setAutoAllowed(true);
         const body: AgentLaunchResponse = { terminal, ai: 'halugraph' };
         res.json(body);
         return;
@@ -1126,6 +1215,7 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
         firstPrompt = deps.detector.modelSetUp();
         if (firstPrompt !== (info.firstPrompt !== false)) deps.detector.invalidate();
       }
+      launched = true;
       const terminal = await deps.createSession({
         kind: 'agent',
         agent: request.agent,
@@ -1135,9 +1225,11 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
         // typed into the shell the session really runs (resolved by the terminal manager)
         initialCommand: (shell: ResolvedShell) => agentLaunchCommand(request.agent, shell.kind, info.path, platform, undefined, request.agent === 'codex' ? (deps.codexArgs ?? []) : [], firstPrompt),
       });
+      await setAutoAllowed(false);
       const body: AgentLaunchResponse = { terminal, ...(firstPrompt ? {} : { firstPrompt: false as const }) };
       res.json(body);
     } catch (err) {
+      if (mine) claimed = false;
       next(err);
     }
   });
@@ -1167,6 +1259,8 @@ export function agentLauncher(
     halugraphAi?: HalugraphAiDeps;
     /** *(brands)* Hosted only: the AIs the site offers (`AgentRoutesDeps.offer`); only their programs are looked for. */
     offer?: readonly OfferedAi[];
+    /** *(auto start)* Hosted only (`AgentRoutesDeps.autoStart`). */
+    autoStart?: AutoStartDeps;
   } = {},
 ): TerminalRoutePlugin {
   const { offer } = opts;
@@ -1183,6 +1277,7 @@ export function agentLauncher(
       ...(opts.dismissAgentFiles ? { dismissAgentFiles: opts.dismissAgentFiles } : {}),
       ...(opts.hosted ? { hosted: true } : {}),
       ...(offer ? { offer } : {}),
+      ...(opts.autoStart ? { autoStart: opts.autoStart } : {}),
       ...(typeof manager.defaultShellKind === 'function' ? { defaultShell: () => manager.defaultShellKind!() } : {}),
     });
   };

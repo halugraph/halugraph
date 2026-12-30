@@ -1,7 +1,8 @@
 /**
  * *(mobile first, spec §7.1)* The top bar of the phone form, by screen. The conversation: the way back to the dashboard (in the
  * cloud), the project, Save while there is something to save, Compile, and More as long as there is no bottom bar. The graph: the
- * graph that calls it, its name, its problems, Save and Compile for this graph. Anything under More: the way back and its name.
+ * graph that calls it, its name, its problems, Save and Compile for this graph. Anything under More: the way back and its name; a
+ * terminal also has Hide, which leads to the chat.
  * The Preview has its own toolbar. Below the bar, a line says what is wrong with the connection.
  */
 import type { MouseEvent, ReactNode } from 'react';
@@ -25,8 +26,10 @@ import { currentCompile } from '../../state/selectors';
 import { useStore } from '../../state/store';
 import { compileOffered } from '../../state/view';
 import { getDockApi, workbench } from '../../state/workbench';
+import { HideTerminalButton } from '../../terminal/HideTerminalButton';
 import { useLaunchTerminal } from '../../terminal/launchTerminal';
-import { parseEditorId, terminalPanelId } from '../panelIds';
+import { hideTerminals } from '../../terminal/terminals';
+import { parseEditorId, parseTerminalPanelId, terminalPanelId } from '../panelIds';
 import { ConnectionStatus, statusHoverColor, useConnectionTrouble, useStoppedLine } from '../StatusBar';
 import { BAR_HEIGHT, LOW, LOW_HEIGHT } from './look';
 import { backFrom, panelTitle, type BackTo } from './model';
@@ -188,9 +191,20 @@ export function PhoneBar() {
   else if (graph?.kind === 'graph') content = <GraphBar graph={graph.name} />;
   else if (panel !== 'preview')
     content = (
-      <Typography component="h1" sx={{ ...titleSx, px: 1 }}>
-        {panelTitle(panel, getDockApi()?.getPanel(panel)?.title)}
-      </Typography>
+      <>
+        <Typography component="h1" sx={{ ...titleSx, px: 1 }}>
+          {panelTitle(panel, getDockApi()?.getPanel(panel)?.title)}
+        </Typography>
+        {parseTerminalPanelId(panel) !== null && (
+          <HideTerminalButton
+            large
+            onHide={() => {
+              hideTerminals();
+              showScreen('chat');
+            }}
+          />
+        )}
+      </>
     );
   // the bottom bar leads back from its own screens; the arrow is for what is below them, and for More without that bar
   const nav = useNavScreens();

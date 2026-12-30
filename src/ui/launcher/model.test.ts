@@ -490,6 +490,8 @@ describe('imported agent files: the hosted note (spec §11.6)', () => {
     expect(agentFilesNoteText('codex', { ...info, source: 'github', changed: ['.codex/config.toml'], count: 1 })).toBe(
       "This project was imported from GitHub with agent files that differ from halugraph's own: `.codex/config.toml`. They decide what your agent may run without asking. Choose **1. Trust and continue** only if you trust them — for example, because you changed them yourself.",
     );
+    // *(auto start)*
+    expect(agentFilesNoteText('opencode', { changed: ['AGENTS.md'], count: 1, source: 'pull' })).toMatch(/^A pull brought agent files that differ from halugraph's own: `AGENTS\.md`\. OpenCode loads them/);
     // never "It is your project"
     for (const cli of AGENT_CLIS) expect(agentFilesNoteText(cli, info)).not.toMatch(/It is your project/i);
   });

@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import { pidAlive } from '../../server/terminal/killTree';
 import { forceKill, removeTree, spawnNodeWatched } from '../../server/testSpawn';
+import { readAgentFilesRecord } from './agentFiles';
 import { WORKSPACE_KEY_HEADER } from './protocol';
 import type { CommandFor } from './runner';
 import { startSupervisor, type RunningSupervisor } from './supervisor';
@@ -221,7 +222,9 @@ describe.skipIf(!POSIX)('supervisor with real project servers (cloud mode is Lin
     git(other, 'config', 'user.name', 'Other');
     git(other, 'config', 'user.email', 'other@example.invalid');
     await fsp.writeFile(path.join(other, 'NOTES.md'), 'from elsewhere\n');
-    git(other, 'add', 'NOTES.md');
+    await fsp.mkdir(path.join(other, '.opencode', 'plugin'), { recursive: true });
+    await fsp.writeFile(path.join(other, '.opencode', 'plugin', 'x.js'), 'export default 1;\n');
+    git(other, 'add', 'NOTES.md', '.opencode');
     git(other, 'commit', '--quiet', '-m', 'remote change');
     git(other, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
     const remoteHead = git(bare, 'rev-parse', `refs/heads/${branch}`);
@@ -235,6 +238,8 @@ describe.skipIf(!POSIX)('supervisor with real project servers (cloud mode is Lin
     expect(r.json).toEqual({ merged: true, fastForward: true, head: remoteHead });
     expect(git(root, 'rev-parse', 'HEAD')).toBe(remoteHead);
     expect(fs.readFileSync(path.join(root, 'NOTES.md'), 'utf8')).toBe('from elsewhere\n');
+    // *(auto start)* somebody else's agent file came with it: noted, so that halugraph AI does not start on it by itself
+    expect(await readAgentFilesRecord(root)).toEqual({ changed: ['.opencode/plugin/x.js'], count: 1, source: 'pull' });
 
     // tracking after a push
     expect((await call('POST', '/control/projects/sync/tracking', { json: { branch, sha: remoteHead } })).status).toBe(200);

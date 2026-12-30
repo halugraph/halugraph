@@ -713,7 +713,7 @@ describe('card', () => {
       goTo('agent');
       expect(card()).toHaveTextContent(/OpenCode asks nothing, but it needs a model/);
       act(() => useCloudMe.setState({ me: makeCloudMe({ ai: { model: 'gemini-3.8-flash', usedMicroUsd: 0, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' } }) }));
-      expect(card()).toHaveTextContent(/choose halugraph AI in the Agent panel \(no sign-in; Gemini paid for by .+, up to \$5\.00 a day\)/);
+      expect(card()).toHaveTextContent(/halugraph AI \(no sign-in; Gemini paid for by .+, up to \$5\.00 a day\) starts by itself/);
       expect(card()).not.toHaveTextContent(/OpenCode asks nothing/);
       // the launcher's agent check of this step ends inside this test
       const { refreshAgents } = await import('../launcher/state');

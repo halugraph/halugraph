@@ -3,7 +3,8 @@
  * Registers its dockview api with state/workbench.ts so the rest of the app can open editors etc.
  * Installs the bottom panel's auto-collapse (`bottomPanel.ts`): a collapsed bottom area is saved at its expanded
  * height, and its tab strip looks unselected. The bottom area's strip shows the pin at its far right
- * (`BottomPanelPin`, dockview's right header-actions slot; a module-level component, so the prop stays stable).
+ * (`BottomPanelPin`), a strip with a terminal in front its Hide button (`StripActions`, dockview's right header-actions slot; a
+ * module-level component, so the prop stays stable).
  * The main area never collapses (`mainArea.ts`): an empty one shows its placeholder (`MainAreaPlaceholder`, dockview's
  * watermark of an empty group) without a tab strip.
  * *(chat first)* It follows `state/view.ts`: another arrangement rebuilds the dock (`arrange.ts`), a part of the simple
@@ -18,6 +19,7 @@ import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
 import { arrangementOf, useView, type Part } from '../state/view';
 import { attachDockApi, installDocSync, noteActivePanel, noteRemovedPanel } from '../state/workbench';
+import { STRIP_CONTAINER } from '../terminal/HideTerminalButton';
 import { installTerminals, closeTerminal } from '../terminal/terminals';
 import { dockviewTheme } from '../theme';
 import { dockComponents, tabComponents } from './panels';
@@ -30,7 +32,7 @@ import { notePhonePanel } from './phone/shell';
 import { STACKED_BELOW, ensurePanelRenderer } from './placement';
 import { COLLAPSED_CLASS, installBottomPanel, type BottomPanelController } from './bottomPanel';
 import { installBuildReveal } from './revealBuild';
-import { BottomPanelPin } from './BottomPanelPin';
+import { StripActions } from './StripActions';
 
 /** Debounce for writing the layout to localStorage. */
 export const LAYOUT_SAVE_DELAY_MS = 300;
@@ -52,6 +54,8 @@ const ROOT_SX = {
   },
   [`& .${COLLAPSED_CLASS}.dv-groupview > .dv-tabs-and-actions-container`]: { borderBottomColor: 'transparent' },
   [`& .${COLLAPSED_CLASS}.dv-groupview > .dv-tabs-and-actions-container .dv-tab.dv-active-tab`]: { boxShadow: 'none' },
+  // HideTerminalButton leaves out its word on a narrow one
+  '& .dv-tabs-and-actions-container': { container: `${STRIP_CONTAINER} / inline-size` },
   // the conversation alone (simple view): a readable column in the middle
   '&[data-chat-alone] .hlg-panel[data-panel="agent"] > *': { width: '100%', maxWidth: 720, mx: 'auto' },
 } as const;
@@ -228,7 +232,7 @@ export const Workbench = memo(function Workbench() {
         onReady={onReady}
         noPanelsOverlay="watermark"
         getTabContextMenuItems={getTabContextMenuItems}
-        rightHeaderActionsComponent={BottomPanelPin}
+        rightHeaderActionsComponent={StripActions}
       />
     </Box>
   );

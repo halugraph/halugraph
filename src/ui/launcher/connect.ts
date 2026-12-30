@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import { useStore } from '../state/store';
 import { workbench } from '../state/workbench';
+import { unlessAutoStarted } from './autoStartState';
 import { agentTerminals } from './model';
 
 /** The last request for the launcher; `focus`: the keyboard goes into it. A new object each time. */
@@ -17,9 +18,14 @@ export function showConnect(): void {
   useConnect.setState({ request: { focus: true } });
 }
 
-/** Something waits for an agent: offer the launcher in the chat, unless an agent runs in a terminal (it may only be quiet). */
+/**
+ * Something waits for an agent: offer the launcher in the chat, unless an agent runs in a terminal (it may only be quiet) or
+ * *(auto start)* halugraph AI starts by itself, which may not be known yet.
+ */
 export function offerConnect(): void {
-  if (!agentTerminals(useStore.getState().server?.terminals).some((t) => t.running)) useConnect.setState({ request: { focus: false } });
+  unlessAutoStarted(() => {
+    if (!agentTerminals(useStore.getState().server?.terminals).some((t) => t.running)) useConnect.setState({ request: { focus: false } });
+  });
 }
 
 /** Test helper. */

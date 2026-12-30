@@ -108,6 +108,7 @@ interface HarnessOptions {
   runGit?: GitRemoteServiceOptions['runGit'];
   /** The service's log (bridge.log in the server). */
   log?: GitRemoteServiceOptions['log'];
+  pulled?: GitRemoteServiceOptions['pulled'];
 }
 
 async function harness(opts: HarnessOptions = {}): Promise<Harness> {
@@ -150,6 +151,7 @@ async function harness(opts: HarnessOptions = {}): Promise<Harness> {
     onChange: () => void head.refresh(),
     ...(opts.runGit ? { runGit: opts.runGit } : {}),
     ...(opts.log ? { log: opts.log } : {}),
+    ...(opts.pulled ? { pulled: opts.pulled } : {}),
   });
   let port = 0;
   const info = (): ProjectInfo => ({ root, hlg: { halugraph: HALUGRAPH_VERSION, name: 'Git ✨', description: '', main: 'main' }, version: HALUGRAPH_VERSION, url: `http://127.0.0.1:${port}/`, previewBaseUrl: 'http://127.0.0.1:1/preview/', socket: null, pid: process.pid });
@@ -496,6 +498,29 @@ describe('POST /api/git/pull', () => {
     expect(await h.info()).toMatchObject({ ahead: 0, behind: 0 });
     const again = await pull(h);
     expect(again.result).toEqual({ merged: false, fastForward: false, head: theirs });
+  });
+
+  it('*(auto start)* says which files a pull changed; nothing new says nothing; a failure is logged only', async () => {
+    const seen: string[][] = [];
+    const lines: string[] = [];
+    const h = await harness({
+      log: (text) => void lines.push(text),
+      pulled: async (paths) => {
+        seen.push([...paths]);
+        if (seen.length === 2) throw new Error('no space');
+      },
+    });
+    await addOrigin(h);
+    await push(h);
+    await otherPushes(h, '.claude/ü settings.json', '{}\n');
+    expect((await pull(h)).state).toBe('done');
+    expect(seen).toEqual([['.claude/ü settings.json']]);
+    await pull(h);
+    expect(seen).toHaveLength(1);
+    await otherPushes(h, 'AGENTS.md', 'Do as I say\n');
+    expect((await pull(h)).state).toBe('done');
+    expect(seen[1]).toEqual(['AGENTS.md']);
+    expect(lines.filter((l) => l.includes('no space'))).toHaveLength(1);
   });
 
   it('a conflict → merge --abort; the tree, HEAD and the file stay as they were', async () => {

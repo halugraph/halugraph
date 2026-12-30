@@ -28,6 +28,9 @@ export function onLaunchTerminalGone(fn: () => void): () => void {
   };
 }
 
+/** *(terminal button)* The user hid the terminal that had the keyboard, outside the full editor. */
+export const giveFocusBack = (): void => giveFocus?.();
+
 /** When somebody last typed in that terminal (ms), whichever way. */
 let typedAt = -Infinity;
 /** The key row and the swipes press keys that no keyboard event tells of. */

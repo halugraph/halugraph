@@ -561,13 +561,18 @@ export class Git {
    * nested in a bigger repository `halugraph.<prefix>.conversation`. null: no repository, or a prefix with a line break
    * (git config cannot hold one). Rejects when git cannot run.
    */
-  async conversationKey(): Promise<string | null> {
+  conversationKey(): Promise<string | null> {
+    return this.projectKey('conversation');
+  }
+
+  /** The git config key `halugraph.<name>` of this project, as `conversationKey` says. */
+  private async projectKey(name: string): Promise<string | null> {
     if (!this.rootExists()) return null;
     const r = await this.run(['rev-parse', '--is-inside-work-tree', '--show-prefix'], { allow: [128], readOnly: true });
     if (r.code !== 0 || !r.stdout.startsWith('true')) return null;
     const prefix = r.stdout.replace(/^true\r?\n/, '').replace(/\r?\n$/, '');
     if (/[\r\n]/.test(prefix)) return null;
-    return prefix ? `halugraph.${prefix}.conversation` : 'halugraph.conversation';
+    return prefix ? `halugraph.${prefix}.${name}` : `halugraph.${name}`;
   }
 
   /** *(tracked prompts)* The user's choice for this clone, from its own git config only; null: none, or another value. */
@@ -585,6 +590,23 @@ export class Git {
       throw new StoreError(409, 'the conversation cannot be stored: this project has no usable git repository', 'Run "git init" in the project folder (its path inside the repository must not contain a line break), then try again.');
     }
     await this.run(['config', '--local', '--replace-all', key, choice]);
+  }
+
+  /**
+   * *(auto start, spec §13.17)* May halugraph AI start by itself in this clone (`halugraph.autoStart`)? Yes unless it says `off`.
+   * Rejects when git cannot run.
+   */
+  async autoStartAllowed(): Promise<boolean> {
+    const key = await this.projectKey('autoStart');
+    if (key === null) return true;
+    return (await this.run(['config', '--local', '--get', key], { allow: [1], readOnly: true })).stdout.trim() !== 'off';
+  }
+
+  /** *(auto start)* Writes that choice when it changes something; without a usable repository there is nothing to write to. */
+  async setAutoStartAllowed(allowed: boolean): Promise<void> {
+    const key = await this.projectKey('autoStart');
+    if (key === null || (await this.autoStartAllowed()) === allowed) return;
+    await this.run(['config', '--local', '--replace-all', key, allowed ? 'on' : 'off']);
   }
 
   /**

@@ -9,6 +9,7 @@
  *
  * Test-only (reads the repository with node:fs).
  */
+import { USE_MY_OWN_AI } from '../../launcher/AutoStartNotice';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -344,9 +345,11 @@ describe('docs/user/cloud.md › halugraph AI', () => {
     for (const page of PAGE_ORDER) expect(read(page), page).not.toMatch(/Halugraph AI/);
   });
 
-  it("how to start it: OpenCode, then halugraph AI under Model for OpenCode, then Start — in the launcher's own words; not there: restart", () => {
+  it("it starts by itself, and the way back in the notice's own words; by hand: OpenCode, then halugraph AI under Model for OpenCode, then Start; not there: restart", () => {
     const s = sec();
-    expect(s).toContain("In a project's Agent panel choose OpenCode, then halugraph AI under Model for OpenCode, then Start. Nothing to sign in to.");
+    expect(s).toContain('Nothing to sign in to: it starts by itself when you open a project');
+    expect(s).toContain(`Press ${USE_MY_OWN_AI} there to stop it`);
+    expect(s).toContain("To start it by hand, in a project's Agent panel choose OpenCode, then halugraph AI under Model for OpenCode, then Start.");
     expect(s).toContain('Not there? Restart your workspace (File → Restart workspace…).');
     // the launcher's own labels
     for (const label of [HALUGRAPH_AI_LABEL, OWN_AI_LABEL, AI_SUBCHOICE_LABEL]) expect(s, label).toContain(label);

@@ -1378,7 +1378,8 @@ contract left open are given here.
 | `POST /api/terminals` | UI | *(M5)* `{shell?, cols, rows}` → `{terminal}` — a shell session in the project root. Size outside 1…1000, unknown / unavailable shell → 400; more than 8 running sessions → 409; unavailable or shutting down → 503. Broadcasts `state` |
 | `DELETE /api/terminals/<id>` | UI | *(M5)* kill the session's whole process tree, then `{deleted: id}`; its WebSockets close with 1000; unknown → 404. Broadcasts `state` |
 | `GET /api/agents/available[?refresh=1]` | UI | *(M5, §11.6)* `{agents: AgentCliInfo[]}` — `claude` / `codex` on the server's PATH with version, `outdated`, `hint` (*(halugraph AI)* OpenCode's `modelHint`, and `halugraphAi` on a hosted server that has it, §13.17); *(brands, §13.18)* `offered` on a site with a list of AIs; cached ~10 s (`refresh` = `1`, `true` or empty looks again); `Cache-Control: no-store`. TCP + token only: works while terminals are unavailable |
-| `POST /api/agents/launch` | UI | *(M5)* `{agent, cols, rows}` (`cols` and `rows` 1…1000 like a session, else 400) → `{terminal}`: an agent session typing `<cli> "Read AGENTS.md and strictly follow it."` into the default shell; CLI missing / outdated (re-checked without the cache) → 409 with the install / update command as hint; then the session's 409 / 503. *(halugraph AI)* `ai: 'halugraph'` with `opencode` (§11.3, §13.17). *(brands)* An AI the site does not offer → 409 before anything else (§13.18) |
+| `POST /api/agents/launch` | UI | *(M5)* `{agent, cols, rows}` (`cols` and `rows` 1…1000 like a session, else 400) → `{terminal}`: an agent session typing `<cli> "Read AGENTS.md and strictly follow it."` into the default shell; CLI missing / outdated (re-checked without the cache) → 409 with the install / update command as hint; then the session's 409 / 503. *(halugraph AI)* `ai: 'halugraph'` with `opencode` (§11.3, §13.17); *(auto start)* `auto: true` with it: nobody clicked, at most one in a run, else 409 `auto-start-refused` (§13.17). *(brands)* An AI the site does not offer → 409 before anything else (§13.18) |
+| `POST /api/agents/auto-start` | UI | *(auto start, §13.17)* hosted only (else 404): `{allowed}` → `{allowed}`, whether halugraph AI may start by itself in this project; kept in the clone's git config |
 | `GET /api/activity` | supervisor | *(M7, §13.4)* `ActivityResponse`: `lastIoAt` (terminal input / output, ≤ 10 s stale, §11.2), `lastAgentActivityAt` (an agent request other than `hello`, `ping`, `wait`, `list_events`, `wait_for_event`, over the client or MCP — client: any request with `x-halugraph-client: agent` except `POST /api/agent/hello`, `POST /api/agent/wait`, `GET /api/agent/events`, `GET` / `HEAD /api/project`; MCP: any `tools/call` except `hello`, `wait_for_event`, `list_events`; protocol requests never), `compileActive` (a queued or running compile), `uiClients` (open `/ws` connections); cheap, `Cache-Control: no-store`, no broadcast |
 | `GET /api/git/remote` | UI | *(M7, §13.8)* `GitRemoteInfo`: branch (null when detached), head, `repoRoot` / `nested` (§2.2), remote (the branch's upstream remote, else `origin`), url (credentials stripped), upstream (the configured upstream, else `<remote>/<branch>` when that ref exists), ahead / behind against it (no fetch), uncommitted files (tracked changes and untracked files, the whole repository), *(tracked prompts)* `conversation?` (the commits HEAD reaches hold the stored conversation, §13.8), the last push of this server; `no-store`. Not a repository → nulls and `uncommitted: 0`. Hosted mode without a remote but with `refs/remotes/github/<branch>`: remote `github`, upstream `github/<branch>`, url null |
 | `POST /api/git/remote` | UI | *(M7)* `{url, name?}` → `GitRemoteInfo`: adds the remote (default `origin`); accepted and refused URLs in §13.8 (refused, a bad name or a non-object body → 400); a remote of that name exists → 409; no repository → 409 `no-git`; hosted mode → 409 `no-target` (the hint names the dashboard) |
@@ -2552,6 +2553,11 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
   | *(OpenCode)* `opencode` | `min(540, toolTimeoutSec − 60)` (a limit under 70 s: half of it, at least 1 s), else 50 s |
   | any other client | 50 s |
 
+  *(auto start)* While a halugraph AI that started by itself (§13.17) is unused, a `wait_for_event` of `opencode` with a progress token and
+  a `timeout_s` other than 0 is held for up to 24 h (`UNUSED_WAIT_MS`), whatever its cap: every `timeout` would cost the site a model
+  request. When somebody types into its terminal, the open wait ends at its normal cap, counted from its start (at once if that is over): what
+  was typed may wait for its end. If OpenCode cancels it, nothing is lost.
+
   The header is untrusted input: at most 1 KB, a repeated header ignored, only the keys `autoBackgroundMs`
   and `toolTimeoutSec`, each a number or a string of at most 64 characters (the relay cuts at 64, so they
   agree); anything malformed counts as nothing reported.
@@ -3658,7 +3664,8 @@ show while any status is `busy` or a compile is queued/running. They never block
   `halugraph.push.conversation` (the confirmed destination, §13.8), `halugraph.graph.minimap`, `halugraph.graph.snap`,
   *(graphs by default)* `halugraph.graph.follow` (`'0'` = View → Follow the agent is off, §7.3); *(M4)*
   `halugraph.terminalShell.v1`; *(M5)* `halugraph.launcher.v1` (the launcher's choice per project root), *(halugraph AI)*
-  `halugraph.launcher.ai.v1` (OpenCode's model sub-choice per project root, §13.17), *(chat first)*
+  `halugraph.launcher.ai.v1` (OpenCode's model sub-choice per project root, §13.17), *(auto start)* `halugraph.launcher.auto.v1` (the terminal whose
+  notice "started by itself" was hidden), *(chat first)*
   `halugraph.view.v1` (the view per project root, §7.2) and
   `halugraph.terminal.screenReader.v1`; `halugraph.bottomPanel.autoCollapse.v1` (`'1'` = View → Auto-collapse
   bottom panel is on; see below); *(mobile first)* `halugraph.phone.v1` and `halugraph.zoom.v1` (**Phone layout** and **Allow zoom**, §13.6: one
@@ -3677,10 +3684,12 @@ show while any status is `busy` or a compile is queued/running. They never block
 * **`simple`** (**View → Simple view**, `view.simple`, a checkable item without a key, also in the palette) holds the
   conversation, without a tab strip, and the parts shown beside it. Alone it is a column of at most 720 px in the middle.
   A top bar (`data-testid="simple-bar"`) replaces the menu bar: the project; **Graph** and **Preview** (`part-graph`,
-  `part-preview`, `aria-pressed`) once available (§7.2) or shown; **Save** once a graph is available or something is
+  `part-preview`, `aria-pressed`) once available (§7.2) or shown; *(terminal button)* **Terminal** (`part-terminal`, the same
+  look and tooltips) once there is a session (§11.1 *Hide*); **Save** once a graph is available or something is
   unsaved; **Compile** when the main graph has an App node, and a real node or a compile exists; the status bar's
   connection items; **Full editor** (`view-full`). There is no status bar: `App` mounts the watches for *OpenCode stopped*
   and *update ready*.
+  * The words of these buttons go below 800 px, the word of Save below 480 px; the names stay.
   * What is wrong with the connection is in the bar; below 1024 px, and the long line after Stop halugraph always, on a line
     of its own below it.
   * One part: the conversation takes 32 % of the width (320–480 px), the part the rest. Both: conversation
@@ -3716,7 +3725,7 @@ menu item.
 * **Top bar.** Chat: in the cloud an arrow, a link to the dashboard (one tap there, one tap back), the project's name, Save while there is
   something to save, Compile when offered. Graph: up to the calling graph, the name (opens the Explorer), its problems, Save, Compile for
   this graph. Anything under More: Back and its name. The Preview has only its own toolbar: no device menu, no address, no on/off
-  button. A lost connection is a line below the bar.
+  button. *(Terminal button)* A terminal also has **Hide** at the right (§11.1). A lost connection is a line below the bar.
 * **More** (`MorePanel`): the panels, then the menu items that have no other place here (`moreGroups`, `NOT_IN_MORE`), **Simple view**, **Phone
   layout**, **Allow zoom** and the notifications.
 * **Nobody is stuck.** Phone layout is in More, in **View → Phone layout…** (`view.phoneLayout`, also in the command palette) and, where the
@@ -5620,6 +5629,20 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   message box. After a launch that ended it stays. When the page is loaded again in the simple view while
   such an agent has not said hello, its terminal shows again in the same way, without taking the keyboard. OpenCode gets no tab,
   unless its first prompt has to be typed there.
+* *(Terminal button; asked for: "the terminal also needs to have a visible hide button, like graph and preview do")* **Hide.** Hiding
+  detaches: no session ends, nothing is asked, and the same terminals come back, in their order, with the same one in front. What the user
+  hid is remembered by the page only; after a reload the full editor shows every session again.
+  * **The simple view's top bar** has **Terminal** (§7.1): pressed while a terminal is the shown tab of its group. It hides all
+    terminals; it shows what the user hid, else the one behind another tab, else the detached one used last (`showHiddenTerminals`).
+    The keyboard stays on the button.
+  * **On the tab strip** of a group with a terminal in front (`layout/StripActions.tsx`, left of the pin; `hide-terminal`, *Hide
+    terminal*): a line and the word **Hide**, on a strip narrower than 300 px the line alone; not on a folded bottom panel. It hides the
+    terminals of that group; its other tabs stay. When a terminal or the button had the keyboard, it goes to the last other
+    panel, in the simple view to the message box. `` Ctrl+` `` and View → Terminal bring back what was hidden, before any other terminal.
+    A terminal that has a tab again, however it got it, no longer counts as hidden.
+  * **In the phone form** the same button is in the top bar of a terminal and leads to the chat; More → Terminal shows it again, as its tooltip says.
+  * The ✕ of a tab and **Close** in the status strip end the session, as before. A terminal that ended with its server can be hidden
+    too, and has its Restart when it is shown again; the full editor and Reset layout give it its tab back.
 * **Placeholder.** When no session can be shown — terminals unavailable, or the creation failed — Ctrl+` /
   View → Terminal show the bare `terminal` tab: *The terminal is not available*, the server's reason
   (`ProjectInfo.terminal.reason`) and the manual connect card, or a *New terminal* button.
@@ -5777,7 +5800,9 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
 * *(M7)* **`lastIoAt`** (`TerminalInfo.lastIoAt`, ISO): the session's last input (a client's bytes) or output,
   stamped at most every 10 s, so it is at most 10 s stale; `GET /api/activity` reports the newest over every
   session, also deleted ones (§13.4). A new stamp alone never schedules a state broadcast — the field rides
-  along with the next one.
+  along with the next one. *(auto start)* Of a session with `TerminalInfo.auto` only `TerminalInfo.lastIoAt` is stamped until it is
+  **used**: an event for the agent is queued (or already waits when it starts), or somebody types into it. What a terminal answers by itself
+  (device attributes, cursor position, mode, colour and focus reports; `isTerminalReply`) is not typing.
 * **Exit**: `running: false`, `exitCode`, `{type:'exit', code, signal}` to the clients, a state broadcast.
 * **Kill** (`DELETE`, shutdown) ends the whole process tree, within ~2.2 s (§5.2: shutdown < 3 s; measured
   stop of a server with a terminal: 1.6 s on Windows). From the start of a kill the session takes no
@@ -5839,7 +5864,7 @@ Types in `src/shared/api.ts`. REST (all behind §11.4's guard; JSON, §5.3):
   workspace…) to get it." / local: "halugraph AI exists on halugraph.com only"), from a default shell that is not
   POSIX (PowerShell, cmd, also Git Bash on a Windows server) 409 "halugraph AI starts from a bash terminal" — checked
   before the session starts; the answer echoes `ai` (`AgentLaunchResponse.ai`) and the session has `TerminalInfo.ai:
-  'halugraph'`.
+  'halugraph'`. *(auto start)* `auto: true` with it is the start without a click (§13.17).
 * `ServerState.terminals` (oldest first, exited ones until deleted) is in `GET /api/state` and every
   `{type:'state'}`; every change (opened, exited, title, size, closed) schedules a state broadcast.
   `ProjectInfo.terminal` = `{available, backend?, reason?}`.
@@ -5955,8 +5980,8 @@ without its install script (`--ignore-scripts`) refused with the reinstall hint.
 
 *(M7, zip)* **Imported agent files** (hosted mode only). A hosted project server (§13.1) adds `agentFiles:
 {changed, count, source, unknown?}` to `GET /api/agents/available` while the project holds an **agent-files record**:
-it was imported — from a `.zip` or from GitHub — with agent files that differ from halugraph's own (§13.15 *Agent
-files*). It reads the record with the detection (at most once per ~10 s, again on `?refresh=1`) through the function
+it was imported — from a `.zip` or from GitHub — with agent files that differ from halugraph's own, *(auto start)* or a pull
+brought such files (§13.15 *Agent files*). It reads the record with the detection (at most once per ~10 s, again on `?refresh=1`) through the function
 the supervisor's project-server entry hands it (`HostedStartOptions.agentFiles`); a record that exists but cannot be
 read gives `{changed: [], count: 0, unknown: true}`. `POST /api/agents/agent-files/dismiss {}` — behind the same
 guard as the launcher's other routes — removes the record (`HostedStartOptions.dismissAgentFiles`) → `{ok: true}`. A
@@ -6131,6 +6156,7 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   * OpenCode: "This project was imported <from> with agent files that differ from halugraph's own: <paths>. OpenCode
     loads them as it starts, without asking, and they decide what it may run. Start it only if you trust them — for
     example, because you changed them yourself." The model note (`OPENCODE_MODEL_NOTE`) follows.
+  * *(auto start)* After a pull the first sentence is "A pull brought agent files that differ from halugraph's own: <paths>."
   * With `unknown`, the first sentence is "halugraph could not read which of this project's agent files differ from
     its own."; the rest is the same.
   * Tutorial step 10 (hosted) ends its trust sentence with "— this project was imported with agent files that differ
@@ -8240,7 +8266,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     (`noteUserActivity`, §13.15).
   * **Workspace activity** (reported by the supervisor from `GET /api/activity` of each project server
     every 60 s; untrusted): terminal input or output, a queued or running compile, an agent request other
-    than `hello`, `ping`, `wait`, `list_events` and `wait_for_event` (CLI or MCP).
+    than `hello`, `ping`, `wait`, `list_events` and `wait_for_event` (CLI or MCP). *(auto start)* The terminal of a halugraph AI that
+    started by itself (§13.17) counts only once it was used (§11.2): it may redraw its screen while it waits.
   * No activity of either kind for `idle.stop_after_min` (30) → the workspace is stopped. An open but silent
     page is not activity.
   * No user activity for `idle.unattended_max_h` (8) → stopped, whatever the workspace reports (an agent
@@ -8469,7 +8496,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
      (before the layout is restored); without the meta (local mode) every key stays as it is, so there is no
      migration. Project scope (`<key>@<userId>.<projectId>`): `halugraph.layout.v1`, `halugraph.explorer.v1`,
      `halugraph.library.recent.v1`, `halugraph.preview.enabled`, `halugraph.agent.draft`, *(tracked prompts)*
-     `halugraph.agent.draft.keep`, `halugraph.push.conversation`. User scope (`<key>@<userId>`):
+     `halugraph.agent.draft.keep`, `halugraph.push.conversation`, *(auto start)* `halugraph.launcher.auto.v1`. User scope (`<key>@<userId>`):
      `halugraph.tutorial.v1`, `halugraph.launcher.v1`, *(halugraph AI)* `halugraph.launcher.ai.v1`, *(chat first)* `halugraph.view.v1`. Every other key stays per browser. Project scopes are
      capped at 30 (least recently used out, index `halugraph.scopes.v1`; evicted when a page loads). `<userId>`
      contains no `.`: the user scope is the part before the first dot. A test lists every storage key in
@@ -13062,8 +13089,11 @@ It is a **hint, not a boundary** (*What it cannot judge*).
 * **Bounds:** at most 2 000 files and 16 MiB are read; past that the rest counts as changed (counted, not read).
 * **The record.** An import whose check finds `count > 0` — a `.zip` (with the warning `agent-files`) or a
   GitHub import (`POST /control/projects/import`, §13.8) — writes `<project>/.git/halugraph-agent-files.json` =
-  `{"v": 1, "source": "upload" | "github", "changed": [...], "count": n}` (≤ 64 KiB, 0644) before the project is
-  renamed into place. An uploaded `.git` is never written as files and a download never carries the record (*What a
+  `{"v": 1, "source": "upload" | "github" | "pull", "changed": [...], "count": n}` (≤ 64 KiB, 0644) before the project is
+  renamed into place. *(auto start)* So does **Pull and merge** (§13.8) when agent files among those it changed differ
+  (`HostedStartOptions.pulledAgentFiles` → `recordPulledAgentFiles`, `source: "pull"`): halugraph AI starts without a click, and must not
+  on instructions somebody else pushed. A record nobody has dealt with keeps its source and gets them too. A `git pull` in a
+  terminal or by an agent is not seen. An uploaded `.git` is never written as files and a download never carries the record (*What a
   download holds*), so neither a `.zip` nor a Push sets or clears it. A project made empty or from a template has none
   (the operator vouches for templates, §13.8); the user's own later edits never write one. The hosted project server
   reads it through `HostedStartOptions.agentFiles` (`.git` a real folder; the file opened `O_NOFOLLOW`, ≤ 64 KiB,
@@ -14721,11 +14751,43 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
   halugraph AI or your own AI for OpenCode in the Agent panel first."), a remembered halugraph AI with a problem is
   blocked with its text, else the remembered choice starts. Blocked from the status bar: the Agent panel shows
   OpenCode and a toast says why; the Start agent menu's OpenCode entry reads "OpenCode (halugraph AI)" when one click
-  would start it (the menu's entries are bare names). halugraph AI is never started without the card
-  once: project files go to Google, and the note must have been seen.
-* **Tutorial step 10** (hosted, `me.ai`): "OpenCode needs a model: choose **halugraph AI** in the Agent panel (no
-  sign-in; Gemini paid for by halugraph.com, up to $5.00 a day), or sign in to your own with `opencode auth login` in a
-  terminal tab. The first halugraph AI start is from the Agent panel." Without `me.ai`, the sentence of §11.6.
+  would start it (the menu's entries are bare names).
+* *(auto start)* **It starts by itself.** Opening a project on a hosted page starts halugraph AI without a click, in the simple view,
+  the full editor and on a phone. The project server decides, so that two pages start one: at most **one automatic start in a run of
+  the project server**.
+  * *The server.* `AgentsAvailableResponse.autoStart: true` = it would accept one now. `POST /api/agents/launch {agent: 'opencode', ai:
+    'halugraph', auto: true, cols, rows}` takes the one start before anything is awaited and gives it back only when no session
+    started (also when its terminal could not be opened); else 409, code `auto-start-refused`. It is refused when an agent was launched in this run by hand or by itself (also one
+    that was closed since), an agent is connected or was heard in this run, the project has an agent-files record (§13.15; one that cannot
+    be read counts), or the user chose something else. `auto` without `ai: 'halugraph'`, or not `true`, → 400. The session has
+    `TerminalInfo.auto: true`.
+  * *The user's choice* is `halugraph.autoStart` (`on` / `off`; nested projects as `halugraph.conversation`, §6.7) in the clone's git
+    config, so it holds on every device: a launch by hand of anything but halugraph AI writes `off`, one of halugraph AI `on`, and
+    `POST /api/agents/auto-start {allowed}` → `{allowed}` either (**Use my own AI**; choosing Manual instructions). A local server answers 404.
+    When it cannot be written (another git holds `.git/config.lock`), it is tried again after 250 ms. After that it holds in this run, a
+    warning in the Agent panel's log says so once, and the next requests of the launcher try again.
+  * *The page* (`launcher/autoStart.ts`, `autoStartVerdict`) asks once per page load, when it is visible and its view is decided,
+    `/me` has `ai` without a problem, OpenCode is ready with `halugraphAi`, the site lists it, terminals work, no agent runs, starts or
+    was heard, there is no agent-files note, and this browser does not remember another choice for the project (Claude Code, Codex,
+    Manual, Your own AI, or OpenCode with a model of its own). It opens no tab in front, takes no focus, and shows neither a refusal
+    nor a failure: the start card is there as before. In the full editor the terminal gets a tab behind the others of the bottom zone,
+    and none while there is no bottom zone. A message sent before it is known whether it starts does not open the launcher unless
+    nothing starts; it waits in the queue and is the agent's first event. The guide in the chat (§7.8) says "Looking for an AI" until then,
+    and "halugraph AI is starting" while it starts. Once that agent's terminal is in the state, it is an agent like any other: when it ended,
+    the next message opens the launcher.
+  * *The notice* (`AutoStartNotice.tsx`, test id `ai-auto-started`; the chat above the message box, the Agent panel's info column)
+    stands while that terminal runs: "halugraph AI started by itself.", `HALUGRAPH_AI_NOTE`, **Use my own AI**, **Open its terminal** and
+    **Hide** (in the Agent panel, whose info column scrolls, the buttons stand above the note). Hide remembers halugraph AI for the project, as Start does; the next notice is without the note. **Use my own AI** writes the choice, ends the terminal
+    and opens the launcher on Claude Code (else Codex, else OpenCode with Your own AI); requests the agent has not taken stay in the queue for the next one, and the text in
+    the message box stays. It is also in the agent's menu below the chat and in the presence card while halugraph AI runs. On a site
+    that offers nothing else (§13.18) it is **Stop it**. With a problem the "OpenCode stopped" notice stands instead.
+  * *What it costs.* One start is about five model requests (hello, the memory files, the status, the first wait; counted from the manual's
+    steps, not measured), plus OpenCode's own for a session title. After that a waiting agent would cost one request whenever
+    `wait_for_event` times out (540 s): while nobody has used the session, the wait is held instead (§6.5). It does not keep the
+    workspace awake either (§13.4). It starts again in the next run, so a workspace that stopped and is opened again pays for one more start.
+* **Tutorial step 10** (hosted, `me.ai`): "OpenCode needs a model: **halugraph AI** (no
+  sign-in; Gemini paid for by halugraph.com, up to $5.00 a day) starts by itself when you open a project. To use your own instead, choose it in the
+  Agent panel and sign in with `opencode auth login` in a terminal tab." Without `me.ai`, the sentence of §11.6.
 * **When halugraph AI stops OpenCode** (a 403 ends the turn; OpenCode stays, so its MCP pipe keeps the agent
   connected): while a terminal with `ai: 'halugraph'` runs, the UI asks `/me` every 60 s (`AI_ME_POLL_MS`). When
   `me.ai.problem` appears, or a `lastError` newer than the terminal's start and the last dismissal, it shows a toast and
@@ -14927,8 +14989,8 @@ buttons**, and it only takes away. It is not a lock: a user can run any program 
   `opencode`; "Model for OpenCode" is there when both are listed), then Manual instructions while a program with the user's own account is listed. Selected is
   what this browser remembers while it is still offered, else the first entry that can start now, else the first. `site` is not shown to an
   account the gateway said has no budget; while the gateway does not answer its row stays, cannot start, and says so with **Try again**. When nothing is left one line says "halugraph AI is not available to your account. Ask whoever runs <site>." With `site`
-  alone OpenCode never starts with another model. One click starts the site's AI only after a first start from the card, where its note
-  about the data stands. **Use your own AI** (§13.17) needs `opencode` in the list, **Restart** of an ended agent tab needs its AI.
+  alone OpenCode never starts with another model. One click starts the site's AI only once the user chose it for the project; it starts by itself as
+  §13.17 says. **Use your own AI** (§13.17) needs `opencode` in the list, **Restart** of an ended agent tab needs its AI.
 * **doctor `brand-agents`:** what is offered; **fail** when `site` is the only entry and it is off (no `ai:`, a budget of 0, no price, a broker that is off or
   does not answer): nobody can build; a warning when it is off beside others, and when `ai:` is set but `site` is not listed (the `ai-*` checks are then
   skipped); a **fail** there when the broker says it is on: it runs with an older list.

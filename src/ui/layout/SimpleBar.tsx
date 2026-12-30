@@ -1,17 +1,20 @@
 /**
  * *(chat first, spec §7.1)* The top bar of the simple view, in place of the menu bar: the project, the parts that can be
- * shown (**Graph**, **Preview**), **Save** and **Compile** once there is something to save or compile, what is wrong with
+ * shown (**Graph**, **Preview**, **Terminal**), **Save** and **Compile** once there is something to save or compile, what is wrong with
  * the connection (this view has no status bar; on a line below the bar where it would not fit), and the way to the full
  * editor.
  */
+import type { MouseEvent, ReactNode } from 'react';
 import { Box, Button, Tooltip, Typography, useMediaQuery } from '@mui/material';
 import HubOutlined from '@mui/icons-material/HubOutlined';
 import OpenInFull from '@mui/icons-material/OpenInFull';
 import PlayCircleOutlined from '@mui/icons-material/PlayCircleOutlined';
+import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import { Lockup, LOCKUP_SHRINKS } from '../components/Logo';
 import { BRAND } from '../brand';
 import { useStore } from '../state/store';
 import { availableParts, compileOffered, useView, type Part } from '../state/view';
+import { hideTerminals, showHiddenTerminals, useTerminalUi } from '../terminal/terminals';
 import { CompileButton, SaveButton } from './MenuBar';
 import { PhoneLayoutButton } from './phone/PhoneLayoutSettings';
 import { ConnectionStatus, statusHoverColor, useConnectionTrouble, useStoppedLine } from './StatusBar';
@@ -22,33 +25,73 @@ const PART_BUTTON: Record<Part, { label: string; Icon: typeof HubOutlined }> = {
 };
 
 /** Only the icon in a narrow window; the button keeps its name. */
-const NARROW = '@media (max-width: 639.98px)';
+const NARROW = '@media (max-width: 799.98px)';
+/** Save, too, is only its icon. */
+const TINY = '@media (max-width: 479.98px)';
 const WORD_SX = { [NARROW]: { display: 'none' } } as const;
 const ICON_SX = { fontSize: '16px !important' } as const;
 
-function PartButton({ part }: { part: Part }) {
-  const on = useView((s) => s.shown.includes(part));
-  const newBuild = useView((s) => part === 'preview' && !on && s.newBuild);
-  const { label, Icon } = PART_BUTTON[part];
+interface ShowButtonProps {
+  id: Part | 'terminal';
+  label: string;
+  Icon: typeof HubOutlined;
+  on: boolean;
+  /** The name and tooltip while something new waits there. */
+  news?: { name: string; tip: string };
+  onClick: (e: MouseEvent<HTMLElement>) => void;
+}
+
+/** Shows or hides one thing of this view: pressed while it is on screen. */
+function ShowButton({ id, label, Icon, on, news, onClick }: ShowButtonProps): ReactNode {
   return (
-    <Tooltip title={newBuild ? 'Your app is ready: show the preview' : `${on ? 'Hide' : 'Show'} the ${label.toLowerCase()}`} describeChild>
+    <Tooltip title={news?.tip ?? `${on ? 'Hide' : 'Show'} the ${label.toLowerCase()}`} describeChild>
       <Button
-        data-testid={`part-${part}`}
+        data-testid={`part-${id}`}
         color="inherit"
         variant="outlined"
-        aria-label={newBuild ? `${label}, new build` : label}
+        aria-label={news?.name ?? label}
         aria-pressed={on}
-        onClick={() => useView.getState().setPart(part, !on)}
+        onClick={onClick}
         sx={{ minWidth: 0, px: 1, gap: 0.5, color: 'text.primary', borderColor: on ? 'primary.main' : 'divider', bgcolor: on ? 'action.selected' : 'transparent' }}
       >
         <Icon sx={ICON_SX} />
         <Box component="span" sx={WORD_SX}>
           {label}
         </Box>
-        {newBuild && <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: 'primary.main', flexShrink: 0 }} />}
+        {news && <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: 'primary.main', flexShrink: 0 }} />}
       </Button>
     </Tooltip>
   );
+}
+
+function PartButton({ part }: { part: Part }) {
+  const on = useView((s) => s.shown.includes(part));
+  const newBuild = useView((s) => part === 'preview' && !on && s.newBuild);
+  const { label, Icon } = PART_BUTTON[part];
+  return (
+    <ShowButton
+      id={part}
+      label={label}
+      Icon={Icon}
+      on={on}
+      {...(newBuild ? { news: { name: `${label}, new build`, tip: 'Your app is ready: show the preview' } } : {})}
+      onClick={() => useView.getState().setPart(part, !on)}
+    />
+  );
+}
+
+/** The terminal is no {@link Part}: nothing of it is remembered, and it has its place below the conversation. */
+function TerminalButton() {
+  const sessions = useStore((s) => (s.server?.terminals?.length ?? 0) > 0);
+  const ended = useTerminalUi((s) => Object.keys(s.ended).length > 0);
+  const on = useTerminalUi((s) => s.onScreen);
+  if (!sessions && !ended) return null;
+  const toggle = (e: MouseEvent<HTMLElement>) => {
+    if (!on) showHiddenTerminals();
+    // a browser that does not focus a pressed button left the keyboard in the terminal
+    else if (hideTerminals()) e.currentTarget.focus();
+  };
+  return <ShowButton id="terminal" label="Terminal" Icon={TerminalOutlined} on={on} onClick={toggle} />;
 }
 
 export function SimpleBar() {
@@ -107,10 +150,11 @@ export function SimpleBar() {
         </Typography>
         <Box sx={{ flex: 1 }} />
         {!below && note}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0, '@media (max-width: 479.98px)': { gap: 0.5 } }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0, [TINY]: { gap: 0.5 } }}>
           {offered('graph') && <PartButton part="graph" />}
           {offered('preview') && <PartButton part="preview" />}
-          {(available.includes('graph') || toSave) && <SaveButton />}
+          <TerminalButton />
+          {(available.includes('graph') || toSave) && <SaveButton iconOnly={TINY} />}
           {compile && <CompileButton />}
           <PhoneLayoutButton />
           <Tooltip title="All panels and menus" describeChild>

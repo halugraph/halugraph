@@ -290,7 +290,7 @@ export function asAgentFilesInfo(v: unknown): AgentFilesInfo | null {
   if (count === undefined) return null;
   const changed = texts(v.changed);
   const out: AgentFilesInfo = { changed, count: Math.max(count, changed.length) };
-  if (v.source === 'upload' || v.source === 'github') out.source = v.source;
+  if (v.source === 'upload' || v.source === 'github' || v.source === 'pull') out.source = v.source;
   if (v.unknown === true) out.unknown = true;
   return out;
 }

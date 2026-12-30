@@ -768,6 +768,22 @@ export interface AgentsAvailableResponse {
    * (OpenCode for `opencode` or `site`), and `POST /api/agents/launch` refuses the others.
    */
   offered?: OfferedAi[];
+  /**
+   * *(auto start, spec §13.17)* Hosted only: `POST /api/agents/launch` with `auto: true` would be accepted now. Absent: this server
+   * does not start halugraph AI by itself (an older one, a local one, or the reasons listed there); the page then never asks.
+   */
+  autoStart?: true;
+}
+/**
+ * *(auto start, spec §13.17)* POST /api/agents/auto-start (UI, hosted only; the launcher's guard): whether halugraph AI may start by
+ * itself in this project, kept in the clone's git config, so that it holds for every browser of the user. A launch sets it too:
+ * halugraph AI by hand → true, anything else → false. A local server answers 404.
+ */
+export interface AutoStartRequest {
+  allowed: boolean;
+}
+export interface AutoStartResponse {
+  allowed: boolean;
 }
 /**
  * *(M7, zip; spec §13.15 Agent files)* Agent files (settings, MCP configuration, rules, instructions, the procedures and
@@ -779,7 +795,8 @@ export interface AgentsAvailableResponse {
 export interface AgentFilesInfo {
   changed: string[];
   count: number;
-  source?: 'upload' | 'github';
+  /** `pull`: *(auto start)* a pull brought them. */
+  source?: 'upload' | 'github' | 'pull';
   unknown?: true;
 }
 /**
@@ -809,6 +826,12 @@ export interface AgentLaunchRequest {
    * this project server has no halugraph AI (`AgentCliInfo.halugraphAi` absent) or the default shell is not POSIX.
    */
   ai?: 'halugraph';
+  /**
+   * *(auto start, spec §13.17)* The page starts halugraph AI by itself, nobody clicked. Only with `ai: 'halugraph'` (else 400). At most
+   * one is accepted in a run of the project server; 409 (code `auto-start-refused`) when an agent was launched or heard in this
+   * run, the project has an agent-files note, or the user chose something else for it.
+   */
+  auto?: true;
 }
 export interface AgentLaunchResponse {
   terminal: TerminalInfo;

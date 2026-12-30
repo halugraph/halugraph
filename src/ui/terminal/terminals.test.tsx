@@ -4,7 +4,7 @@ import type { DockviewApi } from 'dockview-react';
 import type { AgentCli, ServerState, TerminalInfo } from '../../shared/types';
 import { ApiRequestError } from '../api/client';
 import { Workbench } from '../layout/Workbench';
-import { terminalPanelOptions } from '../layout/placement';
+import { terminalPanelOptions, terminalPosition } from '../layout/placement';
 import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { resetViewForTests, useView } from '../state/view';
@@ -19,6 +19,7 @@ import {
   closeTerminal,
   displayTitle,
   launchAgentTerminal,
+  launchQuietly,
   newSessionSize,
   newTerminal,
   noteTerminalSize,
@@ -429,6 +430,32 @@ describe('openTerminal event (the launcher)', () => {
     await act(async () => void (opened = await launchAgentTerminal('opencode', undefined, (r) => answers.push(r))));
     expect(opened).toMatchObject({ id: 'a7' });
     expect(answers).toEqual([{ terminal: expect.objectContaining({ id: 'a7' }), firstPrompt: false }]);
+  });
+
+  it('*(auto start)* launchQuietly: no tab in front, no focus, no word about a refusal', async () => {
+    await renderWorkbench();
+    setState([]);
+    const before = dock().activePanel?.id;
+    const auto = info('a8', { kind: 'agent', agent: 'opencode', ai: 'halugraph', auto: true, title: 'OpenCode · halugraph AI' });
+    fakeApi.launchAgent.mockResolvedValueOnce({ terminal: auto, ai: 'halugraph' });
+    await act(async () => expect(await launchQuietly()).toEqual(auto));
+    expect(fakeApi.launchAgent).toHaveBeenLastCalledWith({ agent: 'opencode', ai: 'halugraph', auto: true, cols: expect.any(Number), rows: expect.any(Number) });
+    // its tab is behind the ones of the bottom zone
+    setState([auto]);
+    expect([tabIds(), dock().getPanel('terminal:a8')?.api.isActive, dock().activePanel?.id]).toEqual([['terminal:a8'], false, before]);
+    setState([]);
+    // without a bottom zone it makes no room for itself
+    for (let at = terminalPosition(dock()).position; at?.direction === 'within'; at = terminalPosition(dock()).position) {
+      const id = (at as { referencePanel: string }).referencePanel;
+      act(() => dock().getPanel(id)!.api.close());
+    }
+    setState([auto]);
+    expect(tabIds()).toEqual([]);
+    fakeApi.launchAgent.mockRejectedValueOnce(new ApiRequestError(409, { error: 'no' }));
+    await act(async () => expect(await launchQuietly()).toBeNull());
+    expect(useUi.getState().toasts).toEqual([]);
+    act(() => void showTerminal('a8'));
+    expect(dock().activePanel?.id).toBe('terminal:a8');
   });
 
   it('*(chat first)* outside the full editor OpenCode gets no tab, unless its first prompt has to be typed there', async () => {
