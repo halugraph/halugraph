@@ -149,6 +149,9 @@ progress notification — so `PROGRESS_INTERVAL_MS` (15 s) stays at most 30 s (a
 event goes back to the queue). The seeded `opencode.json` sets `timeout: 600000` and reports 600 through
 `environment` → 540 s; a hand-written config without the variable → 50 s, under the 60 s default even without
 progress. OpenCode has no gap like that of older Codex versions: it cancels what it gives up on.
+*(auto start)* While a halugraph AI that started by itself is unused (`McpServices.autoUnused`), `opencode`'s wait with a progress token
+is held for `UNUSED_WAIT_MS` (24 h) instead: each `timeout` would cost the site a model request. Typing
+into its terminal (`McpServices.onAutoUsed`) gives the open wait its cap back.
 
 ## Resources (`resources.ts`)
 

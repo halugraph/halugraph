@@ -30,6 +30,8 @@ export interface AgentLineInput {
   /** An agent's terminal is running: the name of the agent in it. */
   terminalName: string | null;
   place: AgentPlace;
+  /** *(auto start)* halugraph AI is being started by itself, or was a moment ago: its name. */
+  autoStarting?: string;
   openQuestion: boolean;
   openTasks: readonly AgentTask[];
   statuses: readonly StatusEntry[];
@@ -43,6 +45,7 @@ export function agentLine(s: AgentLineInput): AgentLineView {
   if (phase === 'failed') return { state: 'failed', text: `${launched} did not start` };
   if (phase === 'exited') return { state: 'failed', text: `${launched} stopped before it connected`, action: 'terminal' };
   const kind = presenceOf(s.agent);
+  if (s.autoStarting && kind === 'none') return { state: 'launching', text: `Starting ${s.autoStarting}…`, ...(s.place === 'starting' ? { action: 'terminal' as const } : {}) };
   const name = s.agent?.name?.trim() || s.terminalName || 'The agent';
   const seen = Date.parse(s.agent?.lastSeen ?? '');
   if (s.place === 'starting' && kind === 'none') {

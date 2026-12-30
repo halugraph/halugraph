@@ -132,7 +132,13 @@ the app — no separate terminal window, no commands to copy.
   choice starts. Blocked from the status bar: the Agent panel shows OpenCode and a toast (title "Start the agent")
   says why (`startOpenCodeOneClick()`); the Start agent menu's OpenCode entry reads "OpenCode (halugraph AI)"
   (`HALUGRAPH_AI_STATUS_LABEL`) when one click would start it — the menu's other entries are bare names too.
-  halugraph AI is never started without the card once.
+* *(auto start, spec §13.17)* **halugraph AI starts by itself** when a project is opened (`autoStart.ts`, mounted by `App.tsx`:
+  `useAutoStartWatch`). `autoStartVerdict` (pure) says start, no, or wait; one try per page load; the project server decides
+  (`AgentLaunchRequest.auto`), and a refusal or failure is silent. It is no `pending` launch: every page sees a terminal with
+  `TerminalInfo.auto`. `autoStartState.ts` holds the phase for `startAgent` (busy while the server is asked) `offerConnect` and the chat's guide (they wait until it is known), and `coming`, the
+  terminal this page started, until the state has it.
+  `AutoStartNotice.tsx` (test ids `ai-auto-started`, `ai-auto-started-note`): the notice with **Use my own AI** (`switchFromAuto`; **Stop
+  it** where nothing else is offered) and **Hide** (`halugraph.launcher.auto.v1`, project scope). Tests: `autoStart.test.tsx`, `e2e/cloud/cloud-ai-autostart.spec.ts`.
 * *(halugraph AI)* **When it stops OpenCode** (`AiStoppedNotice.tsx`): while a terminal with `ai: 'halugraph'` runs,
   the UI asks `/me` every 60 s (`AI_ME_POLL_MS`, `../cloud/usage.ts`). `useAiStoppedWatch()` is mounted once by
   `App.tsx` (the toast, once per notice: id `ai-stopped:<key>`, `persist`); `<AiStoppedNotice />` (test id

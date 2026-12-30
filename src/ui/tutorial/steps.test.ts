@@ -182,7 +182,7 @@ describe('the tutorial steps (spec §7.8)', () => {
   });
 
   // *(halugraph AI, spec §13.17 The launcher)* hosted step 10 with `me.ai`
-  it('(halugraph AI) hosted with me.ai: OpenCode needs a model — halugraph AI in the Agent panel (no sign-in, the budget), or your own with `opencode auth login`; without me.ai, and locally, unchanged', async () => {
+  it('(halugraph AI) hosted with me.ai: OpenCode needs a model — halugraph AI starts by itself (no sign-in, the budget), or your own with `opencode auth login`; without me.ai, and locally, unchanged', async () => {
     const { makeCloudMe, makeHosted } = await import('../test/fixtures');
     const { resetCloudMeForTests, useCloudMe } = await import('../cloud/usage');
     const s = step('agent');
@@ -190,7 +190,7 @@ describe('the tutorial steps (spec §7.8)', () => {
     const hosted = makeProject({ root: '/home/artist/projects/my-synth', platform: 'linux', hosted: makeHosted(), terminal: { available: true } });
     const local = makeProject({ root: '/tmp/my project', terminal: { available: true } });
     const site = window.location.hostname;
-    const AI_SENTENCE = `OpenCode needs a model: choose **halugraph AI** in the Agent panel (no sign-in; Gemini paid for by ${site}, up to $5.00 a day), or sign in to your own with \`opencode auth login\` in a terminal tab. The first halugraph AI start is from the Agent panel.`;
+    const AI_SENTENCE = `OpenCode needs a model: **halugraph AI** (no sign-in; Gemini paid for by ${site}, up to $5.00 a day) starts by itself when you open a project. To use your own instead, choose it in the Agent panel and sign in with \`opencode auth login\` in a terminal tab.`;
     const TODAY = 'OpenCode asks nothing, but it needs a model: sign in with `opencode auth login` in a terminal tab first.';
     try {
       resetCloudMeForTests();

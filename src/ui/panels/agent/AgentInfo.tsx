@@ -17,6 +17,8 @@ import { AgentTerminalButton } from '../../launcher/AgentLauncher';
 import { dialogKind, presenceOf, tasksLine, waitingDialogs } from '../../state/selectors';
 import { useUi } from '../../state/ui';
 import { monoFont } from '../../theme';
+import { switchFromAuto, useAutoNoticeShown, useHalugraphAiTerminal, useOwnAiOffer } from '../../launcher/AutoStartNotice';
+import { BRAND } from '../../brand';
 import { TransportNote, shownTransport } from './transport';
 
 function SectionTitle({ children, id }: { children: string; id?: string }) {
@@ -28,19 +30,24 @@ function SectionTitle({ children, id }: { children: string; id?: string }) {
 }
 
 /** Presence header: colored dot + who + what it is doing + last seen + queued requests. */
-export function PresenceCard({ agent, pendingEvents, openTasks = [], now, onToggleHelp, helpOpen }: { agent: AgentPresence | null | undefined; pendingEvents: number; openTasks?: readonly AgentTask[]; now: number; onToggleHelp?: () => void; helpOpen?: boolean }) {
+export function PresenceCard({ agent, pendingEvents, openTasks = [], now, starting = false, onToggleHelp, helpOpen }: { agent: AgentPresence | null | undefined; pendingEvents: number; openTasks?: readonly AgentTask[]; now: number; /** *(auto start)* halugraph AI is on its way. */ starting?: boolean; onToggleHelp?: () => void; helpOpen?: boolean }) {
   const kind = presenceOf(agent);
   const name = agent?.name?.trim() || 'Agent';
-  const title = kind === 'none' ? 'No agent connected' : kind === 'waiting' ? `${name} is ready` : `${name} is working`;
+  const title = kind === 'none' ? (starting ? `${BRAND.aiName} is starting` : 'No agent connected') : kind === 'waiting' ? `${name} is ready` : `${name} is working`;
   const sub =
     kind === 'none'
-      ? 'Start one below to compile and chat.'
+      ? starting
+        ? 'Messages and compiles wait until it is connected.'
+        : 'Start one below to compile and chat.'
       : kind === 'waiting'
         ? openTasks.length > 0
           ? `Ready to talk — ${tasksLine(openTasks, openTasks.some((t) => t.state === 'blocked') ? ' in the background' : ' running in the background')}.`
           : 'Waiting for work — compile or send a message.'
         : 'Busy with a request; new ones wait in the queue.';
-  const color = kind === 'waiting' ? 'success.main' : kind === 'connected' ? 'info.main' : 'text.disabled';
+  const siteAi = useHalugraphAiTerminal();
+  const own = useOwnAiOffer();
+  const notice = useAutoNoticeShown();
+  const color = kind === 'waiting' ? 'success.main' : kind === 'connected' || starting ? 'info.main' : 'text.disabled';
   const seen = agent?.lastSeen ? timeAgo(agent.lastSeen, now) : '';
   const transport = shownTransport(agent);
   return (
@@ -100,6 +107,11 @@ export function PresenceCard({ agent, pendingEvents, openTasks = [], now, onTogg
           {onToggleHelp && kind !== 'none' && (
             <Button size="small" onClick={onToggleHelp}>
               {helpOpen ? 'Hide connection help' : 'How to connect'}
+            </Button>
+          )}
+          {siteAi && !notice && kind !== 'none' && (
+            <Button size="small" onClick={() => void switchFromAuto(siteAi.id, own)}>
+              {own.label}
             </Button>
           )}
         </Box>

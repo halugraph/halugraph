@@ -67,12 +67,13 @@ again** the next time, if the [conversation is stored](agent.md#what-is-stored) 
 
 * **Graph** and **Preview** in the top bar show or hide the graph (with the Inspector) and your app. The buttons appear once
   there is something to show. The first build shows the Preview by itself.
+* **Terminal** beside them shows or hides the terminal below the chat, once there is one. What runs in it goes on while it is hidden.
 * **Save** and **Compile** are there as soon as they are useful. The keys of the full editor work here too.
 * **Full editor** brings all panels and menus back, arranged as you left them.
 
 A window narrower than 768 pixels gets the [phone layout](#on-a-phone) unless you turned that off. With it off, a narrow window shows one of the two at a time. If your first build is ready while you look at the graph there, the
 **Preview** button gets a dot. Your terminals keep running while the simple view hides them:
-`` Ctrl+` `` shows the last one, and the full editor has them all. Switching between the simple view and the full editor
+**Terminal** or `` Ctrl+` `` shows the last one, and the full editor has them all. Switching between the simple view and the full editor
 starts the app in the Preview again; so does a change to or from the phone layout, and with that off a window that gets narrower than 640 pixels.
 
 This view has no status bar and no bell. The agent's questions are part of the conversation: answer them there. Its
@@ -312,7 +313,7 @@ terminal** shows it. See [The AI agent](agent.md) and
 Real terminals in your project folder, as tabs in the bottom area (**View → Terminal**, `` Ctrl+` ``;
 another one with `` Ctrl+Shift+` ``). They run your shell — on Windows Git Bash — and the agent when you
 start it from halugraph. While a terminal has the keyboard every key goes to it, so `` Ctrl+` `` takes
-you back. Right-click for copy, paste, find and *Screen reader mode*; links in the output open, and
+you back. **Hide**, at the right of the tabs, puts it away while it runs on; `` Ctrl+` `` shows it again. Right-click for copy, paste, find and *Screen reader mode*; links in the output open, and
 project paths open their graph or node type. Terminals keep running when you reload the page and end
 when halugraph stops. See [Terminal and agent launcher](terminal-and-agents.md).
 

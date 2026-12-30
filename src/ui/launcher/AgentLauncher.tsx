@@ -124,7 +124,7 @@ const CHOICE_LOOK: Record<LauncherChoice, { icon: SvgIconComponent; /** null: th
 };
 
 /** A note written with a `**bold lead:**` and `` `code` `` (halugraph's own texts, e.g. `OPENCODE_MODEL_NOTE`). */
-function NoteText({ text }: { text: string }) {
+export function NoteText({ text }: { text: string }) {
   const m = /^\*\*(.+?)\*\*\s*([\s\S]*)$/.exec(text);
   if (!m) return <InlineCodeText text={text} />;
   return (

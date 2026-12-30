@@ -203,6 +203,7 @@ describe('api client — URLs, methods, bodies', () => {
     { name: 'agentsAvailable', call: (a) => a.agentsAvailable(), method: 'GET', url: '/api/agents/available' },
     // *(M7, zip; spec §11.6)* Hide this note (hosted servers only; a local one answers 404)
     { name: 'agentFilesDismiss', call: (a) => a.agentFilesDismiss(), method: 'POST', url: '/api/agents/agent-files/dismiss', body: {} },
+    { name: 'setAutoStart', call: (a) => a.setAutoStart({ allowed: false }), method: 'POST', url: '/api/agents/auto-start', body: { allowed: false } },
     {
       name: 'launchAgent',
       call: (a) => a.launchAgent({ agent: 'codex', cols: 80, rows: 24 }),
@@ -268,6 +269,7 @@ describe('api client — terminal token (M5, spec §11)', () => {
     ['deleteTerminal', (a) => a.deleteTerminal('t1')],
     ['agentsAvailable', (a) => a.agentsAvailable()],
     ['agentFilesDismiss', (a) => a.agentFilesDismiss()],
+    ['setAutoStart', (a) => a.setAutoStart({ allowed: true })],
     ['launchAgent', (a) => a.launchAgent({ agent: 'claude', cols: 80, rows: 24 })],
   ];
 

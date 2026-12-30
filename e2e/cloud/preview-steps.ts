@@ -58,6 +58,13 @@ export async function project(alice: CloudApiSession, slug: string): Promise<{ i
   return p;
 }
 
+/** *(auto start, spec §13.17)* The project's owner chose something else before: halugraph AI does not start by itself there. */
+export async function noAutoStart(s: CloudApiSession, slug: string): Promise<void> {
+  const { terminalToken } = await s.openProject(slug);
+  const r = await s.post(`/${s.login}/${slug}/api/agents/auto-start`, { allowed: false }, { 'x-halugraph-terminal-token': terminalToken });
+  expect([r.status, r.json()], r.text).toEqual([200, { allowed: false }]);
+}
+
 /** The preview id of a preview base URL (`http://<id>.<domain>:<port>/preview/`). */
 export const previewIdOf = (previewBaseUrl: string) => new URL(previewBaseUrl).hostname.split('.')[0];
 

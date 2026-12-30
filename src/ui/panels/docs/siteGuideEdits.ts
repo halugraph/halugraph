@@ -250,6 +250,11 @@ export const ONLY_SITE_AI: GuideEdits = {
     [/, or open a terminal tab\s+\(`` Ctrl\+Shift\+` ``\) and run `claude` there yourself[\s\S]*?(?=^Sign-ins are kept)/m, '. There is nothing\nto sign in to: halugraph.com pays for **halugraph AI** ([below](#halugraph-ai)).\n\n'],
     [/^Sign-ins are kept in your workspace[\s\S]*?\n\n/m, ''],
     [/ You can still use your own AI\."/, '"'],
+    [
+      /^\* \*\*Use my own AI\.\*\*[\s\S]*?(?=^\* )/m,
+      '* **Stop it.** The chat and the **Agent** panel say when halugraph AI started by itself, and what goes where. **Stop it** ends it there, and it\n  does not start by itself in this project again until you start it by hand.\n',
+    ],
+    [/you chose another AI for the project, today's/, "today's"],
     [/ Start a new session\s+\(\/new\) to send less, or use your own AI\."/, ' Start a new session (/new) to send less."'],
   ],
 };

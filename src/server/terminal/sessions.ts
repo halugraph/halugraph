@@ -40,6 +40,10 @@
  *  - *(halugraph AI, spec §11.6, §13.17)* `CreateSessionOptions.ai` → `TerminalInfo.ai` (kept for the session's whole
  *    life, also after its exit: the tab's Restart starts it the same way); `defaultShellKind()` — the shell a session
  *    without one runs (the launcher refuses a halugraph AI launch from a shell that is not POSIX).
+ *  - *(auto start, spec §13.4, §13.17)* `CreateSessionOptions.auto` → `TerminalInfo.auto`. While nobody has used such a session,
+ *    its output does not count for `TerminalManager.lastIoAt()`: a waiting agent that redraws its screen must not keep a
+ *    workspace awake. Typed input (`isTerminalReply` is not) or `autoUsed()` (an event for the agent) ends that for good, and `'used'`
+ *    says so once.
  *
  * *(tracked prompts, spec §6.7)* The environment names the session (`HALUGRAPH_TERMINAL`), and `'exited'` (its id) says
  * that its shell ended: the bridge then knows that the command-line agent in it is gone.
@@ -117,6 +121,8 @@ export interface CreateSessionOptions {
   initialCommand?: string | ((shell: ResolvedShell) => string);
   /** *(halugraph AI, spec §11.6, §13.17)* OpenCode started with halugraph AI (`TerminalInfo.ai`; the launcher sets it). */
   ai?: 'halugraph';
+  /** *(auto start, spec §13.17)* It started by itself (`TerminalInfo.auto`). */
+  auto?: true;
 }
 
 export interface TerminalManagerOptions {
@@ -147,6 +153,15 @@ export interface TerminalManagerOptions {
   treeKill?: (pid: number) => Promise<void>;
   /** *(M7)* Clock of `lastIoAt` (default Date.now). */
   now?: () => number;
+}
+
+/**
+ * *(auto start)* Is this input only what a terminal answers by itself (device attributes, cursor position, mode, colour and
+ * version reports, focus in / out), so that nobody typed?
+ */
+export function isTerminalReply(data: Buffer | string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /^(?:\x1b\[[?>=]?[\d;]*(?:\$y|[cnRtuy])|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[P_][^\x1b]*\x1b\\)+$/.test(data.toString());
 }
 
 /** A positive integer within 1…1000, else a StoreError 400. */
@@ -222,23 +237,28 @@ export class TerminalSession {
   private readonly treeKill: (pid: number) => Promise<void>;
   private readonly now: () => number;
   private readonly onIo: (at: number) => void;
+  private readonly onUse: () => void;
   /** When `lastIoAt` was last stamped (ms; -Infinity: never). */
   private ioStampMs = -Infinity;
+  /** *(auto start)* It started by itself and nobody has used it yet. */
+  unused: boolean;
 
   constructor(
     id: string,
     shell: ResolvedShell,
     pty: PtyProcess,
     info: TerminalInfo,
-    opts: { replayBytes: number; onChange: () => void; platform: NodeJS.Platform; initialCommand?: string; treeKill?: (pid: number) => Promise<void>; now?: () => number; onIo?: (at: number) => void },
+    opts: { replayBytes: number; onChange: () => void; platform: NodeJS.Platform; initialCommand?: string; treeKill?: (pid: number) => Promise<void>; now?: () => number; onIo?: (at: number) => void; onUse?: () => void },
   ) {
     this.id = id;
     this.treeKill = opts.treeKill ?? taskkillTree;
     this.now = opts.now ?? Date.now;
     this.onIo = opts.onIo ?? (() => undefined);
+    this.onUse = opts.onUse ?? (() => undefined);
     this.shell = shell;
     this.pty = pty;
     this.data = info;
+    this.unused = info.auto === true;
     this.replay = new ReplayBuffer(opts.replayBytes);
     this.onChange = opts.onChange;
     this.platform = opts.platform;
@@ -295,7 +315,15 @@ export class TerminalSession {
     if (now - this.ioStampMs < IO_STAMP_MS) return;
     this.ioStampMs = now;
     this.data.lastIoAt = new Date(now).toISOString();
-    this.onIo(now);
+    if (!this.unused) this.onIo(now);
+  }
+
+  /** *(auto start)* Somebody uses it now: its input and output count from here on. */
+  use(): void {
+    if (!this.unused) return;
+    this.unused = false;
+    this.ioStampMs = -Infinity;
+    this.onUse();
   }
 
   private onOutput(raw: Buffer): void {
@@ -421,6 +449,7 @@ export class TerminalSession {
   /** Bytes typed by a client. */
   input(data: Buffer | string): void {
     if (this.running && !this.killing && data.length) {
+      if (this.unused && !isTerminalReply(data)) this.use();
       this.noteIo();
       this.pty.write(data);
     }
@@ -639,6 +668,7 @@ export class TerminalManager extends EventEmitter {
     };
     if (opts.agent) info.agent = opts.agent;
     if (opts.ai === 'halugraph') info.ai = 'halugraph';
+    if (opts.auto) info.auto = true;
     const initialCommand = typeof opts.initialCommand === 'function' ? opts.initialCommand(shell) : opts.initialCommand;
     const session = new TerminalSession(id, shell, pty, info, {
       replayBytes: this.opts.replayBytes ?? REPLAY_BYTES,
@@ -650,6 +680,7 @@ export class TerminalManager extends EventEmitter {
       onIo: (at) => {
         if (this.lastIoMs === null || at > this.lastIoMs) this.lastIoMs = at;
       },
+      onUse: () => this.emit('used'),
     });
     this.sessions.set(id, session);
     void session.whenExited().then(() => {
@@ -659,6 +690,16 @@ export class TerminalManager extends EventEmitter {
     this.registerWithReaper(session);
     this.emit('change');
     return session.info();
+  }
+
+  /** *(auto start)* A session that started by itself runs, and nobody has used it. */
+  autoUnused(): boolean {
+    return [...this.sessions.values()].some((s) => s.unused && s.running);
+  }
+
+  /** *(auto start)* Something is there for the agent: sessions that started by themselves count as used. */
+  autoUsed(): void {
+    for (const s of this.sessions.values()) s.use();
   }
 
   /** Hand the shell's pid to the reaper once known (node-pty 1.2-beta: 0 right after spawn); forget it at the exit. */

@@ -40,7 +40,7 @@ const STRINGS: [string, string[], string][] = [
   ['server/platform.ts', ['Start halugraph with a port'], 'the program on one’s own computer'],
   ['server/terminal/config.ts', ['--allow-remote-terminal'], 'the program on one’s own computer'],
   ['server/terminal/pyhelper.ts', ['import os'], 'code'],
-  ['server/terminal/agents.ts', ['Restart halugraph from', 'halugraph needs', 'versions halugraph was', "if halugraph's tools", 'was checked with releases', 'before halugraph supported', 'halugraph starts', '· halugraph AI', 'halugraph AI is', 'halugraph AI exists', 'halugraph AI starts', '"ai"'], '`said` and `say` where they are sent'],
+  ['server/terminal/agents.ts', ['Restart halugraph from', 'halugraph needs', 'versions halugraph was', "if halugraph's tools", 'was checked with releases', 'before halugraph supported', 'halugraph starts', '· halugraph AI', 'halugraph AI is', 'halugraph AI exists', 'halugraph AI starts', 'halugraph AI does not start by itself', '"ai"'], '`said` and `say` where they are sent'],
   ['server/siteWords.ts', ['The user knows halugraph as'], 'what the agent is told'],
   ['shared/cloudNames.ts', ['low on disk space'], '`diskRefusal` takes `say`'],
   ['shared/conversation.ts', ['Written by halugraph', '[cut by halugraph]'], 'in the stored file; `sayTail` where it is shown'],

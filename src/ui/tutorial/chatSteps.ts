@@ -25,6 +25,8 @@ export interface GuideFacts {
   server: ServerState | null;
   /** An agent was started here and has not said hello yet. */
   launching: boolean;
+  /** *(auto start)* halugraph AI is starting by itself; `maybe`: this page does not know yet whether it does. */
+  auto?: 'yes' | 'maybe';
   /** The plain chat, not the panel of the full editor. */
   chat: boolean;
   /** The user sees a graph, so a question can refer to it. */
@@ -73,10 +75,17 @@ const reachable = (server: ServerState | null) => connected(server) || agentTerm
 
 const OPENS_BELOW = ': the line below the message box opens that.';
 
-/** An agent's terminal runs and the agent has not said hello, also after a reload: null when it is not so. */
-function startingCard({ server, launching, chat }: GuideFacts): Partial<GuideCardView> | null {
-  if (launching || connected(server) || agentPlace(server?.agent, server?.terminals) !== 'starting') return null;
-  const agent = agentTerminals(server?.terminals).find((t) => t.running)?.agent;
+const AUTO_STARTING: Partial<GuideCardView> = { title: `${BRAND.aiName} is starting`, body: 'It needs a moment. Messages wait until it is connected.' };
+
+/** An agent's terminal runs and the agent has not said hello, or is about to, also after a reload: null when it is not so. */
+function startingCard({ server, launching, chat, auto }: GuideFacts): Partial<GuideCardView> | null {
+  if (launching || connected(server)) return null;
+  if (auto === 'yes') return AUTO_STARTING;
+  if (agentPlace(server?.agent, server?.terminals) !== 'starting')
+    return auto === 'maybe' && !reachable(server) ? { title: 'Looking for an AI', body: 'This takes a moment. Messages wait until one is connected.' } : null;
+  const terminal = agentTerminals(server?.terminals).find((t) => t.running);
+  const agent = terminal?.agent;
+  if (terminal?.auto) return AUTO_STARTING;
   return {
     title: `${agent ? AGENT_LABEL[agent] : 'The AI'} is starting`,
     body: `It may be asking something in its terminal${chat ? OPENS_BELOW : '.'} Messages wait until it is connected.`,
@@ -230,7 +239,7 @@ export const CHAT_STEPS: readonly ChatStep[] = [
     advanceWhen: (s, events) => events.compileRequested > 0 && reachable(s.server),
     allowNext: true,
     now: (facts) =>
-      reachable(facts.server)
+      reachable(facts.server) || (facts.auto && !facts.launching)
         ? { ideas: ask(facts, 'Change something small and show me what changed') }
         : { body: 'No AI is connected, so a build would wait. Choose one first.', launcher: true },
   },

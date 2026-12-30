@@ -108,7 +108,7 @@ import { attachTerminalWebSocket, type TerminalAccess, type TerminalRoutePlugin,
 import { TerminalManager } from './terminal/sessions';
 import { createTerminalToken } from './terminal/token';
 import { attachWebSocket, type WsHub } from './ws';
-import { siteNames } from './siteWords';
+import { say, siteNames } from './siteWords';
 
 export const DEFAULT_PORT = 4747;
 export const DEFAULT_HOST = '127.0.0.1';
@@ -151,6 +151,8 @@ export interface HostedStartOptions {
   agentFiles?: (root: string) => Promise<AgentFilesInfo | null>;
   /** *(M7, zip)* Removes the record (Hide this note: `POST /api/agents/agent-files/dismiss`). */
   dismissAgentFiles?: (root: string) => Promise<void>;
+  /** *(auto start, spec §13.15 Agent files)* A pull changed these files: writes the record when agent files are among them. */
+  pulledAgentFiles?: (root: string, paths: readonly string[]) => Promise<void>;
   /**
    * *(agent compiles, spec §5.6, §13.5)* The hosted disk gate of the agent's compile requests: called once per
    * `POST /api/compile/request` / MCP `compile_request` (after the turn checks, before anything is allocated or copied).
@@ -760,12 +762,14 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   // one implementation of the agent operations for the HTTP routes and the MCP tools
   const ops = createAgentOps({ root, store, compiles, bridge, info, agentCompileGate: hosted?.agentCompileGate, conversation });
   // *(M7)* push / pull (spec §13.8) and the activity the cloud supervisor reads (§13.4)
+  const pulledAgentFiles = hosted?.pulledAgentFiles;
   const gitRemote = new GitRemoteService({
     root,
     store,
     git: opts.git,
     hosted: hostedInfo,
     onChange: refreshGit,
+    ...(pulledAgentFiles ? { pulled: (paths) => pulledAgentFiles(root, paths) } : {}),
     log: (text, level) => bridge.log({ source: 'server', level, text }),
   });
   // *(installers)* a desktop server's idle stop reads this activity with its own (injected) clock
@@ -785,6 +789,16 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
         hosted: true,
         ...(hosted.ai ? { halugraphAi: hosted.ai } : {}),
         ...(hosted.agents ? { offer: hosted.agents } : {}),
+        autoStart: {
+          agentSeen: () => bridge.presence().connected || bridge.presence().lastSeen !== undefined,
+          allowed: () => git.autoStartAllowed(),
+          setAllowed: (allowed) => git.setAutoStartAllowed(allowed),
+          started: () => void (bridge.pendingEvents > 0 && terminals.autoUsed()),
+          notWritten: (err) => {
+            const why = err instanceof Error ? err.message : String(err);
+            bridge.log({ source: 'server', level: 'warning', text: say`Your choice of AI could not be written to this project's git configuration (${why}). It holds until halugraph is started again; halugraph goes on trying to write it.` });
+          },
+        },
         ...(readAgentFiles ? { agentFiles: () => readAgentFiles(root) } : {}),
         ...(dismissAgentFiles ? { dismissAgentFiles: () => dismissAgentFiles(root) } : {}),
       })
@@ -830,7 +844,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   // terminal sessions: only on the main TCP server — never the agent socket, never the preview origin
   const terminalWs: TerminalWs = attachTerminalWebSocket(tcp, { access: terminalAccess, security });
   // the MCP endpoint (spec §6.5): the agent socket / named pipe and TCP — never the preview origin
-  const mcp: McpHub = createMcpHub({ services: { root, info, bridge, store, compiles, ops, agentActivity }, security, ...opts.mcp });
+  const mcp: McpHub = createMcpHub({ services: { root, info, bridge, store, compiles, ops, agentActivity, autoUnused: () => terminals.autoUnused(), onAutoUsed: (fn) => (terminals.on('used', fn), () => void terminals.off('used', fn)) }, security, ...opts.mcp });
   mcp.attach(tcp, 'tcp');
   mcp.attach(unix, 'socket');
   let watcher: ProjectWatcher | null = null;
@@ -886,6 +900,8 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       void uncommitted.refresh();
     };
     bridge.on('change', () => hub.scheduleState());
+    // *(auto start, spec §13.4)* a message, an answer or a compile for the agent: a session that started by itself is used now
+    bridge.on('enqueued', () => terminals.autoUsed());
     bridge.on('notification', (notification: NotificationEntry) => hub.broadcast({ type: 'notification', notification }));
     bridge.on('log', (entry: LogEntry) => mcp.log(entry));
     compiles.on('change', (compile: CompileRecord) => {

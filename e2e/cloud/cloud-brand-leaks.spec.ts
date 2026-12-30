@@ -6,6 +6,7 @@
  */
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 import { packCopy } from '../../src/cloud/testing/samplePack';
+import { noAutoStart } from './preview-steps';
 import { BROWSER_ARGS } from '../project';
 import { CLOUD_BROWSER_ARGS, cloudFixtures, type CloudFixtures } from '../cloud';
 
@@ -80,7 +81,7 @@ for (const list of LISTS)
         };
         const alice = await cloud.api('alice');
         await alice.createProject('tones');
-        await alice.openProject('tones');
+        await noAutoStart(alice, 'tones');
 
         for (const path of ['/', '/_/signin', '/_/signup', '/_/nothing-here', '/alice/tones/']) {
           await page.goto(`${cloud.origin}${path}`);

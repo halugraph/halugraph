@@ -46,6 +46,7 @@ import { notify } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { launchAgentTerminal, useTerminalUi } from '../terminal/terminals';
 import { readTerminalToken } from '../terminal/token';
+import { useAutoStart } from './autoStartState';
 import {
   AI_CHOICES,
   agentTerminals,
@@ -100,13 +101,15 @@ interface LauncherState {
   agentFiles: AgentFilesInfo | null;
   /** *(brands)* The project server's list of offered AIs (null: none, everything is offered). */
   offered: AgentOffer;
+  /** *(auto start)* The project server would start halugraph AI by itself now (`AgentsAvailableResponse.autoStart`). */
+  autoStart: boolean;
   /** *(M7, zip)* **Hide this note** is being sent. */
   dismissing: boolean;
   /** *(halugraph AI)* Sub-choices picked in this page, by project root (remembered in localStorage only at Start). */
   aiPicks: Record<string, AiChoice>;
 }
 
-const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null, agentFiles: null, offered: null, dismissing: false, aiPicks: {} };
+const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null, agentFiles: null, offered: null, autoStart: false, dismissing: false, aiPicks: {} };
 
 export const useLauncher = create<LauncherState>()(() => ({ ...INITIAL }));
 
@@ -147,13 +150,13 @@ export async function fetchAgentsAvailable(fetchImpl: FetchLike | null = fetchOv
 }
 
 /** {@link fetchAgentsAvailable} with *(M7, zip)* the answer's `agentFiles` and *(brands)* `offered` (null: none, or not well-formed). */
-export async function fetchAgentsAnswer(fetchImpl: FetchLike | null = fetchOverride, opts: { refresh?: boolean } = {}): Promise<{ agents: AgentCliInfo[]; agentFiles: AgentFilesInfo | null; offered: AgentOffer }> {
+export async function fetchAgentsAnswer(fetchImpl: FetchLike | null = fetchOverride, opts: { refresh?: boolean } = {}): Promise<{ agents: AgentCliInfo[]; agentFiles: AgentFilesInfo | null; offered: AgentOffer; autoStart: boolean }> {
   // TODO(ui-terminal): `api.agentsAvailable({ refresh })` would make the fetch wrapper unnecessary.
   const base: FetchLike | null = opts.refresh ? withRefresh(fetchImpl ?? ((url, init) => fetch(url, init))) : fetchImpl;
   const client: Pick<ApiClient, 'agentsAvailable'> = base ? createApiClient({ fetch: base }) : api;
   try {
     const body = await client.agentsAvailable();
-    return { agents: parseAgentsAvailable(body), agentFiles: parseAgentFiles(body), offered: parseOffer(body.offered) };
+    return { agents: parseAgentsAvailable(body), agentFiles: parseAgentFiles(body), offered: parseOffer(body.offered), autoStart: body.autoStart === true };
   } catch (e) {
     if (e instanceof ApiRequestError && e.hint) throw new Error(`${e.message} — ${e.hint}`);
     throw e;
@@ -206,7 +209,7 @@ export function refreshAgents(opts: { force?: boolean } = {}): Promise<void> {
   const run = (async () => {
     try {
       const answer = await Promise.race([fetchAgentsAnswer(fetchOverride, { refresh: !!opts.force }), timeout]);
-      useLauncher.setState({ agents: answer.agents, agentFiles: answer.agentFiles, offered: answer.offered, error: null });
+      useLauncher.setState({ agents: answer.agents, agentFiles: answer.agentFiles, offered: answer.offered, autoStart: answer.autoStart, error: null });
     } catch (e) {
       useLauncher.setState({ error: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -327,7 +330,7 @@ export function useOfferedChoices(): LauncherChoice[] {
 // ---------------------------------------------------------------------------
 
 /** Whether this page runs behind the gateway, now (outside React): the project says hosted, or the page's meta. */
-function hostedPageNow(): boolean {
+export function hostedPageNow(): boolean {
   return hostedOf(useStore.getState().server?.project) !== null || isHostedPage();
 }
 
@@ -418,6 +421,8 @@ export function chooseLauncherOption(choice: LauncherChoice): void {
 
 function rememberChoice(root: string | undefined, choice: LauncherChoice): void {
   if (root === undefined) return;
+  // *(auto start)* a launch tells the project server what the user chose; an agent started by hand has none
+  if (choice === 'manual' && hostedPageNow()) void api.setAutoStart({ allowed: false }).catch(() => undefined);
   saveChoice(root, choice);
   useLauncher.setState((s) => ({ picks: { ...s.picks, [root]: choice } }));
 }
@@ -473,8 +478,8 @@ export async function startAgent(agent: AgentCli, ai?: 'halugraph'): Promise<voi
   };
   useLauncher.setState({ pending });
   watchLaunch();
-  // The terminal feature ignores a request while another terminal is still opening — silently.
-  if (useTerminalUi.getState().creating) {
+  // The terminal feature ignores a request while another terminal is still opening — silently. *(auto start)* So does this.
+  if (useTerminalUi.getState().creating || useAutoStart.getState().phase === 'asking') {
     useLauncher.setState({ pending: { ...pending, failure: 'busy' } });
     return;
   }

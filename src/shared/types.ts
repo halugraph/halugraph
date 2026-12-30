@@ -917,6 +917,8 @@ export interface TerminalInfo {
    * `/tmp/halugraph-ai/opencode`); tab title "OpenCode · halugraph AI". Restarting the terminal starts it the same way.
    */
   ai?: 'halugraph';
+  /** *(auto start, spec §13.17)* true: halugraph AI started by itself when the project was opened (`AgentLaunchRequest.auto`). */
+  auto?: true;
   /** *(halugraph AI)* The Gemini model it was started with; the user may have changed it since (`/models` in OpenCode). */
   aiModel?: string;
 }

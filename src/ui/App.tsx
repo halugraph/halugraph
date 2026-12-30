@@ -24,6 +24,7 @@ import { QuickOpen } from './commands/QuickOpen';
 import { DialogHost } from './dialogs/DialogHost';
 import { ShortcutsDialog } from './help/ShortcutsDialog';
 import { useAiStoppedWatch } from './launcher/AiStoppedNotice';
+import { useAutoStartWatch } from './launcher/autoStart';
 import { MenuBar } from './layout/MenuBar';
 import { phoneGlobalStyles, phoneMiddleSx, phoneRootSx } from './layout/phone/look';
 import { PhoneBar } from './layout/phone/PhoneBar';
@@ -182,6 +183,7 @@ export function App() {
   useUpdateNotice();
   // *(halugraph AI)* the toast when halugraph AI stopped OpenCode, in every arrangement
   useAiStoppedWatch();
+  useAutoStartWatch();
   const open = useViewStart();
   const phone = useView((s) => s.form === 'phone');
   const simple = useView((s) => s.view === 'simple');

@@ -13,6 +13,9 @@
  * - *(chat first)* **Detached**: `detachTerminal(id)` takes the tab away and leaves the session running — nothing is
  *   asked, the sync does not add it back. `showTerminal(id)`, Ctrl+` and the full editor (`attachTerminals`) bring it
  *   back. Outside the full editor a session gets a tab only when somebody shows it.
+ * - *(terminal button)* **Hidden by the user**: `hideTerminals()` detaches the terminals of the dock or of one group, also one that
+ *   ended with its server (its Restart is still wanted), and remembers them: `showHiddenTerminals()` and Ctrl+` bring back these, in
+ *   their order, with the same one in front. `useTerminalUi.onScreen` says whether a terminal is on screen.
  * - **Keys**: `toggleTerminal()` (Ctrl+`): in a terminal → back to the last other panel; else focus the
  *   last terminal, or open one. `newTerminal()` (Ctrl+Shift+`).
  * - The `openTerminal` UI event: `{id}` shows that session, `{agent}` launches the agent CLI
@@ -29,7 +32,7 @@ import { create } from 'zustand';
 import type { AgentLaunchResponse } from '../../shared/api';
 import type { AgentCli, ServerState, TerminalInfo, TerminalShellKind } from '../../shared/types';
 import { api as defaultApi, ApiRequestError, type ApiClient } from '../api/client';
-import { refuseAfterSessionEnd } from '../cloud/session';
+import { refuseAfterSessionEnd, sessionEnded } from '../cloud/session';
 import { reportError } from '../commands/registry';
 import { TERMINAL_PLACEHOLDER_ID, isTerminalPanelId, parseTerminalPanelId, terminalPanelId } from '../layout/panelIds';
 import { onDefaultLayoutBuilt, terminalPlaceholderOptions, terminalPanelOptions, terminalPosition } from '../layout/placement';
@@ -84,6 +87,8 @@ interface TerminalUiState {
   ended: Record<string, EndedReason>;
   /** The terminal that had the keyboard last. */
   lastFocused: string | null;
+  /** A terminal is the shown tab of its group. */
+  onScreen: boolean;
   /** A session is being created (the placeholder shows a spinner; commands ignore repeats). */
   creating: boolean;
   /**
@@ -93,7 +98,7 @@ interface TerminalUiState {
   screenReader: boolean;
 }
 
-export const useTerminalUi = create<TerminalUiState>()(() => ({ ended: {}, lastFocused: null, creating: false, screenReader: readScreenReaderSetting() }));
+export const useTerminalUi = create<TerminalUiState>()(() => ({ ended: {}, lastFocused: null, onScreen: false, creating: false, screenReader: readScreenReaderSetting() }));
 
 /** Turn the terminals' screen reader mode on / off (live, all terminals) and remember it. */
 export function setTerminalScreenReader(on: boolean): void {
@@ -132,6 +137,8 @@ const closing = new Set<string>();
 const asking = new Set<string>();
 /** Running sessions without a tab (see `detachTerminal`), the one detached last at the end. */
 const detached = new Set<string>();
+/** What the user hid, in the order of the tabs, and the one that was in front. One that gets a tab again is taken out (`addTab`). */
+let putAway: { ids: string[]; front: string | null } = { ids: [], front: null };
 /** Last TerminalInfo seen per session (an ended tab keeps its shell / agent for Restart). */
 const known = new Map<string, TerminalInfo>();
 /** The server pid of the last synced state (null before the first state). */
@@ -259,7 +266,68 @@ export function detachTerminal(id: string): void {
 
 /** Mark every terminal tab of `api` as detached: the dock is about to be rebuilt without them. */
 export function detachTerminals(api: DockviewApi): void {
-  for (const panel of terminalPanels(api)) detached.add(parseTerminalPanelId(panel.id)!);
+  for (const panel of terminalPanels(api)) detached.add(sessionOf(panel));
+}
+
+const sessionOf = (panel: IDockviewPanel): string => parseTerminalPanelId(panel.id)!;
+const inFront = (panel: IDockviewPanel): boolean => panel.group.activePanel === panel;
+
+/** Whether a terminal without a tab can be shown: its session exists, or it ended with its server. */
+const canShow = (id: string): boolean => (sessions()?.some((t) => t.id === id) ?? false) || (id in useTerminalUi.getState().ended && known.has(id));
+
+/** The terminals the user hid that have no tab yet. */
+const hiddenByUser = (): string[] => putAway.ids.filter(canShow);
+
+/**
+ * *(terminal button)* The user hides the terminals of `group` (default: all of them). Nothing ends. In the full editor the keyboard
+ * goes back to the last other panel when a terminal had it (`hadKeyboard`: or the button pressed, which goes too). True: it
+ * was there in another arrangement, and the caller finds it a place.
+ */
+export function hideTerminals(group?: string, hadKeyboard = false): boolean {
+  const api = dock();
+  const panels = api ? terminalPanels(api).filter((p) => group === undefined || p.group.id === group) : [];
+  if (!api || panels.length === 0) return false;
+  const typing = focusedTerminal();
+  const ids = panels.map(sessionOf);
+  const shown = panels.filter(inFront).map(sessionOf);
+  const { lastFocused } = useTerminalUi.getState();
+  const lost = hadKeyboard || (typing !== null && ids.includes(typing));
+  const back = lastOtherPanel; // closing a tab activates its neighbour
+  putAway = { ids: [...hiddenByUser(), ...ids], front: shown.find((id) => id === lastFocused) ?? shown[0] ?? null };
+  const full = arrangementOf(useView.getState()) === 'full';
+  // else its neighbour becomes the active one, and a graph then takes the keyboard
+  if (!full && api.activePanel && ids.includes(parseTerminalPanelId(api.activePanel.id) ?? '')) api.getPanel('agent')?.api.setActive();
+  for (const id of ids) detachTerminal(id);
+  if (!lost) return false;
+  if (!full) return true;
+  lastOtherPanel = back;
+  leaveTerminal(api);
+  return false;
+}
+
+/**
+ * *(terminal button)* Bring back what the user hid; else the terminal behind another tab, else the detached one used last. The keyboard
+ * stays where it is. Returns the one in front, null when there is none.
+ */
+export function showHiddenTerminals(): string | null {
+  const api = dock();
+  if (!api) return null;
+  const { lastFocused } = useTerminalUi.getState();
+  const mine = hiddenByUser();
+  const tabs = terminalPanels(api).map(sessionOf);
+  const from = mine.length > 0 ? mine : tabs.length > 0 ? tabs : [...detached].filter(canShow);
+  const front = from.find((id) => id === (mine.length > 0 ? putAway.front : lastFocused)) ?? from.at(-1);
+  if (front === undefined) return null;
+  // the first tab of a new group is its shown one: nothing is activated then, which would move the keyboard to an editor
+  const panel = addTab(api, terminalInfo(front)!);
+  for (const id of mine) if (id !== front) addTab(api, terminalInfo(id)!, mine.indexOf(id) < mine.indexOf(front) ? { before: panel } : {});
+  if (!inFront(panel)) panel.api.setActive();
+  return front;
+}
+
+function noteOnScreen(api: DockviewApi): void {
+  const onScreen = terminalPanels(api).some(inFront);
+  if (useTerminalUi.getState().onScreen !== onScreen) useTerminalUi.setState({ onScreen });
 }
 
 /**
@@ -279,22 +347,31 @@ export function keepTerminals(api: DockviewApi): () => void {
   };
 }
 
+/** The terminals that ended with their server have a tab again: their Restart is still wanted. */
+function attachEnded(api: DockviewApi): void {
+  for (const id of Object.keys(useTerminalUi.getState().ended)) if (known.has(id) && !closing.has(id)) addTab(api, known.get(id)!);
+}
+
 /** Every session has its tab again (the full editor). */
 export function attachTerminals(api: DockviewApi): void {
+  attachEnded(api);
   detached.clear();
   syncTerminalTabs(api, useStore.getState().server);
 }
 
 /** Add the tab of a session (no focus change unless `activate`). */
-function addTab(api: DockviewApi, info: TerminalInfo, opts: { activate?: boolean; nextTo?: string } = {}): IDockviewPanel {
+function addTab(api: DockviewApi, info: TerminalInfo, opts: { activate?: boolean; nextTo?: string; before?: IDockviewPanel } = {}): IDockviewPanel {
   detached.delete(info.id);
+  if (putAway.ids.includes(info.id)) putAway.ids = putAway.ids.filter((id) => id !== info.id);
   const existing = api.getPanel(terminalPanelId(info.id));
   if (existing) {
     if (opts.activate) existing.api.setActive();
     return existing;
   }
   const next = opts.nextTo ? api.getPanel(opts.nextTo) : undefined;
-  const { position, size } = next ? { position: { referencePanel: next.id, direction: 'within' as const }, size: undefined } : terminalPosition(api);
+  const { before } = opts;
+  const beside = before ? { referencePanel: before.id, direction: 'within' as const, index: before.group.panels.indexOf(before) } : next ? { referencePanel: next.id, direction: 'within' as const } : null;
+  const { position, size } = beside ? { position: beside, size: undefined } : terminalPosition(api);
   const panel = api.addPanel({
     ...terminalPanelOptions(info.id, titleOf(info)),
     ...(position ? { position } : {}),
@@ -356,12 +433,13 @@ export function syncTerminalTabs(api: DockviewApi, server: ServerState | null): 
   for (const info of list) {
     if (closing.has(info.id) || asking.has(info.id) || detached.has(info.id)) continue;
     const panel = api.getPanel(terminalPanelId(info.id));
-    if (!panel && !showAll) detached.add(info.id);
+    // *(auto start)* one that nobody asked for makes no room for itself: a tab only where there are tabs
+    if (!panel && (!showAll || (info.auto && terminalPosition(api).position?.direction !== 'within'))) detached.add(info.id);
     else if (!panel) addTab(api, info);
     else if (panel.title !== titleOf(info)) panel.api.setTitle(titleOf(info));
   }
   for (const id of [...detached]) {
-    if (ids.has(id)) continue;
+    if (ids.has(id) || ended[id]) continue;
     detached.delete(id);
     known.delete(id);
   }
@@ -475,7 +553,20 @@ export function launchAgentTerminal(agent: AgentCli, nextTo?: string, onAnswer?:
   );
 }
 
-/** Show (activate + focus) a session's tab; false when the session does not exist. */
+/**
+ * *(auto start, spec §13.17)* Ask the project server to start halugraph AI by itself. Unlike every other launch it is nobody's
+ * click: no tab in front, no focus, no message when it is refused or fails, and a terminal can be opened meanwhile. The tab comes
+ * with the state (`syncTerminalTabs`). null: it was not started.
+ */
+export async function launchQuietly(): Promise<TerminalInfo | null> {
+  if (sessionEnded() || !terminalAvailability().available) return null;
+  try {
+    return (await deps.api.launchAgent({ agent: 'opencode', ...newSessionSize(), ai: 'halugraph', auto: true })).terminal;
+  } catch {
+    return null;
+  }
+}
+
 /** *(chat first)* The tab of a running session, in sight, without giving it the keyboard. */
 export function openTerminalTab(id: string): void {
   const api = dock();
@@ -483,6 +574,7 @@ export function openTerminalTab(id: string): void {
   if (api && info) addTab(api, info);
 }
 
+/** Show (activate + focus) a session's tab; false when the session does not exist. */
 export function showTerminal(id: string): boolean {
   const api = dock();
   if (!api) return false;
@@ -492,9 +584,8 @@ export function showTerminal(id: string): boolean {
     requestFocus(id);
     return true;
   }
-  const info = sessions()?.find((t) => t.id === id);
-  if (!info) return false;
-  openCreated(info);
+  if (!canShow(id)) return false;
+  openCreated(terminalInfo(id)!);
   return true;
 }
 
@@ -506,6 +597,10 @@ export async function toggleTerminal(): Promise<void> {
     leaveTerminal(api);
     return;
   }
+  if (hiddenByUser().length > 0) {
+    showTerminal(showHiddenTerminals()!);
+    return;
+  }
   const tabs = terminalPanels(api);
   if (tabs.length > 0) {
     const last = useTerminalUi.getState().lastFocused;
@@ -513,10 +608,9 @@ export async function toggleTerminal(): Promise<void> {
     showTerminal(parseTerminalPanelId(target.id)!);
     return;
   }
-  const hidden = [...detached].filter((id) => sessions()?.some((t) => t.id === id));
-  if (hidden.length > 0) {
-    const last = useTerminalUi.getState().lastFocused;
-    showTerminal(last !== null && hidden.includes(last) ? last : hidden[hidden.length - 1]);
+  const hidden = showHiddenTerminals();
+  if (hidden !== null) {
+    showTerminal(hidden);
     return;
   }
   if (!terminalAvailability().available) {
@@ -655,7 +749,9 @@ export function installTerminals(api: DockviewApi): () => void {
   const offStore = useStore.subscribe((s, prev) => {
     if (s.server !== prev.server) syncTerminalTabs(api, s.server);
   });
+  noteOnScreen(api);
   const subs = [
+    api.onDidLayoutChange(() => noteOnScreen(api)),
     api.onDidRemovePanel((p) => onPanelRemoved(api, p.id)),
     api.onDidActivePanelChange((e) => {
       if (e.panel && !isTerminalPanelId(e.panel.id)) lastOtherPanel = e.panel.id;
@@ -663,6 +759,7 @@ export function installTerminals(api: DockviewApi): () => void {
   ];
   const offLayout = onDefaultLayoutBuilt((a) => {
     if (a !== api) return;
+    attachEnded(a);
     detached.clear();
     for (const info of sessions() ?? []) if (!closing.has(info.id) && !asking.has(info.id)) addTab(a, info);
   });
@@ -696,6 +793,7 @@ export function resetTerminalsForTests(): void {
   closing.clear();
   asking.clear();
   detached.clear();
+  putAway = { ids: [], front: null };
   known.clear();
   viewSizes.clear();
   focusListeners.clear();
@@ -703,5 +801,5 @@ export function resetTerminalsForTests(): void {
   lastPid = null;
   lastOtherPanel = null;
   deps = defaultDeps;
-  useTerminalUi.setState({ ended: {}, lastFocused: null, creating: false, screenReader: false }, true);
+  useTerminalUi.setState({ ended: {}, lastFocused: null, onScreen: false, creating: false, screenReader: false }, true);
 }

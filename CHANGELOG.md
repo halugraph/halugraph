@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### The terminal
+
+- **A button shows and hides the terminal** (asked for: "the terminal also needs to have a visible hide button, like graph and preview
+  do"). Spec §7.1, §11.1 *Hide*, docs/user *terminal-and-agents*, *editor*. The simple view has **Terminal** beside Graph and Preview; in the
+  full editor **Hide** is at the right of the terminal's tabs, on a phone in the top bar. The program runs on, and the same terminals come
+  back. In the simple view's bar the buttons are icons below 800 px (was 640 px), and Save below 480 px, so that all fit. New: `hideTerminals`,
+  `showHiddenTerminals`, `HideTerminalButton.tsx`, `StripActions.tsx`.
+
 ### Agent CLIs
 
 - **halugraph.com's workspaces get newer agents** (asked for: "we should update opencode, claude code and codex to their latest versions"):
@@ -20,6 +28,13 @@
 
 ### halugraph AI
 
+- **halugraph AI starts by itself when you open a project** (asked for: "If halugraph AI is available, it should be auto started, and the
+  user can switch later to their own if they prefer"). Spec §13.17 *It starts by itself*, §6.5, §11.2, §13.4, docs/user *cloud*. In the
+  simple view, the full editor and on a phone; once in a run of the project server, which decides, so two open pages start one. The chat and
+  the Agent panel say so, with the note on where messages go, and **Use my own AI** stops it, leads to the choice and is remembered for
+  the project on every device. Not when you chose another AI, stopped it, the budget is used up, or the project came with agent files of
+  its own, also through **Pull and merge**, which now notes them as an import does. While nobody uses it, it keeps no workspace awake and makes no model requests. New: `AgentLaunchRequest.auto`,
+  `AgentsAvailableResponse.autoStart`, `TerminalInfo.auto`, `POST /api/agents/auto-start`, `HostedStartOptions.pulledAgentFiles`, `src/ui/launcher/autoStart.ts`.
 - **OpenCode with halugraph AI starts in a workspace again.** Docker mounted `/tmp` so that nothing there may run, and the
   launcher ended with "Permission denied". Spec §13.4 says `exec` now, and `doctor`'s probe workspace runs a program from
   `/tmp`. A workspace gets it at its next restart.

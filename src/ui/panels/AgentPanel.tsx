@@ -35,6 +35,9 @@ import type { AgentMessageRequest } from '../../shared/api';
 import type { AgentTask, CompileRecord, Diagnostic, DialogEntry, GraphChange, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
 import { AgentLauncher } from '../launcher/AgentLauncher';
 import { AiStoppedNotice } from '../launcher/AiStoppedNotice';
+import { useAutoStarting } from '../launcher/autoStart';
+import { AutoStartNotice, useAutoNoticeShown, useLaunchDone } from '../launcher/AutoStartNotice';
+import { useConnect } from '../launcher/connect';
 import { useLauncher } from '../launcher/state';
 import { sendToAgent } from '../commands/builtin';
 import { openTasks } from '../state/selectors';
@@ -98,6 +101,9 @@ export function AgentPanel() {
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [helpOpen, setHelpOpen] = useState(false);
   const now = useNow(true, 30_000);
+  // the launcher was asked for: it shows, also while the agent that just ended still counts as connected
+  useEffect(() => useConnect.subscribe(({ request }) => void (request?.focus && useStore.getState().server?.agent.connected && setHelpOpen(true))), []);
+  useLaunchDone(() => setHelpOpen(false));
   const connected = !!agent?.connected;
   const launching = useLauncher((s) => s.pending !== null);
   const chat = useView(chatOnly);
@@ -171,6 +177,8 @@ export function AgentPanel() {
     if (!useStore.getState().server?.agent.connected) setSentAlone((n) => n + 1);
   }, []);
 
+  const autoStarting = useAutoStarting(now);
+  const autoNotice = useAutoNoticeShown();
   const lost = useLostMessage();
   // a text that was cut is for the user to complete; a failed send says why itself
   const resend = !lost || pending.length > 0 ? null : () => (lost.cut ? composer.current?.suggest(lost.text) : void send(lost.text, lost.context).catch(() => {}));
@@ -196,7 +204,7 @@ export function AgentPanel() {
     );
   }
 
-  const showCard = !connected || helpOpen || launching;
+  const showCard = (!connected && !autoStarting) || helpOpen || launching;
 
   return (
     <Box
@@ -210,7 +218,7 @@ export function AgentPanel() {
         containerType: 'size',
         '& .agent-layout': { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
         // narrow: info on top; it may take more room while the connection help is showing
-        '& .agent-info': { maxHeight: showCard ? '65%' : '45%', borderBottom: 1, borderColor: 'divider' },
+        '& .agent-info': { maxHeight: showCard ? '65%' : autoNotice ? '55%' : '45%', borderBottom: 1, borderColor: 'divider' },
         // narrow and short (e.g. a small window): keep the conversation visible — info shrinks to its essentials
         '@container (max-width: 599.98px) and (max-height: 360px)': {
           '& .agent-info': { maxHeight: showCard ? '50%' : '34%', py: 0.75 },
@@ -226,8 +234,9 @@ export function AgentPanel() {
     >
       <Box className="agent-layout">
         <Box className="agent-info" sx={{ overflowY: 'auto', p: 1.25, display: 'flex', flexDirection: 'column', gap: 1.5, flexShrink: 0 }}>
-          <PresenceCard agent={agent} pendingEvents={pendingEvents} openTasks={openTasks({ tasks })} now={now} onToggleHelp={() => setHelpOpen((v) => !v)} helpOpen={helpOpen} />
+          <PresenceCard agent={agent} pendingEvents={pendingEvents} openTasks={openTasks({ tasks })} now={now} starting={autoStarting} onToggleHelp={() => setHelpOpen((v) => !v)} helpOpen={helpOpen} />
           <AiStoppedNotice />
+          <AutoStartNotice terminalButton={!connected} inPanel />
           {showCard && <AgentLauncher dense />}
           <OpenQuestions dialogs={hidden} now={now} />
           <StatusList statuses={shownStatuses} now={now} />

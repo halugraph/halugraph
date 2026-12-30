@@ -24,6 +24,7 @@ import {
   AGENT_CLIS,
   AGENT_NAMES,
   AgentDetector,
+  type AutoStartDeps,
   CLAUDE_INSTALL_HINT,
   CODEX_INSTALL_HINT,
   CODEX_DEVICE_AUTH_HINT,
@@ -1347,6 +1348,9 @@ async function app(
     defaultShell?: TerminalShellKind | null;
     /** *(brands)* The AIs the site offers. */
     offer?: readonly OfferedAi[];
+    /** *(auto start)* */
+    autoStart?: AutoStartDeps;
+    agentFiles?: () => Promise<AgentFilesInfo | null>;
   } = {},
 ) {
   const dir = await tmp();
@@ -1377,13 +1381,15 @@ async function app(
       platform: 'linux',
       ...(opts.hosted ? { hosted: true } : {}),
       ...(opts.offer ? { offer: opts.offer } : {}),
+      ...(opts.autoStart ? { autoStart: opts.autoStart } : {}),
+      ...(opts.agentFiles ? { agentFiles: opts.agentFiles } : {}),
       ...(opts.defaultShell !== undefined ? { defaultShell: () => opts.defaultShell ?? null } : {}),
       createSession:
         opts.createSession ??
         (async (o) => {
           const typed = typeof o.initialCommand === 'function' ? o.initialCommand(shellOf(opts.shell ?? 'bash')) : (o.initialCommand ?? '');
           sessions.push({ opts: o, typed });
-          return { ...terminal, title: o.title ?? '', agent: o.agent, cols: o.cols, rows: o.rows, ...(o.ai ? { ai: o.ai } : {}) };
+          return { ...terminal, title: o.title ?? '', agent: o.agent, cols: o.cols, rows: o.rows, ...(o.ai ? { ai: o.ai } : {}), ...(o.auto ? { auto: o.auto } : {}) };
         }),
     }),
   );
@@ -2396,6 +2402,179 @@ describe('(halugraph AI) POST /api/agents/launch {agent: "opencode", ai: "halugr
     expect(w.detector.modelSetUp()).toBe(was);
     const agents = (await request(w.app).get('/api/agents/available?refresh=1')).body.agents as AgentCliInfo[];
     expect(agents[2]).toMatchObject({ firstPrompt: false, modelHint: OPENCODE_SIGN_IN_HINT });
+  });
+});
+
+describe('(auto start, spec §13.17) halugraph AI by itself: at most once in a run, decided here', () => {
+  const SIZE = { cols: 80, rows: 24 };
+  const AUTO = { agent: 'opencode', ai: 'halugraph', auto: true, ...SIZE };
+  /** The clone's choice and the agent as the server knows them. */
+  function world(over: { seen?: boolean; allowed?: boolean | 'fails' } = {}) {
+    const state = { seen: false, allowed: true as boolean | 'fails', started: 0, ...over };
+    const deps: AutoStartDeps = {
+      agentSeen: () => state.seen,
+      allowed: async () => {
+        if (state.allowed === 'fails') throw new Error('git is gone');
+        return state.allowed;
+      },
+      setAllowed: async (v) => {
+        if (state.allowed === 'fails') throw new Error('git is gone');
+        state.allowed = v;
+      },
+      started: () => void state.started++,
+    };
+    return { state, deps };
+  }
+  const hosted = (deps: AutoStartDeps | undefined, over: Parameters<typeof app>[0] = {}) =>
+    app({ hosted: true, loginHints: true, halugraphAi: AI_DEPS, files: AI_FILES, defaultShell: 'bash', ...(deps ? { autoStart: deps } : {}), ...over });
+  const says = async (a: express.Express) => (await request(a).get('/api/agents/available?refresh=1')).body.autoStart;
+  const launch = (a: express.Express, body: object) => request(a).post('/api/agents/launch').send(body);
+
+  it('auto: only true, only with halugraph AI', () => {
+    expect(parseLaunchRequest(AUTO)).toEqual(AUTO);
+    for (const body of [{ ...AUTO, ai: undefined }, { agent: 'claude', auto: true, ...SIZE }, { ...AUTO, auto: false }, { ...AUTO, auto: 'true' }, { ...AUTO, auto: null }]) {
+      expect(() => parseLaunchRequest(body), JSON.stringify(body)).toThrow('"auto" must be true');
+    }
+  });
+
+  it('is offered and accepted once; its session says so; after that never again, also when the terminal is gone', async () => {
+    const { state, deps } = world();
+    const w = await hosted(deps);
+    expect(await says(w.app)).toBe(true);
+    const res = await launch(w.app, AUTO);
+    expect(res.status).toBe(200);
+    expect(res.body.terminal).toMatchObject({ agent: 'opencode', ai: 'halugraph', auto: true });
+    expect(w.sessions[0].typed).toBe(AI_LINE);
+    expect(state).toMatchObject({ allowed: true, started: 1 });
+    expect(await says(w.app)).toBeUndefined();
+    const again = await launch(w.app, AUTO);
+    expect([again.status, w.sessions.length]).toEqual([409, 1]);
+  });
+
+  it('two pages that ask at the same moment start one', async () => {
+    const w = await hosted(world().deps);
+    const all = await Promise.all([1, 2, 3, 4].map(() => launch(w.app, AUTO)));
+    expect(all.map((r) => r.status).sort()).toEqual([200, 409, 409, 409]);
+    expect(w.sessions).toHaveLength(1);
+  });
+
+  it.each<[string, Parameters<typeof world>[0], Parameters<typeof app>[0]]>([
+    ['an agent was heard in this run', { seen: true }, {}],
+    ['the user chose something else', { allowed: false }, {}],
+    ['the choice cannot be read', { allowed: 'fails' }, {}],
+    ['agent files of somebody else', {}, { agentFiles: async () => ({ changed: ['AGENTS.md'], count: 1 }) }],
+    ['a note that cannot be read', {}, { agentFiles: async () => Promise.reject(new Error('broken')) }],
+    ['the site does not list it', {}, { offer: ['claude'] }],
+    ['the workspace has no files of it', {}, { files: [] }],
+  ])('not when %s', async (_name, over, opts) => {
+    const w = await hosted(world(over).deps, opts);
+    expect(await says(w.app)).toBeUndefined();
+    expect((await launch(w.app, AUTO)).status).toBe(409);
+    expect(w.sessions).toEqual([]);
+  });
+
+  it('not without the seam (a local server), which has no choice to keep either', async () => {
+    const w = await hosted(undefined);
+    expect(await says(w.app)).toBeUndefined();
+    expect((await launch(w.app, AUTO)).status).toBe(409);
+    expect((await request(w.app).post('/api/agents/auto-start').send({ allowed: false })).status).toBe(404);
+  });
+
+  it('a refusal takes nothing: once the note is dealt with, it starts', async () => {
+    let note: AgentFilesInfo | null = { changed: ['AGENTS.md'], count: 1 };
+    const w = await hosted(world().deps, { agentFiles: async () => note });
+    expect((await launch(w.app, AUTO)).status).toBe(409);
+    note = null;
+    expect(await says(w.app)).toBe(true);
+    expect((await launch(w.app, AUTO)).status).toBe(200);
+  });
+
+  it('a launch by hand ends it for this run and is remembered: another AI as no, halugraph AI as yes', async () => {
+    const other = world();
+    const a = await hosted(other.deps);
+    expect((await launch(a.app, { agent: 'claude', ...SIZE })).status).toBe(200);
+    expect(other.state.allowed).toBe(false);
+    expect((await launch(a.app, AUTO)).status).toBe(409);
+    const own = world();
+    const b = await hosted(own.deps);
+    await launch(b.app, { agent: 'opencode', ...SIZE });
+    expect(own.state.allowed).toBe(false);
+    await launch(b.app, { agent: 'opencode', ai: 'halugraph', ...SIZE });
+    expect(own.state.allowed).toBe(true);
+    expect(await says(b.app)).toBeUndefined();
+  });
+
+  it('a launch by hand works when the choice cannot be written', async () => {
+    const w = await hosted(world({ allowed: 'fails' }).deps);
+    expect((await launch(w.app, { agent: 'claude', ...SIZE })).status).toBe(200);
+  });
+
+  it('a choice that could not be written holds in this run, is said, and is written by a later request', async () => {
+    const { state, deps } = world();
+    let locked = true;
+    const { setAllowed } = deps;
+    deps.setAllowed = async (v) => {
+      if (locked) throw new Error('could not lock config file .git/config');
+      await setAllowed(v);
+    };
+    const failed: string[] = [];
+    deps.notWritten = (err) => void failed.push(String(err));
+    const w = await hosted(deps);
+    expect((await request(w.app).post('/api/agents/auto-start').send({ allowed: false })).status).toBe(200);
+    expect(await says(w.app)).toBeUndefined();
+    expect((await launch(w.app, AUTO)).status).toBe(409);
+    expect([state.allowed, failed]).toEqual([true, ['Error: could not lock config file .git/config']]); // said once
+    locked = false;
+    expect(await says(w.app)).toBeUndefined();
+    expect(state.allowed).toBe(false);
+  });
+
+  it('a lock that goes at once is waited for', async () => {
+    const { state, deps } = world();
+    const { setAllowed } = deps;
+    let calls = 0;
+    deps.setAllowed = async (v) => {
+      if (calls++ === 0) throw new Error('locked');
+      await setAllowed(v);
+    };
+    deps.notWritten = () => expect.unreachable();
+    const w = await hosted(deps);
+    await launch(w.app, { agent: 'claude', ...SIZE });
+    expect(state.allowed).toBe(false);
+  });
+
+  it('a start whose terminal could not be opened gives the one start back', async () => {
+    let full = true;
+    const w = await hosted(world().deps, {
+      createSession: async () => {
+        if (full) throw new StoreError(409, '8 terminals are open');
+        return terminal;
+      },
+    });
+    expect((await launch(w.app, AUTO)).status).toBe(409);
+    full = false;
+    expect(await says(w.app)).toBe(true);
+    expect((await launch(w.app, AUTO)).status).toBe(200);
+  });
+
+  it('a click that comes while the automatic start is still being checked wins', async () => {
+    let go = (): void => undefined;
+    const held = new Promise<void>((r) => (go = r));
+    const w = await hosted({ agentSeen: () => false, allowed: () => held.then(() => true), setAllowed: async () => undefined });
+    const auto = launch(w.app, AUTO).then((r) => r);
+    await vi.waitFor(async () => expect((await launch(w.app, AUTO)).status).toBe(409)); // it is taken
+    expect((await launch(w.app, { agent: 'claude', ...SIZE })).status).toBe(200);
+    go();
+    expect((await auto).status).toBe(409);
+    expect(w.sessions.map((s) => s.opts.agent)).toEqual(['claude']);
+  });
+
+  it('POST /auto-start keeps the choice', async () => {
+    const { state, deps } = world();
+    const w = await hosted(deps);
+    expect((await request(w.app).post('/api/agents/auto-start').send({ allowed: false })).body).toEqual({ allowed: false });
+    expect(state.allowed).toBe(false);
+    for (const body of [{}, { allowed: 'no' }, []]) expect((await request(w.app).post('/api/agents/auto-start').send(body)).status).toBe(400);
   });
 });
 

@@ -63,6 +63,13 @@ describe('agentLine', () => {
     expect(line({ ...starting, agent: { connected: true, waiting: true, name: 'Codex', lastSeen: seen(0) } }).text).toBe('Codex is ready');
   });
 
+  it('*(auto start)* halugraph AI on its way: a moment, not a question in a terminal', () => {
+    const auto = { autoStarting: 'halugraph AI' };
+    expect(line(auto)).toEqual({ state: 'launching', text: 'Starting halugraph AI…' });
+    expect(line({ ...auto, terminalName: 'OpenCode', place: 'starting' })).toEqual({ state: 'launching', text: 'Starting halugraph AI…', action: 'terminal' });
+    expect(line({ ...auto, terminalName: 'OpenCode', place: 'terminal', agent: { connected: true, waiting: true, name: 'OpenCode', lastSeen: seen(0) } }).text).toBe('OpenCode is ready');
+  });
+
   it('an agent without a terminal of halugraph is not called gone', () => {
     const agent = { connected: false, waiting: false, name: 'Codex', lastSeen: seen(QUIET_AFTER_MS) };
     expect(line({ agent, place: 'own' })).toEqual({

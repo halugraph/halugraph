@@ -12,6 +12,7 @@ import { BRAND } from '../../brand';
 import { Logo } from '../../components/Logo';
 import { Markdown } from '../../components/Markdown';
 import { AgentLauncher } from '../../launcher/AgentLauncher';
+import { useAutoStart } from '../../launcher/autoStartState';
 import { showConnect } from '../../launcher/connect';
 import { useLauncher } from '../../launcher/state';
 import { liveActiveGraph } from '../../state/selectors';
@@ -40,13 +41,14 @@ export function useGuide(): Guide | null {
   const hasNodes = useStore((s) => Object.hasOwn(s.graphs, graph) && hasRealNode(s.graphs[graph].doc));
   const selectedNodes = useStore((s) => (s.selection.graph !== null && s.selection.graph === liveActiveGraph(s) ? s.selection.nodes.length : 0));
   const launching = useLauncher((s) => s.pending !== null);
+  const auto = useAutoStart((s) => (s.phase === 'asking' || s.coming !== null ? 'yes' : s.phase === 'waiting' ? 'maybe' : undefined));
   const chat = useView(chatOnly);
   const inView = useView(graphInView);
   const phone = useView((s) => s.form === 'phone');
   const lost = useLostMessage() !== null;
   const step = CHAT_STEPS[index];
   if (!step) return null;
-  const card = guideCard(step, { server, launching, chat, graphInView: inView, selectedNodes, hasNodes, lost, phone });
+  const card = guideCard(step, { server, launching, auto, chat, graphInView: inView, selectedNodes, hasNodes, lost, phone });
   // the full editor's panel has the launcher beside the conversation
   return { step, card: chat ? card : { ...card, launcher: false } };
 }

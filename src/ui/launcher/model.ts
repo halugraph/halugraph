@@ -18,7 +18,7 @@
  * gateway says `me.ai` (`halugraphAiOffered`), OpenCode gets a sub-choice "Model for OpenCode": **halugraph AI** or
  * **Your own AI** (`AiChoice`; preselected by `aiPreselection`, remembered per project at Start under
  * `halugraph.launcher.ai.v1`, `loadAiChoice` / `saveAiChoice`). One-click starts go through `opencodeQuickChoice`: they
- * start halugraph AI only when it is the remembered choice and offered now (the card's note was seen first). `aiStoppedOf` says when halugraph AI
+ * start halugraph AI only when it is the remembered choice and offered now. Its automatic start is `autoStart.ts`. `aiStoppedOf` says when halugraph AI
  * stopped a running OpenCode. The texts (`HALUGRAPH_AI_NOTE`, …) are pinned here; budget and refusal texts come
  * from `src/shared/halugraphAi.ts`. "halugraph AI" is always written with a lower-case "halugraph".
  */
@@ -63,7 +63,7 @@ export const AGENT_FILES_HIDE = 'Hide this note';
 /** Tutorial step 10 (hosted) ends its trust sentence with this instead of "it is your project, so choose yes". */
 export const AGENT_FILES_TUTORIAL = say("this project was imported with agent files that differ from halugraph's own: read the Agent panel's note before you choose yes");
 
-const AGENT_FILES_FROM: Record<NonNullable<AgentFilesInfo['source']>, string> = { upload: 'from a .zip', github: 'from GitHub' };
+const AGENT_FILES_FROM: Record<Exclude<AgentFilesInfo['source'], 'pull' | undefined>, string> = { upload: 'from a .zip', github: 'from GitHub' };
 /** The option each trust question offers (the same words as the local notes). */
 const TRUST_OPTION: Record<'claude' | 'codex', string> = { claude: 'Yes, I trust this folder', codex: '1. Trust and continue' };
 const DECIDE = 'They decide what your agent may run without asking. Choose ';
@@ -100,8 +100,9 @@ export function agentFilesNote(cli: AgentCli, info: AgentFilesInfo): AgentFilesN
   if (info.unknown) return { lead: UNKNOWN_FIRST, paths: [], more: 0, afterPaths: '', ...rest, text: ` ${rest.text}` };
   const count = Math.max(info.count, info.changed.length);
   const paths = info.changed.slice(0, AGENT_FILES_LIMITS.notePaths).map((p) => escapeSitePath(p));
-  const from = info.source ? ` ${AGENT_FILES_FROM[info.source]}` : '';
-  return { lead: say`This project was imported${from} with agent files that differ from halugraph's own: `, paths, more: Math.max(0, count - paths.length), afterPaths: '.', ...rest, text: ` ${rest.text}` };
+  const from = info.source && info.source !== 'pull' ? ` ${AGENT_FILES_FROM[info.source]}` : '';
+  const lead = info.source === 'pull' ? say("A pull brought agent files that differ from halugraph's own: ") : say`This project was imported${from} with agent files that differ from halugraph's own: `;
+  return { lead, paths, more: Math.max(0, count - paths.length), afterPaths: '.', ...rest, text: ` ${rest.text}` };
 }
 
 /** The note as one string — paths in backticks, the option in `**bold**` (tests and docs). */
@@ -223,7 +224,7 @@ export function offeredChoices(agents: readonly AgentCliInfo[] | null, loaded: b
  * The option selected before the user picks one: Manual when terminals are off; else the remembered
  * choice (a remembered CLI that is missing now shows its install hint; *(OpenCode)* one the server does not
  * list at all — an older server — is not offered and falls back); *(halugraph AI)* else OpenCode when halugraph AI
- * is offered (hosted; the first start is always from the card); else the first ready CLI (Claude Code, then
+ * is offered (hosted); else the first ready CLI (Claude Code, then
  * Codex, then OpenCode); else Claude Code (with its install hint once the check is done).
  */
 export function autoChoice(remembered: LauncherChoice | null, agents: readonly AgentCliInfo[] | null, terminalsAvailable: boolean, halugraphAiOffered = false): LauncherChoice {
@@ -306,7 +307,7 @@ export function listedChoice(o: { shown: readonly OfferedAi[]; remembered: Launc
   return first ? (first === 'site' ? 'opencode' : first) : (rows[0] ?? null);
 }
 
-/** `opencodeQuickChoice` with a list: the site's own AI only after a start from the card, whose note must have been seen. */
+/** `opencodeQuickChoice` with a list: the site's own AI only once the user chose it for the project (a start from the card, or its automatic start accepted). */
 export function listedQuickChoice(o: { choices: readonly AiChoice[]; offered: boolean; remembered: AiChoice | null; problem?: string }): OpencodeQuickChoice {
   const kept = o.remembered && o.choices.includes(o.remembered) ? o.remembered : null;
   const next = kept ?? listedAiPreselection(null, o.offered ? o.choices : o.choices.filter((c) => c === 'own'), !!o.problem);
@@ -395,7 +396,7 @@ export const HALUGRAPH_AI_LABEL = BRAND.aiName;
 export const OWN_AI_LABEL = 'Your own AI';
 /** The sub-choice's own radiogroup, below the agents. */
 export const AI_SUBCHOICE_LABEL = 'Model for OpenCode';
-/** One-click start with nothing remembered while halugraph AI is offered (the first start is from the card). */
+/** One-click start with nothing remembered while halugraph AI is offered (it did not start by itself, so the user chooses). */
 export const HALUGRAPH_AI_CHOOSE_FIRST = say('Choose halugraph AI or your own AI for OpenCode in the Agent panel first.');
 /** One-click start of a remembered halugraph AI that is not offered now. */
 export const HALUGRAPH_AI_NOT_OFFERED = say('halugraph AI is not available right now — choose in the Agent panel.');
@@ -468,7 +469,7 @@ export type OpencodeQuickChoice = { start: AiChoice } | { blocked: string };
 /**
  * What one click (Welcome, tutorial "Do it for me", the status bar) does for OpenCode: halugraph
  * AI only when it is the remembered choice, offered now, and without a problem; nothing remembered while it is
- * offered → choose in the card first (its note must have been seen); a remembered halugraph AI that is not offered → say so.
+ * offered → choose in the card first; a remembered halugraph AI that is not offered → say so.
  */
 export function opencodeQuickChoice(o: { offered: boolean; remembered: AiChoice | null; problem?: string }): OpencodeQuickChoice {
   if (!o.offered) return o.remembered === 'halugraph' ? { blocked: HALUGRAPH_AI_NOT_OFFERED } : { start: 'own' };
