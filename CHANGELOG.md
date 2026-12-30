@@ -57,6 +57,21 @@
   lists models, `/models` in OpenCode switches between them, titles and summaries go to the cheapest one, and the launcher takes
   `--halugraph-model=<model>`. `/me` and the admin overview carry the models. A site with a single `model` gets the same launcher as before; its
   `opencode.json` only disables two more variant names.
+- **A project's launcher can start OpenCode with one of the site's models.** Spec §11.3, §11.6, §13.17 *The launcher*. `GET /api/agents/available`
+  lists the models of the workspace, `POST /api/agents/launch` takes `aiModel`, by hand and with `auto`, and the terminal says which model it was started
+  with. That model runs, or none: also in a project that was open when the site's models changed. With a single `model` all of it reads as before. For tests: `harnessAiModels()` and `startCloud({ aiModels: true })`.
+- **Choose the Gemini model in the Agent panel.** Spec §13.17 *The launcher*, *Dashboard and admin*, docs/user *cloud*. Where a site offers several
+  models, **Gemini model** stands below halugraph AI: what each is for, how much faster it uses the budget, and whether today's budget still allows it. The choice is
+  remembered per project; one-click starts, Try again, Restart and the automatic start keep it, and the notice of an automatic start names the model, says
+  which others use the budget faster, and why the chosen one did not start. When the
+  site and a running workspace have no model in common, the panel offers a restart. After a step that was too dear, "OpenCode stopped" leads to the terminal, where
+  `/models` and `/new` are typed. The dashboard's card names the models, the admin's shows the use of each. The note and the docs say that Google may keep parts
+  of a session for up to 12 hours with these models. A site with a single `model` looks as before.
+- **The example `cloud.yaml` lists the two new models**, Gemini Helium (the default) and Gemini 4 Carbon, with today's prices and those from
+  2027-01-12, at $10 per user and $25 in all a day. Spec §13.9, §13.12, §13.17 *Upgrades*. A running site changes nothing by itself: the runbook's "From one
+  model to two on a running site" has the owner's steps, from the preflight on a copy to the way back; the old model stays in the list for some days, so that open projects go on. It also says what Google's billing tiers
+  allow, and that the key is restricted to the host's /64 network, because temporary IPv6 addresses change. `halugraph-cloud dev` offers both models, with the
+  fake Gemini. `DEPLOY.md` lists the releases of 2026-12-29 and 2026-12-30.
 
 ### Assistants
 

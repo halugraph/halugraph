@@ -66,7 +66,7 @@
  * real Google call or key) and the gateway process opens a control port on 127.0.0.1 to that fake (a random token in a
  * header), so a spec scripts its replies and reads what it received: `cloud.ai.script(reply)`, `cloud.ai.scriptCount`,
  * `cloud.ai.requests()` (method, path, query, lower-case headers, parsed body, status; no raw bytes). `startCloud` fails
- * at once when `ai` was asked for and the gateway has no fake Gemini. A user's `aiDailyUsd` becomes the ACL's
+ * at once when `ai` was asked for and the gateway has no fake Gemini. `aiModels: true` offers two models. A user's `aiDailyUsd` becomes the ACL's
  * `ai_daily_usd` (a number or `default`). The fake `opencode` logs its halugraph AI steps next to its launches:
  * `cloud.fakeAgentAi()` lists them, `cloud.fakeAgentLaunches()` only the launches.
  *
@@ -219,6 +219,11 @@ export interface StartCloudOptions {
    * `cloud.ai` scripts and reads that fake.
    */
   ai?: true | Partial<AiConfig>;
+  /**
+   * *(halugraph AI)* Two models to choose from, Gemini Helium (the default) and Gemini 4 Carbon (`harnessAiModels`), against a
+   * strict fake Gemini. Turns halugraph AI on; `ai` still changes its other keys.
+   */
+  aiModels?: true;
   /** The run's leftover ledger (default `HALUGRAPH_E2E_LEDGER`) and the test's title (named when something leaks). */
   ledger?: string;
   label?: string;
@@ -414,8 +419,9 @@ interface ServeSpec {
   templates?: HarnessTemplate[];
   previewSameSite?: boolean;
   downloadsDir?: string;
-  /** *(halugraph AI)* `startCloudHarness({ ai })`. */
+  /** *(halugraph AI)* `startCloudHarness({ ai })`; `aiModels`: through `harnessAiModels`. */
   ai?: true | Partial<AiConfig>;
+  aiModels?: true;
 }
 
 /** What the gateway process reports once it listens. */
@@ -647,6 +653,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       ...(opts.previewSameSite !== undefined ? { previewSameSite: opts.previewSameSite } : {}),
       ...(opts.downloadsDir !== undefined ? { downloadsDir: opts.downloadsDir } : {}),
       ...(opts.ai !== undefined ? { ai: opts.ai } : {}),
+      ...(opts.aiModels ? { aiModels: true as const } : {}),
     };
     const specFile = join(world, 'spec.json');
     writeFileSync(specFile, JSON.stringify(spec, null, 2));
@@ -702,7 +709,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
   // (halugraph AI) the harness's fake Gemini, checked against what the test asked for (a harness that ignored `ai` would
   // run every halugraph AI test without halugraph AI, and fail far from the reason)
   const aiControl = info.aiControl ?? null;
-  if (opts.ai !== undefined && aiControl === null) {
+  if ((opts.ai !== undefined || opts.aiModels) && aiControl === null) {
     requestStop(launched.child, launched.url);
     await waitForExit(launched.child, STOP_TIMEOUT_MS);
     removeTreeSync(world);
@@ -1303,7 +1310,7 @@ async function serve(specFile: string): Promise<void> {
     else early.push(`gateway: ${l}`);
   };
   const spec = JSON.parse(readFileSync(specFile, 'utf8')) as ServeSpec;
-  const { startCloudHarness } = await import('../src/cloud/testing/harness');
+  const { startCloudHarness, harnessAiModels } = await import('../src/cloud/testing/harness');
   let harness: CloudHarness<FakeGithub | null>;
   try {
     const common = {
@@ -1319,7 +1326,7 @@ async function serve(specFile: string): Promise<void> {
       ...(spec.templates !== undefined ? { templates: spec.templates } : {}),
       ...(spec.previewSameSite !== undefined ? { previewSameSite: spec.previewSameSite } : {}),
       ...(spec.downloadsDir !== undefined ? { downloadsDir: spec.downloadsDir } : {}),
-      ...(spec.ai !== undefined ? { ai: spec.ai } : {}),
+      ...(spec.aiModels ? { ai: harnessAiModels(spec.ai) } : spec.ai !== undefined ? { ai: spec.ai } : {}),
       log,
     };
     // (two calls: the harness's type says whether there is a fake GitHub)

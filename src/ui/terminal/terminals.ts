@@ -531,18 +531,25 @@ export function newTerminal(opts: { shell?: TerminalShellKind; nextTo?: string }
   );
 }
 
+/** *(halugraph AI)* A start with halugraph AI; `model`: the Gemini model, only for a workspace that lists several. */
+export interface HalugraphAiStart {
+  model?: string;
+}
+
+const aiRequest = (ai: HalugraphAiStart) => ({ ai: 'halugraph' as const, ...(ai.model !== undefined ? { aiModel: ai.model } : {}) });
+
 /**
  * Start an agent CLI in a new terminal (the launcher's `openTerminal {agent}`). `onAnswer` gets the server's answer
  * (*(OpenCode)* its `firstPrompt: false` says the line had no first prompt). *(halugraph AI, spec §13.17)* `ai`:
- * OpenCode with halugraph AI (`AgentLaunchRequest.ai`; without it the request is unchanged). *(chat first)* OpenCode asks
+ * OpenCode with halugraph AI (`AgentLaunchRequest.ai`, `model` as `aiModel`; without it the request is unchanged). *(chat first)* OpenCode asks
  * nothing in its terminal, so outside the full editor it gets no tab, unless its first prompt has to be typed there.
  */
-export function launchAgentTerminal(agent: AgentCli, nextTo?: string, onAnswer?: (answer: AgentLaunchResponse) => void, ai?: 'halugraph'): Promise<TerminalInfo | null> {
+export function launchAgentTerminal(agent: AgentCli, nextTo?: string, onAnswer?: (answer: AgentLaunchResponse) => void, ai?: HalugraphAiStart): Promise<TerminalInfo | null> {
   const name = agentName(agent);
   let typed = false;
   return createSession(
     async (size) => {
-      const answer = await deps.api.launchAgent({ agent, ...size, ...(ai ? { ai } : {}) });
+      const answer = await deps.api.launchAgent({ agent, ...size, ...(ai ? aiRequest(ai) : {}) });
       typed = answer.firstPrompt === false;
       onAnswer?.(answer);
       return answer.terminal;
@@ -558,10 +565,10 @@ export function launchAgentTerminal(agent: AgentCli, nextTo?: string, onAnswer?:
  * click: no tab in front, no focus, no message when it is refused or fails, and a terminal can be opened meanwhile. The tab comes
  * with the state (`syncTerminalTabs`). null: it was not started.
  */
-export async function launchQuietly(): Promise<TerminalInfo | null> {
+export async function launchQuietly(ai: HalugraphAiStart = {}): Promise<TerminalInfo | null> {
   if (sessionEnded() || !terminalAvailability().available) return null;
   try {
-    return (await deps.api.launchAgent({ agent: 'opencode', ...newSessionSize(), ai: 'halugraph', auto: true })).terminal;
+    return (await deps.api.launchAgent({ agent: 'opencode', ...newSessionSize(), ...aiRequest(ai), auto: true })).terminal;
   } catch {
     return null;
   }
@@ -693,14 +700,14 @@ function forgetEnded(id: string): void {
 
 /**
  * Restart an exited / ended terminal: a new session with the same shell or agent, in the same place. *(halugraph AI)*
- * OpenCode started with halugraph AI starts with it again (`TerminalInfo.ai`).
+ * OpenCode started with halugraph AI starts with it again (`TerminalInfo.ai`), and with the same model.
  */
 export async function restartTerminal(id: string): Promise<TerminalInfo | null> {
   const info = terminalInfo(id);
   const panelId = terminalPanelId(id);
   const next =
     info?.kind === 'agent' && info.agent
-      ? await launchAgentTerminal(info.agent, panelId, undefined, info.ai === 'halugraph' ? 'halugraph' : undefined)
+      ? await launchAgentTerminal(info.agent, panelId, undefined, info.ai === 'halugraph' ? { ...(info.aiModel !== undefined ? { model: info.aiModel } : {}) } : undefined)
       : await newTerminal({ ...(info?.shell && info.shell !== 'default' ? { shell: info.shell } : {}), nextTo: panelId });
   if (next) await closeTerminal(id, { force: true });
   return next;

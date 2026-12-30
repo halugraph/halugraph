@@ -23,13 +23,15 @@
  *   Locally the field is ignored and every text is exactly as before (`TRUST_NOTE`).
  * - *(halugraph AI, spec §13.17 The launcher)* On a hosted page where halugraph AI is offered (the OpenCode
  *   entry's `halugraphAi`, the gateway's `me.ai`), OpenCode gets its own radiogroup **Model for OpenCode** below the
- *   agents (`AiSubChoice`): **halugraph AI** (the model, the site, today's use) or **Your own AI** (OpenCode's
+ *   agents (`SubChoice`): **halugraph AI** (the model, the site, today's use) or **Your own AI** (OpenCode's
  *   `modelHint`). Arrow keys move within each group, Tab between them. With halugraph AI chosen the card shows `hint`
  *   but not `modelHint`, the note is `HALUGRAPH_AI_NOTE` (in the progress too, never the type-the-prompt or the model
  *   note), and `me.ai.problem` replaces the note and turns Start off for it (`launcher-ai-problem`); Start (and Try
  *   again) launch with `ai`. Hosted with `me.ai` but no capability → "halugraph AI: restart your workspace to get it" +
  *   **Restart workspace** (`launcher-ai-restart`); a remembered halugraph AI that is not offered now says why
- *   (`launcher-ai-unavailable`). The card asks the gateway for `me` on mount, at most once a minute. Locally none of it.
+ *   (`launcher-ai-unavailable`). Where the site and this workspace have several Gemini models in common, a third radiogroup
+ *   **Gemini model** (`launcher-ai-models`) chooses one; where none, halugraph AI cannot start until the workspace was restarted
+ *   (`launcher-ai-models-restart`). The card asks the gateway for `me` on mount, at most once a minute. Locally none of it.
  * - *(brands, spec §13.18)* On a site whose brand lists its AIs only those are here, in its order (`useOffer`): the OpenCode row
  *   stands for `opencode` and for the site's own AI, "Model for OpenCode" shows the listed ones, and with the site's own alone
  *   OpenCode never starts with another model (`siteOnly`). Nothing left for this account → one line
@@ -54,6 +56,7 @@ import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { SvgIconComponent } from '@mui/icons-material';
 import type { CloudAiInfo } from '../../shared/cloudApi';
+import { geminiDisplayName } from '../../shared/halugraphAi';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { useHostedPage } from '../cloud/hosted';
 import { RESTART_TITLE, restartWorkspace } from '../cloud/restart';
@@ -69,9 +72,12 @@ import { monoFont } from '../theme';
 import {
   AGENT_FILES_HIDE,
   AGENT_LABEL,
+  AI_MODELS_CAPTION,
   AI_SUBCHOICE_LABEL,
   CHOICE_LABEL,
+  GEMINI_MODEL_LABEL,
   HALUGRAPH_AI_LABEL,
+  HALUGRAPH_AI_MODELS_RESTART,
   HALUGRAPH_AI_NOTE,
   HALUGRAPH_AI_RESTART_HINT,
   HALUGRAPH_AI_SILENT,
@@ -81,6 +87,7 @@ import {
   agentFilesNote,
   OPENCODE_TYPE_PROMPT,
   agentTerminals,
+  aiModelLine,
   cliStatus,
   halugraphAiOf,
   halugraphAiSite,
@@ -89,7 +96,6 @@ import {
   launchPhase,
   outdatedSentence,
   terminalsOf,
-  type AiChoice,
   type CliStatus,
   type LaunchFailure,
   type LaunchPhase,
@@ -104,6 +110,7 @@ import {
   useAgentsAvailable,
   useAgentTerminals,
   useAiChoice,
+  useAiModels,
   useHalugraphAiOffered,
   useLauncher,
   useLauncherChoice,
@@ -200,9 +207,9 @@ function AgentFilesNote({ agent }: { agent: AgentCli }) {
   );
 }
 
-/** *(halugraph AI)* `HALUGRAPH_AI_NOTE` for this user, or null before the gateway said `me.ai`. */
-function halugraphAiNote(ai: CloudAiInfo | undefined): string | null {
-  return ai ? HALUGRAPH_AI_NOTE(halugraphAiSite(), ai.model, ai.budgetMicroUsd) : null;
+/** *(halugraph AI)* `HALUGRAPH_AI_NOTE` for this user and the model selected (`several`: from several; the site's default is nobody's choice), or null before the gateway said `me.ai`. */
+function halugraphAiNote(ai: CloudAiInfo | undefined, model: string | undefined, several: boolean): string | null {
+  return ai ? HALUGRAPH_AI_NOTE(halugraphAiSite(), model ?? ai.model, ai.budgetMicroUsd, !several ? undefined : model === undefined || model === ai.model ? 'default' : 'yours') : null;
 }
 
 /**
@@ -210,11 +217,12 @@ function halugraphAiNote(ai: CloudAiInfo | undefined): string | null {
  * imported agent files the agent-files note instead — and, for OpenCode, its model note after it. *(halugraph AI)*
  * OpenCode with halugraph AI: `HALUGRAPH_AI_NOTE` in place of the model note.
  */
-function TrustNoteSlot({ agent, ai, testId }: { agent: AgentCli; ai?: 'halugraph'; testId?: string }) {
+function TrustNoteSlot({ agent, ai, aiModel, testId }: { agent: AgentCli; ai?: 'halugraph'; aiModel?: string; testId?: string }) {
   const files = useImportedAgentFiles();
   const meAi = useCloudMe((s) => s.me?.ai);
   const withAi = agent === 'opencode' && ai === 'halugraph';
-  const aiNote = withAi ? halugraphAiNote(meAi) : null;
+  const several = (useAiModels()?.models.length ?? 0) > 1;
+  const aiNote = withAi ? halugraphAiNote(meAi, aiModel, several) : null;
   // (halugraph AI) never OpenCode's model note: the launcher brings the model (nothing until the gateway said me.ai)
   const caption =
     withAi && aiNote === null ? null : (
@@ -353,24 +361,37 @@ function OptionRow({ choice, dense, selected, status, info, onSelect, onKeyDown,
 /** The second line of "Your own AI" when OpenCode has a model of its own (no `modelHint`). */
 const OWN_AI_READY = 'The model you set up in OpenCode';
 
-interface AiSubChoiceProps {
-  choice: AiChoice;
-  /** The options, in order (`AI_CHOICES`; *(brands)* those of the site's list). */
-  choices: readonly AiChoice[];
+interface SubChoiceOption<T extends string> {
+  id: T;
+  label: string;
+  /** The second line; "": none. */
+  line: string;
+}
+
+interface SubChoiceProps<T extends string> {
+  label: string;
+  choice: T;
+  options: readonly SubChoiceOption<T>[];
   dense: boolean;
-  ai: CloudAiInfo;
-  opencode: AgentCliInfo | undefined;
-  onSelect(choice: AiChoice): void;
+  testId: string;
+  /** The attribute with a radio's id. */
+  attr: 'data-ai' | 'data-model';
+  /** Under the options. */
+  caption?: string;
+  /** Lines are never cut: the end of a model's says what it costs, and its note is the site's own text. */
+  whole?: boolean;
+  onSelect(choice: T): void;
 }
 
 /**
- * *(halugraph AI)* "Model for OpenCode": its own radiogroup below the agents (a radio inside the OpenCode row's
- * radio would be invalid), one tab stop; ↑ ↓ ← → Home End move within it (a ring).
+ * *(halugraph AI)* "Model for OpenCode" and "Gemini model": each its own radiogroup below the agents (a radio inside the
+ * OpenCode row's radio would be invalid), one tab stop; ↑ ↓ ← → Home End move within it (a ring).
  */
-function AiSubChoice({ choice, choices, dense, ai, opencode, onSelect }: AiSubChoiceProps) {
+function SubChoice<T extends string>({ label, choice, options, dense, testId, attr, caption, whole = false, onSelect }: SubChoiceProps<T>) {
   const labelId = useId();
-  const refs = useRef<Partial<Record<AiChoice, HTMLButtonElement | null>>>({});
+  const refs = useRef<Partial<Record<T, HTMLButtonElement | null>>>({});
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const choices = options.map((o) => o.id);
     const i = choices.indexOf(choice);
     const n = choices.length;
     const next =
@@ -388,17 +409,13 @@ function AiSubChoice({ choice, choices, dense, ai, opencode, onSelect }: AiSubCh
     onSelect(next);
     refs.current[next]?.focus();
   };
-  const secondary: Record<AiChoice, string> = {
-    halugraph: HALUGRAPH_AI_SECONDARY(halugraphAiSite(), ai.model, ai.usedMicroUsd, ai.budgetMicroUsd),
-    own: opencode?.modelHint?.trim() || OWN_AI_READY,
-  };
   return (
-    <Box data-testid="launcher-ai-choice" sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, pl: 4.5, minWidth: 0 }}>
+    <Box data-testid={testId} sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, pl: 4.5, minWidth: 0 }}>
       <Typography id={labelId} variant="caption" component="div" sx={{ color: 'text.secondary', fontWeight: 600, lineHeight: 1.3 }}>
-        {AI_SUBCHOICE_LABEL}
+        {label}
       </Typography>
       <Box role="radiogroup" aria-labelledby={labelId} sx={{ display: 'flex', flexDirection: 'column', gap: dense ? 0.375 : 0.5 }}>
-        {choices.map((c) => {
+        {options.map(({ id: c, label: name, line }) => {
           const selected = c === choice;
           return (
             <ButtonBase
@@ -409,7 +426,7 @@ function AiSubChoice({ choice, choices, dense, ai, opencode, onSelect }: AiSubCh
               role="radio"
               aria-checked={selected}
               tabIndex={selected ? 0 : -1}
-              data-ai={c}
+              {...{ [attr]: c }}
               onClick={() => onSelect(c)}
               onKeyDown={onKeyDown}
               sx={(t) => ({
@@ -444,27 +461,34 @@ function AiSubChoice({ choice, choices, dense, ai, opencode, onSelect }: AiSubCh
               />
               <Box sx={{ minWidth: 0, flex: 1 }}>
                 <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.3, color: 'text.primary', fontSize: 13 }} noWrap>
-                  {c === 'halugraph' ? HALUGRAPH_AI_LABEL : OWN_AI_LABEL}
+                  {name}
                 </Typography>
                 {/* two lines at most: today's use must stay readable in the dense panel (the full text in the tooltip) */}
-                <Box
-                  component="span"
-                  title={secondary[c].replace(/`/g, '')}
-                  sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', fontSize: 11.5, lineHeight: 1.35, color: 'text.secondary', overflowWrap: 'anywhere' }}
-                >
-                  <InlineCodeText text={secondary[c]} />
-                </Box>
+                {line !== '' && (
+                  <Box
+                    component="span"
+                    title={line.replace(/`/g, '')}
+                    sx={{ ...(whole ? { display: 'block' } : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }), fontSize: 11.5, lineHeight: 1.35, color: 'text.secondary', overflowWrap: 'anywhere' }}
+                  >
+                    <InlineCodeText text={line} />
+                  </Box>
+                )}
               </Box>
             </ButtonBase>
           );
         })}
       </Box>
+      {caption && (
+        <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0, lineHeight: 1.45 }}>
+          {caption}
+        </Typography>
+      )}
     </Box>
   );
 }
 
 /** *(halugraph AI)* The Restart workspace action (the flow of File → Restart workspace…). */
-function RestartWorkspaceButton({ reason = 'halugraph-ai' }: { reason?: 'halugraph-ai' | 'offer' }) {
+function RestartWorkspaceButton({ reason = 'halugraph-ai' }: { reason?: 'halugraph-ai' | 'ai-models' | 'offer' }) {
   return (
     <Box>
       <Button size="small" variant="outlined" startIcon={<RefreshOutlined />} onClick={() => void restartWorkspace({ reason })}>
@@ -716,7 +740,7 @@ function LaunchProgress({ onManual }: { onManual?: () => void }) {
           </Box>
         ))}
       </Box>
-      {(p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started') && !typePrompt && <TrustNoteSlot agent={pending.agent} ai={pending.ai} />}
+      {(p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started') && !typePrompt && <TrustNoteSlot agent={pending.agent} ai={pending.ai} aiModel={pending.aiModel} />}
       {typePrompt && !slow && (
         <Note tone="info" icon={<InfoOutlined />}>
           <TypePrompt testId="launcher-type-prompt" />
@@ -751,7 +775,7 @@ function LaunchProgress({ onManual }: { onManual?: () => void }) {
           </Button>
         )}
         {(p.phase === 'exited' || p.phase === 'failed' || slow) && (
-          <Button size="small" variant={p.phase === 'starting' ? 'text' : 'contained'} startIcon={<RefreshOutlined />} onClick={() => void startAgent(pending.agent, pending.ai)}>
+          <Button size="small" variant={p.phase === 'starting' ? 'text' : 'contained'} startIcon={<RefreshOutlined />} onClick={() => void startAgent(pending.agent, pending.ai && { model: pending.aiModel })}>
             Try again
           </Button>
         )}
@@ -834,6 +858,12 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
   const opencodeShown = selectedCli === 'opencode';
   const withAi = opencodeShown && aiOffered && aiChoice === 'halugraph';
   const aiProblem = withAi ? meAi?.problem : undefined;
+  // the Gemini model halugraph AI would start with; without one this workspace has none of the site's models
+  const aiModels = useAiModels();
+  const aiModel = aiModels?.model?.model;
+  // several: the group says it beside the model
+  const aiStuck = aiProblem?.text ?? (withAi && aiModels?.models.length === 1 && aiModels.model?.blocked ? `${geminiDisplayName(aiModels.model.model)} ${aiModelLine(aiModels.model, '')}.` : undefined);
+  const noModel = withAi && !aiProblem && aiModels !== null && aiModels.model === null;
   // hosted, me.ai, a ready OpenCode without the capability: this project server started before `ai:`
   const needsRestart = opencodeShown && !aiOffered && !!meAi && statusOf('opencode') === 'ready' && halugraphAiOf(agents) === null;
   // a remembered halugraph AI that is not offered now: why, in one line (once the gateway answered)
@@ -844,6 +874,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
   useEffect(() => {
     if (hasMeAi) void refreshMeIfStale();
   }, [hasMeAi]);
+  const aiLine = meAi ? HALUGRAPH_AI_SECONDARY(halugraphAiSite(), aiModel ?? meAi.model, meAi.usedMicroUsd, meAi.budgetMicroUsd) : '';
   // the model / sign-in hint only while OpenCode starts with its own AI; local mode reads exactly as before
   const selectedInfo = selectedCli ? infoOf(selectedCli) : undefined;
   const shownHint = [selectedInfo?.hint?.trim(), withAi || (opencodeShown && siteOnly) ? undefined : selectedInfo?.modelHint?.trim()].filter((h): h is string => !!h).join(' ');
@@ -956,10 +987,32 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
 
           {opencodeShown && aiOffered && meAi && !mayName('opencode') ? (
             <Typography data-testid="launcher-ai-today" variant="caption" component="p" sx={{ color: 'text.secondary', m: 0, pl: 4.5, lineHeight: 1.45 }}>
-              {HALUGRAPH_AI_SECONDARY(halugraphAiSite(), meAi.model, meAi.usedMicroUsd, meAi.budgetMicroUsd)} · runs in OpenCode
+              {aiLine} · runs in OpenCode
             </Typography>
           ) : opencodeShown && aiOffered && meAi && aiChoice && (
-            <AiSubChoice choice={aiChoice} choices={aiChoices} dense={dense} ai={meAi} opencode={opencodeInfo} onSelect={setAiChoice} />
+            <SubChoice
+              label={AI_SUBCHOICE_LABEL}
+              testId="launcher-ai-choice"
+              attr="data-ai"
+              choice={aiChoice}
+              options={aiChoices.map((c) => (c === 'halugraph' ? { id: c, label: HALUGRAPH_AI_LABEL, line: aiLine } : { id: c, label: OWN_AI_LABEL, line: opencodeInfo?.modelHint?.trim() || OWN_AI_READY }))}
+              dense={dense}
+              onSelect={setAiChoice}
+            />
+          )}
+
+          {withAi && meAi && aiModel !== undefined && aiModels !== null && aiModels.models.length > 1 && (
+            <SubChoice
+              label={GEMINI_MODEL_LABEL}
+              testId="launcher-ai-models"
+              attr="data-model"
+              choice={aiModel}
+              options={aiModels.models.map((m) => ({ id: m.model, label: geminiDisplayName(m.model), line: aiModelLine(m, meAi.model) }))}
+              dense={dense}
+              caption={AI_MODELS_CAPTION}
+              whole
+              onSelect={aiModels.setModel}
+            />
           )}
 
           {unavailable ? (
@@ -1046,20 +1099,25 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
                 variant="contained"
                 size="large"
                 fullWidth
-                disabled={selectedStatus === 'checking' || ended !== null || !!aiProblem || (opencodeShown && siteOnly && !withAi)}
+                disabled={selectedStatus === 'checking' || ended !== null || !!aiProblem || noModel || (withAi && aiModels?.model?.blocked !== undefined) || (opencodeShown && siteOnly && !withAi)}
                 startIcon={selectedStatus === 'checking' ? <CircularProgress size={14} thickness={5} color="inherit" /> : <PlayArrowRounded />}
-                onClick={() => void startAgent(selectedCli, withAi ? 'halugraph' : undefined)}
+                onClick={() => void startAgent(selectedCli, withAi ? { model: aiModel } : undefined)}
                 sx={{ py: 0.75, fontWeight: 600 }}
               >
                 {connected || runningHere ? `Start another ${AGENT_LABEL[selectedCli]}` : `Start ${AGENT_LABEL[selectedCli]}`}
               </Button>
-              {aiProblem ? (
+              {aiStuck ? (
                 // (halugraph AI) the problem replaces the note; Start is off for halugraph AI only
                 <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-ai-problem">
-                  <span>{aiProblem.text}</span>
+                  <span>{aiStuck}</span>
+                </Note>
+              ) : noModel ? (
+                <Note tone="info" icon={<InfoOutlined />} testId="launcher-ai-models-restart">
+                  <span>{HALUGRAPH_AI_MODELS_RESTART}</span>
+                  <RestartWorkspaceButton reason="ai-models" />
                 </Note>
               ) : opencodeShown && siteOnly && !withAi ? null : (
-                <TrustNoteSlot agent={selectedCli} ai={withAi ? 'halugraph' : undefined} testId="launcher-trust" />
+                <TrustNoteSlot agent={selectedCli} ai={withAi ? 'halugraph' : undefined} aiModel={withAi ? aiModel : undefined} testId="launcher-trust" />
               )}
             </Box>
           )}

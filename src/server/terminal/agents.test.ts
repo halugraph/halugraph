@@ -69,11 +69,14 @@ import {
   HALUGRAPH_AI_SHELL_REFUSAL,
   HALUGRAPH_AI_TERMINAL_TITLE,
   halugraphAiFilesReady,
+  halugraphAiConfigModels,
   halugraphAiLaunchCommand,
+  halugraphAiModelRefusal,
+  halugraphAiStart,
   type HalugraphAiDeps,
   type VersionOutput,
 } from './agents';
-import { aiOpencodeLauncher } from '../../cloud/workspace/aiOpencode';
+import { aiOpencodeConfig, aiOpencodeLauncher } from '../../cloud/workspace/aiOpencode';
 import type { OfferedAi } from '../../shared/offeredAgents';
 import type { TerminalAccess } from './routes';
 import type { CreateSessionOptions } from './sessions';
@@ -1389,7 +1392,7 @@ async function app(
         (async (o) => {
           const typed = typeof o.initialCommand === 'function' ? o.initialCommand(shellOf(opts.shell ?? 'bash')) : (o.initialCommand ?? '');
           sessions.push({ opts: o, typed });
-          return { ...terminal, title: o.title ?? '', agent: o.agent, cols: o.cols, rows: o.rows, ...(o.ai ? { ai: o.ai } : {}), ...(o.auto ? { auto: o.auto } : {}) };
+          return { ...terminal, title: o.title ?? '', agent: o.agent, cols: o.cols, rows: o.rows, ...(o.ai ? { ai: o.ai } : {}), ...(o.aiModel ? { aiModel: o.aiModel } : {}), ...(o.auto ? { auto: o.auto } : {}) };
         }),
     }),
   );
@@ -2405,6 +2408,137 @@ describe('(halugraph AI) POST /api/agents/launch {agent: "opencode", ai: "halugr
   });
 });
 
+describe('(halugraph AI, spec §13.17) a workspace that offers several models', () => {
+  const HELIUM = 'gemini-helium';
+  const CARBON = 'gemini-4-carbon';
+  const TWO: HalugraphAiDeps = { ...AI_DEPS, model: HELIUM, models: [HELIUM, CARBON] };
+  const BODY = { agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 };
+  const CARBON_LINE = `/tmp/halugraph-ai/opencode --halugraph-model=gemini-4-carbon --prompt ${PROMPT_DQ}`;
+  const HELIUM_LINE = `/tmp/halugraph-ai/opencode --halugraph-model=gemini-helium --prompt ${PROMPT_DQ}`;
+  const world = (over: Parameters<typeof app>[0] = {}) => app({ hosted: true, loginHints: true, halugraphAi: TWO, files: AI_FILES, defaultShell: 'bash', ...over });
+  const launch = (a: express.Express, body: object) => request(a).post('/api/agents/launch').send(body);
+
+  it('parseLaunchRequest: aiModel only with ai, and only a Gemini model name', () => {
+    expect(parseLaunchRequest({ ...BODY, aiModel: CARBON })).toEqual({ ...BODY, aiModel: CARBON });
+    expect('aiModel' in parseLaunchRequest(BODY)).toBe(false);
+    const problem = (body: object) => {
+      try {
+        parseLaunchRequest(body);
+      } catch (err) {
+        return [(err as StoreError).status, (err as StoreError).message];
+      }
+      return null;
+    };
+    for (const agent of ['claude', 'codex', 'opencode']) expect(problem({ agent, aiModel: CARBON, cols: 80, rows: 24 }), agent).toEqual([400, '"aiModel" is for halugraph AI only']);
+    for (const aiModel of ['x', '', 'models/gemini-helium', 'gemini-helium ', "gemini-3'x", 'gemini-helium --continue', null, 1, [CARBON]]) {
+      expect(problem({ ...BODY, aiModel }), JSON.stringify(aiModel)).toEqual([400, '"aiModel" must be a Gemini model name']);
+    }
+  });
+
+  it('the line: a model is the first argument of the launcher', () => {
+    expect(halugraphAiLaunchCommand('bash', TWO.launcher, 'linux', CARBON)).toBe(CARBON_LINE);
+    expect(halugraphAiLaunchCommand('powershell', TWO.launcher, 'linux', CARBON)).toBeNull();
+  });
+
+  it('GET /available lists them, the default first', async () => {
+    const agents = (await request((await world()).app).get('/api/agents/available')).body.agents as AgentCliInfo[];
+    expect(agents.map((a) => a.halugraphAi)).toEqual([undefined, undefined, { model: HELIUM, models: [HELIUM, CARBON] }]);
+  });
+
+  it.each([
+    ['none asked for: the default, by name', undefined, HELIUM, HELIUM_LINE],
+    ['the default asked for', HELIUM, HELIUM, HELIUM_LINE],
+    ['the other one', CARBON, CARBON, CARBON_LINE],
+  ])('launch, %s', async (_name, aiModel, started, line) => {
+    const w = await world();
+    const res = await launch(w.app, { ...BODY, ...(aiModel ? { aiModel } : {}) });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(w.sessions.map((s) => [s.typed, s.opts.aiModel])).toEqual([[line, started]]);
+    expect(res.body).toMatchObject({ ai: 'halugraph', aiModel: started, terminal: { ai: 'halugraph', aiModel: started, title: HALUGRAPH_AI_TERMINAL_TITLE } });
+  });
+
+  it('a model this workspace does not offer → 409 with the way out; nothing is started', async () => {
+    const w = await world();
+    const res = await launch(w.app, { ...BODY, aiModel: 'gemini-3.8-flash' });
+    expect([res.status, res.body]).toEqual([409, { error: 'halugraph AI does not offer gemini-3.8-flash in this workspace', hint: 'Restart the workspace (File → Restart workspace…) to get the current models.' }]);
+    expect(w.sessions).toEqual([]);
+  });
+
+  it('a workspace without a list has its one model: the same line; another one → 409; no list and no model in the answers', async () => {
+    const w = await world({ halugraphAi: AI_DEPS });
+    expect((await launch(w.app, { ...BODY, aiModel: CARBON })).status).toBe(409);
+    const res = await launch(w.app, BODY);
+    expect(res.body).toEqual({ ai: 'halugraph', terminal: expect.not.objectContaining({ aiModel: expect.anything() }) });
+    expect((await launch(w.app, { ...BODY, aiModel: AI_DEPS.model })).status).toBe(200);
+    expect(w.sessions.map((s) => s.typed)).toEqual([AI_LINE, AI_LINE]);
+  });
+
+  it('auto: the model the page names, else the default; one that is not offered does not use up the one start', async () => {
+    const deps: AutoStartDeps = { agentSeen: () => false, allowed: async () => true, setAllowed: async () => undefined };
+    const w = await world({ autoStart: deps });
+    expect((await launch(w.app, { ...BODY, auto: true, aiModel: 'gemini-4-neon' })).status).toBe(409);
+    const res = await launch(w.app, { ...BODY, auto: true, aiModel: CARBON });
+    expect(res.body.terminal).toMatchObject({ auto: true, aiModel: CARBON });
+    expect(w.sessions.map((s) => s.typed)).toEqual([CARBON_LINE]);
+    const plain = await world({ autoStart: deps });
+    expect((await launch(plain.app, { ...BODY, auto: true })).body.terminal).toMatchObject({ auto: true, aiModel: HELIUM });
+    expect(plain.sessions.map((s) => s.typed)).toEqual([HELIUM_LINE]);
+  });
+
+  const FLASH = AI_DEPS.model;
+  it.each<[string, Pick<HalugraphAiDeps, 'model' | 'models'>, string[] | null, string | undefined, { model?: string } | { refused: string }]>([
+    ['one model on both sides', { model: FLASH }, [FLASH], undefined, {}],
+    ['one model, files that do not say', { model: FLASH }, null, undefined, {}],
+    ['one model, and the site has another single one now: that one starts, as it always did', { model: FLASH }, [HELIUM], undefined, {}],
+    ['… but not when the page asked by name', { model: FLASH }, [HELIUM], FLASH, { refused: FLASH }],
+    ['one model, and the files have a list with it: never the new default', { model: FLASH }, [HELIUM, CARBON, FLASH], undefined, { model: FLASH }],
+    ['one model, and the files have a list without it', { model: FLASH }, [HELIUM, CARBON], undefined, { refused: FLASH }],
+    ['a list, and another default in the files', TWO, [CARBON, HELIUM], undefined, { model: HELIUM }],
+    ['a list, and the files have one of them only', TWO, [CARBON], CARBON, {}],
+    ['… and the other one is asked for', TWO, [CARBON], undefined, { refused: HELIUM }],
+    ['a list of one', { model: HELIUM, models: [HELIUM] }, [HELIUM], HELIUM, {}],
+    ['a model only the files have', TWO, [HELIUM, CARBON, FLASH], FLASH, { refused: FLASH }],
+  ])('halugraphAiStart, %s', (_name, ai, inFiles, asked, want) => expect(halugraphAiStart(ai, inFiles, asked)).toEqual(want));
+
+  it('halugraphAiConfigModels: the ids of opencode.json, null for anything else', () => {
+    const config = aiOpencodeConfig({ model: HELIUM, models: [HELIUM, CARBON].map((model) => ({ model, thinking: 'medium' as const })), baseUrl: 'http://127.0.0.1:7078/v1beta', keyFile: '/tmp/halugraph-ai/ai.key', thinking: 'medium', contextTokens: 200_000, maxOutputTokens: 32_000 });
+    expect(halugraphAiConfigModels(JSON.stringify(config))).toEqual([HELIUM, CARBON]);
+    for (const text of [null, '', 'no json', 'null', '[]', '{}', '{"provider":null}', '{"provider":{"halugraph":{"models":{}}}}', '{"provider":{"halugraph":{"models":["x"]}}}', '{"provider":{"halugraph":{"models":{"gemini 1":{}}}}}']) {
+      expect(halugraphAiConfigModels(text), String(text)).toBeNull();
+    }
+  });
+
+  // the files are POSIX only (a Windows host refuses the launch before it)
+  it.skipIf(WIN)("another project's start wrote the shared files again with another default: what runs is what the answer names, or nothing", async () => {
+    const dir = await tmp();
+    const deps = (model: string, models?: string[]): HalugraphAiDeps => ({ model, ...(models ? { models } : {}), opencodeConfig: path.join(dir, 'ai', 'opencode.json'), launcher: path.join(dir, 'ai', 'opencode') });
+    const write = async (...models: string[]) => {
+      const o = { model: models[0], models: models.map((model) => ({ model, thinking: 'medium' as const })), baseUrl: 'http://127.0.0.1:7078/v1beta', keyFile: path.join(dir, 'ai', 'ai.key') };
+      const { opencodeConfig, launcher } = deps(models[0]);
+      await file(opencodeConfig, JSON.stringify(aiOpencodeConfig({ ...o, thinking: 'medium', contextTokens: 200_000, maxOutputTokens: 32_000 })), 0o600);
+      await file(launcher, aiOpencodeLauncher({ ...o, configPath: opencodeConfig }), 0o700);
+    };
+    await file(path.join(dir, 'bin', 'opencode'), '#!/bin/sh\necho "$@"\n', 0o755);
+    const runs = (line: string) => spawnSync('/bin/sh', ['-c', line], { encoding: 'utf8', env: { PATH: `${path.join(dir, 'bin')}:/usr/bin:/bin` } }).stdout.trim();
+    const server = (d: HalugraphAiDeps) => world({ halugraphAi: d, files: [d.opencodeConfig, d.launcher] });
+
+    const two = await server(deps(HELIUM, [HELIUM, CARBON]));
+    const one = await server(deps(FLASH));
+    await write(FLASH);
+    expect((await launch(one.app, BODY)).status).toBe(200);
+    expect(one.sessions[0].typed).not.toContain('--halugraph-model');
+    await write(CARBON, HELIUM, FLASH);
+    const res = await launch(two.app, { ...BODY, aiModel: HELIUM });
+    expect(res.body.aiModel).toBe(HELIUM);
+    expect((await launch(one.app, BODY)).status).toBe(200);
+    expect([two.sessions[0].typed, one.sessions[1].typed].map(runs)).toEqual([HELIUM, FLASH].map((m) => `--model halugraph/${m} --prompt ${AGENT_PROMPT}`));
+    await write(CARBON, HELIUM);
+    const gone = await launch(one.app, BODY);
+    expect([gone.status, gone.body]).toEqual([409, halugraphAiModelRefusal(FLASH)]);
+    expect(one.sessions).toHaveLength(2);
+  });
+});
+
 describe('(auto start, spec §13.17) halugraph AI by itself: at most once in a run, decided here', () => {
   const SIZE = { cols: 80, rows: 24 };
   const AUTO = { agent: 'opencode', ai: 'halugraph', auto: true, ...SIZE };
@@ -2719,6 +2853,10 @@ describe('(halugraph AI) server.ts: HostedStartOptions.ai reaches the launcher (
     for (const [ai, field] of [
       [{ ...deps, model: 'x' }, 'ai.model'],
       [{ ...deps, model: 'models/gemini-3.8-flash' }, 'ai.model'],
+      [{ ...deps, models: [] }, 'ai.models'],
+      [{ ...deps, models: ['gemini-helium', deps.model] }, 'ai.models'],
+      [{ ...deps, models: [deps.model, deps.model] }, 'ai.models'],
+      [{ ...deps, models: deps.model }, 'ai.models'],
       [{ ...deps, opencodeConfig: 'halugraph-ai/opencode.json' }, 'ai.opencodeConfig'],
       [{ ...deps, launcher: 'opencode' }, 'ai.launcher'],
       [{ ...deps, launcher: '' }, 'ai.launcher'],

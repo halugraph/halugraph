@@ -21,6 +21,7 @@ import {
   freePort,
   HARNESS_PASSWORD_N,
   harnessAiConfig,
+  harnessAiModels,
   harnessConfig,
   harnessGatewayOptions,
   loopbackLookup,
@@ -214,6 +215,15 @@ describe('(halugraph AI, spec §13.17) harnessAiConfig: cloud.yaml\'s defaults, 
     expect(harnessAiConfig(true)).toEqual(d);
     expect(harnessAiConfig({ dailyBudgetMicroUsd: 0, access: 'acl' })).toEqual({ ...d, dailyBudgetMicroUsd: 0, access: 'acl' });
     const cfg = harnessConfig({ port: 4000, dataDir: '/tmp/x', aclPath: '/tmp/x/acl.yaml', githubUrl: 'http://127.0.0.1:9', overrides: { ai: d } });
+    expect(cloudConfigProblem(cfg)).toBeNull();
+  });
+
+  it('harnessAiModels: Helium, then Carbon, each with a price; a partial still changes the rest', () => {
+    const two = harnessAiModels();
+    expect(two.models!.map((m) => m.model)).toEqual(['gemini-helium', 'gemini-4-carbon']);
+    expect(two.prices.map((p) => [p.model, p.from])).toEqual([['gemini-4-carbon', '2000-01-01'], ['gemini-helium', '2000-01-01']]);
+    expect(harnessAiModels({ dailyBudgetMicroUsd: 7 })).toEqual({ ...two, dailyBudgetMicroUsd: 7 });
+    const cfg = harnessConfig({ port: 4000, dataDir: '/tmp/x', aclPath: '/tmp/x/acl.yaml', githubUrl: 'http://127.0.0.1:9', overrides: { ai: two } });
     expect(cloudConfigProblem(cfg)).toBeNull();
   });
 });

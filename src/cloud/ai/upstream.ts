@@ -8,7 +8,7 @@
  *   as it is; the broker answers `upstream-refused` and tells the admin ("Google answered with a redirect"). No proxy
  *   variable is read.
  * * **The address family is fixed**: `family: 6` for `ai.upstream_ip: ipv6` (the real key is restricted to
- *   ornio's IPv6 address), else 4.
+ *   ornio's IPv6 network), else 4.
  * * The request is exactly `POST <origin>/v1beta/models/<model>:<method>[?alt=sse]` with the headers `content-type:
  *   application/json`, `content-length` (the slices' sum), `x-goog-api-key` (Google's key) and `user-agent:
  *   halugraph-ai/<version>` — plus Node's own `host` and `connection`. Nothing of the client's is forwarded.

@@ -98,6 +98,25 @@ works** are live too: administrators pin published works to `https://halugraph.c
 | `0.1.0-3f75389` | 2026-10-03 | published sites on `halugraph.cc` (spec §13.13), project archives (.zip, spec §13.15), the network caps |
 | `0.1.0-547ebb3` | 2026-10-03 | the first release with the desktop packages (spec §14), signed by the owner (key id `6173ea065d7af2a0`) |
 | `0.1.0-ff92939` | 2026-10-09 | agent compiles, the template's plugins and halugraph's skills, Claude Code's plugin seed in the workspace image (`release.sh` built the seed; the smoke passed), bash in workspace terminals, Featured works (spec §13.16; nothing pinned yet), the homepage and sign-in fixes |
+| `0.1.0-78d1ae5` | 2026-12-29 | discussion first: the conversation has its own column (PR 1); background tasks (PR 2); the code of halugraph AI, still off, and the uplink cap without an IFB, both from 2026-10-11 |
+| `0.1.0-3228b6f` | 2026-12-29 | compile cards start small (PR 3) |
+| `0.1.0-743e512` | 2026-12-29 | stored conversations: the user decides what is kept with the project (PR 4) |
+| `0.1.0-d967af4` | 2026-12-29 | sign-up with a CD-Key, 5 GB for new accounts (PR 5) |
+| `0.1.0-aecdafc` | 2026-12-29 | the simple view, concept maps, saves that never overwrite a newer change (PR 6) |
+| `0.1.0-3e69df5` | 2026-12-29 | wsd tries an incomplete firewall again before it stops every workspace (PR 7) |
+| `0.1.0-8c7a019` | 2026-12-29 | graphs by default, change cards with Undo, a chat-first start (PR 8) |
+| `0.1.0-430b477` | 2026-12-29 | phones: the page no longer scrolls behind the address bar (PR 9) |
+| `0.1.0-fe1bfdb` | 2026-12-29 | new projects build installable apps that do not zoom on phones (PR 10) |
+| `0.1.0-1ada575` | 2026-12-29 | brand packs in the server, and which AIs a brand offers (spec §13.18; PR 11) |
+| `0.1.0-1565345` | 2026-12-29 | the phone layout of the dashboard, the editor, the graph and the terminal (PR 12) |
+| `0.1.0-6cebb47` | 2026-12-29 | the user's own assistants: sign-in and the project side, switched off (spec §13.19; PR 13) |
+| `0.1.0-bcd54b3` | 2026-12-29 | the assistants' tools, still switched off (PR 14) |
+| `0.1.0-4aafd11` | 2026-12-29 | the brand in the dashboard, the editor and every sentence (PR 15) |
+| `0.1.0-9121246` | 2026-12-29 | the page to connect an assistant, the account card, doctor's checks (PR 16); `assistants:` switched on that evening. halugraph AI turned on with this release on 2026-12-30 |
+| `0.1.0-4fef1e0` | 2026-12-30 | programs run from `/tmp` in a workspace, so OpenCode with halugraph AI starts (PR 17) |
+| `0.1.0-66236c5` | 2026-12-30 | Claude Code 2.1.358, Codex 0.180.0 and OpenCode 1.19.6 in the workspace image (PR 18) |
+| `0.1.0-f748f3d` | 2026-12-30 | halugraph AI can list several Gemini models, a price for cache writes, `ai preflight` (PR 19); the site still has its one model |
+| `0.1.0-6d20570` | 2026-12-30 | halugraph AI starts by itself, the terminal has a Hide button (PR 20) |
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
   systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1; util-linux's `nsenter` runs
@@ -262,14 +281,20 @@ works** are live too: administrators pin published works to `https://halugraph.c
     again) — remove a `publishing.max_featured` line first.
 * **halugraph AI** *(spec §13.17; runbook "halugraph AI"; every root block needs the owner's approval; **release
   first**: an older release refuses `ai:` and `ai_daily_usd`)*: Gemini for OpenCode in workspaces, paid by the owner,
-  through its own service `halugraph-ai.service` (user `halugraph-ai`). Not turned on yet.
-  * **Google (the owner):** a Gemini API key of the **paid** project. The owner stays on **Tier 1** (2026-10-11), which
-    pauses all of the billing account's projects at **$250 a month** and allows $10 per 10 minutes — so ornio's
-    `cloud.yaml` says `daily_usd_total: 8` (8 × 31 = $248; the code's default is 15) and `daily_usd_per_user: 5`.
-    Restrict the key to the Generative Language API and to **ornio's IPv6 address** (`ai.upstream_ip: ipv6`; first
-    `ip -6 route show default` — if it prints nothing, `ipv4` and ornio's IPv4 address, which workspaces share). A
-    monthly spend cap of at most $250, a daily request quota of 5 000 for the model, budget alerts at 50 / 90 / 100 % of
-    $248; AI Studio's "Logs and datasets" off for the project.
+  through its own service `halugraph-ai.service` (user `halugraph-ai`). **On at halugraph.com since 2026-12-30**, with the single
+  `model: gemini-3.8-flash`, $10 per user and $25 in all a day.
+  * **Models:** the shipped `cloud.yaml` lists two, `gemini-helium` (the default) and `gemini-4-carbon`; users choose one. A running site
+    with a single `model:` stays as it is. Its owner changes it with the runbook's "From one model to two on a running site":
+    `halugraph-cloud ai preflight` on a copy of `cloud.yaml` (only the owner: it uses the real key and costs up to about $0.25), with
+    the old model as the last entry so that open projects go on, the prices, doctor, a restart of the broker and the gateway, a look, and the way back.
+  * **Google (the owner):** a Gemini API key of the **paid** project. **Check the billing tier:** the shipped
+    `daily_usd_total: 25` (with `daily_usd_per_user: 10`) is at most 25 × 31 = $775 a month. Tier 1 pauses all of the billing
+    account's projects at $250 a month and allows $10 per 10 minutes; Tier 2 pauses them at $2,000. On Tier 1 write 8 (8 × 31 =
+    $248). The code's default is 15. Restrict the key to the Generative Language API and to **the host's IPv6 network, its /64**, not one
+    address, because temporary addresses change (`ai.upstream_ip: ipv6`; first `ip -6 route show default` — if it prints
+    nothing, `ipv4` and ornio's IPv4 address, which workspaces share). A monthly spend cap a little above a full month and below the
+    tier's own, a daily request quota of 5 000 for each model, budget alerts at 50 / 90 / 100 %; AI Studio's "Logs and datasets" off
+    for the project.
   * **Host:** user and group `halugraph-ai` (`halugraph` a member, `halugraph-ai` not in group `halugraph`),
     `/etc/tmpfiles.d/halugraph.conf`, the credential `/etc/halugraph/credentials/gemini-api-key` (root 0400; the key is
     the owner's alone), the unit `halugraph-ai.service` (state in `/var/lib/halugraph-ai`, its control socket
@@ -280,11 +305,15 @@ works** are live too: administrators pin published works to `https://halugraph.c
     `halugraph-wsd.service` (its comment names these modes) is installed with the broker's unit.
   * **Off:** `daily_usd_per_user: 0` + `systemctl restart halugraph-ai` (users see "off"); for good: stop and disable
     the unit, revoke the key at Google, shred the file.
-  * **Prices** (USD per 1M tokens, Google's paid Standard tier, https://ai.google.dev/gemini-api/docs/pricing, "Last
-    updated 2026-10-09 UTC"): the shipped entry is today's, $0.75 / $3.75 / $0.075 for `gemini-3.8-flash` from
-    2026-09-02. Google lists $1.50 / $7.50 / $0.15 from 2027-01-01: add that entry before then, or the meter counts
-    half the real cost. Any later change: an entry with its `model` and `from` (doctor fails without a price for today,
-    and warns when the newest entry is over a year old).
+  * **Prices** (USD per 1M tokens as input / output / cached input, Google's paid Standard tier,
+    https://aistudio.google.com/docs/pricing, read 2026-12-30): `gemini-helium` 1.50 / 7.50 / 0.075, `gemini-4-carbon` 4.00 / 20.00 /
+    0.20. From 2027-01-12 cache writes cost 1.25 times the input price on all Gemini 4 models, Gemini Helium included: a second line per
+    model with `cache_write` 1.875 and 5.00. `gemini-3.8-flash`, which halugraph.com runs, costs 0.75 / 3.75 / 0.075, and 1.50 / 7.50 / 0.15
+    from 2027-01-01, which needs its own line. Any later change: an entry with its `model` and `from`. A listed model without a
+    price today is not offered; doctor fails when none has one, and warns when a `cache_write` is missing or the newest entry
+    is over a year old.
+  * **Rollback** to a release from before 0.1.0-f748f3d: one `model:` instead of `models:`, no `cache_write` (its rate goes into
+    `input`), no `thinking` of `minimal` or `xhigh`, first.
   * **Rollback** to a release without halugraph AI: stop and disable `halugraph-ai.service`, remove `ai:` from
     `cloud.yaml` and `ai_daily_usd` from `acl.yaml` first (`release.sh --rollback` refuses otherwise). `release.sh`
     restarts `halugraph-ai.service` between wsd and the gateway where it is enabled, and notes an installed unit,

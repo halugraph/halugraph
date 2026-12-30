@@ -45,6 +45,11 @@ export function isAiModel(v: unknown): v is string {
   return typeof v === 'string' && AI_MODEL_RE.test(v);
 }
 
+/** The models a workspace's files offer: 1 to 4 model ids, none twice, `first` (the default) first. */
+export function isAiModelList(v: unknown, first: string): v is string[] {
+  return Array.isArray(v) && v.length >= 1 && v.length <= 4 && v.every(isAiModel) && v[0] === first && new Set(v).size === v.length;
+}
+
 /** Gemini's thinking levels. Not every model has every level; the broker sends the configured one as it is. */
 export const AI_THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 export type AiThinking = (typeof AI_THINKING_LEVELS)[number];

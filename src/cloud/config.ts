@@ -566,7 +566,7 @@ function projectTemplatesProblem(list: unknown, insecureDev: boolean): string | 
 /**
  * `ai:`'s defaults and bounds. Money is USD in cloud.yaml and integers in `AiConfig`: budgets micro-USD
  * (at most 2 decimals: cents), prices pico-USD per token (USD per 1M tokens, at most 6 decimals: $0.75 = 750 000).
- * The code default of `daily_usd_total` stays 15 (the owner's decision; ornio's shipped cloud.yaml sets 8).
+ * The code default of `daily_usd_total` stays 15 (the owner's decision; ornio's shipped cloud.yaml sets 25).
  */
 export const AI_LIMITS = {
   dailyUsdPerUser: { def: 5, min: 0, max: 1000 },

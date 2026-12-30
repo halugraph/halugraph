@@ -63,6 +63,13 @@ describe('Restart workspace (spec §13.6 item 3)', () => {
     expect(d.actions).toEqual(['Cancel', 'Restart workspace']);
   });
 
+  it('(halugraph AI) opened for the current models: the dialog says so', async () => {
+    const p = restartWorkspace({ client: client([op({ state: 'done' })]), reload: vi.fn(), sleep, reason: 'ai-models' });
+    const d = await answer('Cancel');
+    await p;
+    expect(d.markdown).toMatch(/^Restarting your workspace gives this project halugraph AI's current models\.\n\n/);
+  });
+
   it('(brands) opened for an AI the site offers now: the dialog says so', async () => {
     const p = restartWorkspace({ client: client([op({ state: 'done' })]), reload: vi.fn(), sleep, reason: 'offer' });
     const d = await answer('Cancel');

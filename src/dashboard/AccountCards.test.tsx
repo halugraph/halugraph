@@ -110,6 +110,14 @@ describe('(halugraph AI, spec §13.17) HalugraphAiCard: today\'s use, the reset,
     expect(within(c).getByRole('progressbar', { name: AI_CARD_TEXT.barLabel })).toHaveAttribute('aria-valuenow', '0');
   });
 
+  it('several models: names each; one in a list reads as one', () => {
+    const m = (model: string) => ({ model, thinking: 'medium' as const });
+    const c = card(ai({ model: 'gemini-helium', models: [m('gemini-helium'), m('gemini-4-carbon')] }));
+    expect(c).toHaveTextContent('Gemini Helium or Gemini 4 Carbon for OpenCode, paid for by halugraph.com. Start it');
+    expect(AI_CARD_TEXT.about(['gemini-1', 'gemini-2', 'gemini-3'], 'x')).toMatch(/^Gemini 1, Gemini 2 or Gemini 3 for OpenCode/);
+    expect(AI_CARD_TEXT.about(['gemini-1'], 'x')).toBe(AI_CARD_TEXT.about('gemini-1', 'x'));
+  });
+
   it('a use below half a cent reads "<$0.01"; the bar follows the use, never the remainder', () => {
     const c = card(ai({ usedMicroUsd: 3_000 }));
     expect(c).toHaveTextContent('Today: <$0.01 of $5.00');

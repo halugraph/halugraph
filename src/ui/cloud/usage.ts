@@ -5,7 +5,7 @@
  * usage from 80 % on and the "Restart workspace" offer; a critical or full disk also gets a toast at every load.
  *
  * *(halugraph AI, spec §13.17 The launcher)* `me.ai` (today's use, the budget, a problem, the last refusal that
- * stopped OpenCode) is kept when well formed (`isCloudAiInfo`) and dropped otherwise — the rest of the answer stays.
+ * stopped OpenCode) is kept when well formed (`cloudAiInfoOf`) and dropped otherwise — the rest of the answer stays.
  * While a terminal runs OpenCode with halugraph AI (`TerminalInfo.ai`), `me` is asked every {@link AI_ME_POLL_MS} too
  * (`startAiMePolling`, part of `startMePolling`), so the editor sees a refusal within a minute; the Agent launcher
  * asks at most once a minute when it shows halugraph AI (`refreshMeIfStale`).
@@ -13,7 +13,7 @@
 import { create } from 'zustand';
 import type { CloudMeResponse, CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
 import { usageLevel } from '../../shared/cloudNames';
-import { isCloudAiInfo } from '../../shared/halugraphAi';
+import { cloudAiInfoOf } from '../../shared/halugraphAi';
 import type { CloudUsage, ServerState } from '../../shared/types';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
@@ -136,11 +136,13 @@ export function usageNotice(usage: CloudUsage | null | undefined): UsageNotice |
   return { level, text: `Your workspace is full (${amounts}): uploads, compiles and pulls are refused. ${howTo}` };
 }
 
-/** *(halugraph AI)* The answer without a malformed `ai` (the rest of `me` is kept; the launcher then offers no halugraph AI). */
+/** *(halugraph AI)* The answer without a malformed `ai` (the rest of `me` is kept; the launcher then offers no halugraph AI), or without a malformed list of models alone. */
 export function withWellFormedAi(me: CloudMeResponse): CloudMeResponse {
-  if (me.ai === undefined || isCloudAiInfo(me.ai)) return me;
+  if (me.ai === undefined) return me;
+  const ai = cloudAiInfoOf(me.ai);
+  if (ai === me.ai) return me;
   const { ai: _malformed, ...rest } = me;
-  return rest;
+  return ai ? { ...rest, ai } : rest;
 }
 
 /** `Date.now()` of the last ask (`refreshMeIfStale`), null before the first. */

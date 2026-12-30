@@ -555,7 +555,7 @@ names no `ai-broker`.
 
 ```sh
 ls /opt/halugraph/releases
-sudoedit /etc/halugraph/cloud.yaml            # only to a release from before a key: remove publish_domain, publishing, ai, brand, …; to an IFB-era release: net_up_mbit
+sudoedit /etc/halugraph/cloud.yaml            # only to a release from before a key: remove publish_domain, publishing, ai (or its models, cache_write), brand, …; to an IFB-era release: net_up_mbit
 sudoedit /etc/halugraph/acl.yaml              # only to a release from before publishing: remove every publish: line (before halugraph AI: every ai_daily_usd:); to an IFB-era release: every net_up_mbit:
 sudo sh /opt/halugraph/current/deploy/ornio/release.sh --rollback <version>-<sha7>
 ```
@@ -1224,9 +1224,11 @@ until the user restarts it from the dashboard.
 
 ## halugraph AI
 
-halugraph AI (spec §13.17) gives OpenCode in the workspaces Google's Gemini 3.8 Flash, paid for by the owner, through
-its own service, `halugraph-ai.service` (user `halugraph-ai`), which holds Google's key. The gateway never handles
-model traffic, and its unit does not change. It stays off until `/etc/halugraph/cloud.yaml` has the `ai:` block.
+halugraph AI (spec §13.17) gives OpenCode in the workspaces Google's Gemini, paid for by the owner, through its own service,
+`halugraph-ai.service` (user `halugraph-ai`), which holds Google's key. The gateway never handles model traffic, and its
+unit does not change. A site without an `ai:` block in `/etc/halugraph/cloud.yaml` has no halugraph AI. halugraph.com has had it
+since 2026-12-30, with `model: gemini-3.8-flash`; the shipped `cloud.yaml` lists two newer models. Steps 1 to 7 turn it on for the
+first time; **From one model to two on a running site** is below them.
 **The key is the owner's alone:** no agent writes, reads or uses it, and the first trial with the real key is the
 owner's, at the owner's terminal. Every root block below is run by the owner, in this order.
 
@@ -1241,7 +1243,8 @@ workspaces started before step 4 until they restart.
 **2. IPv6 first** (read-only, your own user). If `ip -6 route show default` prints nothing, ornio has no IPv6 route
 to Google: write `upstream_ip: ipv4` in step 5 and restrict the key to ornio's IPv4 address in step 3 instead —
 weaker, because every workspace leaves through that address too (`doctor`'s `ai-ipv6` fails with `ipv6` and no route).
-The last line prints ornio's IPv6 address, the key's restriction in step 3.
+The last line prints one of ornio's IPv6 addresses. Step 3 needs its network: the first four groups, then `::/64`
+(`2001:db8:1:2:a1b2:c3d4:e5f6:1` → `2001:db8:1:2::/64`).
 
 ```sh
 ip -6 route show default
@@ -1251,15 +1254,19 @@ curl -6 -s https://ifconfig.co
 
 **3. The owner, at Google** (AI Studio / Cloud Console, the paid project), in this order:
 
-- **Billing: ornio stays on Google's Tier 1** (the owner's decision, 2026-10-11). Tier 1 caps the whole billing account
-  at **$250 a month** — reaching it pauses every project of that account — and allows **$10 per 10 minutes** (past it
-  Google answers 429, which halugraph AI passes on as its retried `upstream-rate`). That is why ornio's `cloud.yaml`
-  says `daily_usd_total: 8`: 8 × 31 = $248 a month at most, under the cap (the code's default is 15).
-- **The key**: create it; API restriction → the Generative Language API; application restriction → IP addresses →
-  ornio's IPv6 address (step 2).
-- **Backstops**: a **monthly spend cap of at most $250**, a **daily request quota of 5 000** ("GenerateContent requests
-  per day" for gemini-3.8-flash), and **budget alerts at 50 / 90 / 100 % of $248**.
-- AI Studio's "Logs and datasets" off for the project.
+- **Billing: check the account's tier first.** The shipped `cloud.yaml` says `daily_usd_total: 25`: 25 × 31 = $775 a month at
+  most. Tier 1 pauses the whole billing account at **$250 a month**, every project of it, and allows **$10 per 10 minutes**
+  (past it Google answers 429, which halugraph AI passes on as its retried `upstream-rate`); Tier 2 at **$2,000**. On Tier 1
+  write `daily_usd_total: 8` (8 × 31 = $248), or halugraph AI can stop for everyone before the month ends. The code's
+  default is 15.
+- **The key**: create it; API restriction → the Generative Language API; application restriction → IP addresses → the **/64
+  network** of step 2, not the one address: the host's temporary IPv6 addresses change after some hours or days, and Google
+  would then refuse the key. Workspaces cannot use it (they leave through the IPv4 address); other machines in the same network
+  could. If the provider gives the line a new network, the restriction must follow.
+- **Backstops**: a **monthly spend cap** a little above a full month at this budget and below the tier's own (with $775 for
+  example $800; on Tier 1 at most $250), a **daily request quota of 5 000** ("GenerateContent requests per day") for each
+  model, and **budget alerts at 50 / 90 / 100 %** of that month.
+- AI Studio's "Logs and datasets" off for the project. Both models available to the project (its rate-limit page).
 
 **4. The user, the tmpfiles snippet, the credential, the unit.** **Needs the host owner's approval.** The gateway's user
 joins group `halugraph-ai` (the broker's control socket; it takes effect at the gateway's restart in step 5), while
@@ -1282,16 +1289,37 @@ sudo install -m 0644 /opt/halugraph/current/deploy/ornio/systemd/halugraph-wsd.s
 ```
 
 **5. The configuration.** **Needs the host owner's approval.** Add the `ai:` block of `deploy/ornio/cloud.yaml` (spec
-§13.9) to `/etc/halugraph/cloud.yaml`: `access: everyone`, `daily_usd_per_user: 5`, `daily_usd_total: 8` (step 3),
-`model: gemini-3.8-flash`, `thinking: medium`, `upstream_ip: ipv6` (or `ipv4`, step 2) and one price. The prices are
-Google's Gemini API pricing page, https://ai.google.dev/gemini-api/docs/pricing (Gemini 3.8 Flash, paid tier,
-Standard; "Last updated 2026-10-09 UTC", read 2026-10-11): $0.75 input, $3.75 output and $0.075 cached input per 1M
-tokens. Google lists these through 2026-12-31 and **$1.50 / $7.50 / $0.15 from 2027-01-01**: add that entry —
-`- { model: gemini-3.8-flash, from: 2027-01-01, input: 1.50, output: 7.50, cached_input: 0.15 }` — before then, or the
-meter counts half the real cost. When Google changes its prices, add an entry with its `model` and `from`.
+§13.9) to `/etc/halugraph/cloud.yaml`: `access: everyone`, `daily_usd_per_user: 10`, `daily_usd_total: 25` (step 3; 8 on
+Tier 1), two `models`, `upstream_ip: ipv6` (or `ipv4`, step 2) and their prices. **Compare the prices with Google's page**
+(https://aistudio.google.com/docs/pricing, paid tier, Standard, read 2026-12-30; USD per 1M tokens):
+
+| model | input | output | cached input | cache write, from 2027-01-12 |
+|---|---|---|---|---|
+| Gemini Helium | 1.50 | 7.50 | 0.075 | 1.875 |
+| Gemini 4 Carbon | 4.00 | 20.00 | 0.20 | 5.00 |
+
+From 2027-01-12 Google bills cache writes at 1.25 times the input price on all Gemini 4 models, Gemini Helium included. So each
+model has two lines:
+
+- `{ model: gemini-helium, from: 2026-12-18, input: 1.50, output: 7.50, cached_input: 0.075 }`
+- `{ model: gemini-helium, from: 2027-01-12, input: 1.50, output: 7.50, cached_input: 0.075, cache_write: 1.875 }`
+- `{ model: gemini-4-carbon, from: 2026-12-01, input: 4.00, output: 20.00, cached_input: 0.20 }`
+- `{ model: gemini-4-carbon, from: 2027-01-12, input: 4.00, output: 20.00, cached_input: 0.20, cache_write: 5.00 }`
+
+When Google changes a price, add a line with the `model` and the new `from`. A site that keeps `gemini-3.8-flash` needs two lines
+for it: 0.75 / 3.75 / 0.075 from 2026-09-02 and 1.50 / 7.50 / 0.15 from 2027-01-01; without the second the meter counts half the
+real cost.
 
 ```sh
 sudoedit /etc/halugraph/cloud.yaml               # the ai: block of deploy/ornio/cloud.yaml
+```
+
+**The preflight**, before users can reach the models. Only the owner runs it: it calls Google with the real key and costs a
+little (at most about $0.20 for both models, which halugraph does not meter). Go on only if it says `pass` for each model;
+the other answers are explained in "From one model to two on a running site". **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud ai preflight --key-file /etc/halugraph/credentials/gemini-api-key
 ```
 
 Then **doctor before any restart**, the broker enabled and started, the gateway restarted (it picks up its new group;
@@ -1336,6 +1364,102 @@ for u in www-data halugraph; do sudo -u "$u" node -e "require('net').connect('/r
 - [ ] If OpenCode shows "Gemini: Requests ending with a model turn …" or a function-response error, note it for spec
       §13.12, with what Google billed for the cancelled answer.
 
+**From one model to two on a running site.** A release alone changes nothing: a site with a single `model:` stays as it is
+until its owner does this. The running release must be 0.1.0-f748f3d or later (an older one refuses `models:`); choosing
+a model in the Agent panel came later, with the release that ships this section.
+
+**The old model stays in the list for now, as the last entry.** A project that is open keeps the old model's name until its workspace
+restarts, and many have halugraph AI running, because it starts by itself. Without that entry their next step is refused ("halugraph AI
+offers … only"), and only **Restart workspace**, which ends the user's terminals, helps. The last step below takes it out.
+
+*The preflight, on a copy.* Users notice nothing. In the copy, replace `model:` and `thinking:` with
+
+```yaml
+  models:
+    - { model: gemini-helium, thinking: medium }
+    - { model: gemini-4-carbon, thinking: medium, note: "strongest reasoning" }
+    - { model: gemini-3.8-flash, thinking: medium }     # the old one, until open projects have restarted
+```
+
+and add the four price lines of `deploy/ornio/cloud.yaml`. Keep the site's own budgets and **both** price lines of `gemini-3.8-flash`, from
+2026-09-02 and from 2027-01-01 (step 5). **Compare the prices with Google's page first** (step 5). At Google, all three models must be
+available to the project, each with its daily request quota (step 3). Only the owner runs the preflight: it uses the real key and costs at most
+about $0.25 for the three. **Needs the host owner's approval.**
+
+Best on or after 2027-01-01. The panel compares each model with the cheapest one, and until 2026-12-31 that is Gemini 3.8 Flash at half the
+price: Gemini Helium would read "about 2×" and Gemini 4 Carbon "about 5.3×" as fast. From 2027-01-01 it is 1 and 2.7.
+
+```sh
+sudo install -m 0600 /etc/halugraph/cloud.yaml /root/cloud-new-models.yaml
+sudoedit /root/cloud-new-models.yaml             # the three models instead of model: and thinking:, and the price lines
+sudo halugraph-cloud ai preflight --key-file /etc/halugraph/credentials/gemini-api-key --config /root/cloud-new-models.yaml
+```
+
+It prints one line per model:
+
+| it says | then |
+|---|---|
+| `pass` for each model | go on |
+| Google requires ids on function calls and responses | stop: tool steps would fail with that model, and halugraph AI needs a change first |
+| inconclusive, with Google's message | stop and read the message: a model the project may not use, a quota, the key's restriction |
+
+*The switch.* Doctor reads the copy first: `ai-config` names the three models, each with today's price, and `ai-broker` warns that the
+broker still runs the old one. `diff` shows changes in `ai:` only. The broker finishes the requests in flight (30 s at
+most), then the gateway restarts; workspaces keep running and the day's spending goes on. The old file is kept once: a second run does
+not overwrite it. **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud doctor --no-probe --config /root/cloud-new-models.yaml
+sudo diff /etc/halugraph/cloud.yaml /root/cloud-new-models.yaml
+sudo test -e /etc/halugraph/cloud.yaml.before-models || sudo cp -p /etc/halugraph/cloud.yaml /etc/halugraph/cloud.yaml.before-models
+sudo install -o root -g halugraph -m 0640 /root/cloud-new-models.yaml /etc/halugraph/cloud.yaml
+sudo systemctl restart halugraph-ai.service
+sudo systemctl restart halugraph-gateway.service
+sudo halugraph-cloud doctor --no-probe           # ai-config and ai-broker: pass, with the three models
+```
+
+Projects that are open go on with Gemini 3.8 Flash; after a restart of its workspace a project offers all three and starts with Gemini Helium.
+
+*A look.* In your own workspace, after **Restart workspace**: the Agent panel offers the three models; let each new one read a file, read a
+picture, run a command and compile. The journal's lines name the model, and the day's use has a `by model:` part. AI Studio's
+Logs page must show none of these requests. After 2027-01-12 compare a week of Google's bill per model with these numbers.
+**Needs the host owner's approval.**
+
+```sh
+journalctl -u halugraph-ai --since today | grep 'ai: '
+sudo halugraph-cloud ai usage                    # today, UTC
+```
+
+*The old model goes*, some days later, when `ai usage` shows next to no `gemini-3.8-flash` any more. In a fresh copy take out its entry in
+`models:`; its price lines may stay. Who still has it open is refused at the next step and offered **Restart workspace**.
+**Needs the host owner's approval.**
+
+```sh
+sudo install -m 0600 /etc/halugraph/cloud.yaml /root/cloud-new-models.yaml
+sudoedit /root/cloud-new-models.yaml             # without gemini-3.8-flash in models:
+sudo halugraph-cloud doctor --no-probe --config /root/cloud-new-models.yaml
+sudo diff /etc/halugraph/cloud.yaml /root/cloud-new-models.yaml
+sudo install -o root -g halugraph -m 0640 /root/cloud-new-models.yaml /etc/halugraph/cloud.yaml
+sudo systemctl restart halugraph-ai.service
+sudo systemctl restart halugraph-gateway.service
+sudo halugraph-cloud doctor --no-probe           # ai-config and ai-broker: pass, with both models
+```
+
+*Back to one model.* **This interrupts people:** every session on a model that is not in the old file is refused at its next step until its
+workspace restarts. Without a hurry, do it as above instead: a copy with `gemini-3.8-flash` as the **first** entry (the default) and the other
+two after it, and some days later a copy without those. At once: the old file and the same restarts. Doctor reads the old file first: it
+needs today's price for its model (for `gemini-3.8-flash` the line from 2027-01-01). Remembered choices are dropped without a message.
+**Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud doctor --no-probe --config /etc/halugraph/cloud.yaml.before-models
+sudo install -o root -g halugraph -m 0640 /etc/halugraph/cloud.yaml.before-models /etc/halugraph/cloud.yaml
+sudo systemctl restart halugraph-ai.service
+sudo systemctl restart halugraph-gateway.service
+sudo halugraph-cloud doctor --no-probe
+sudo rm /etc/halugraph/cloud.yaml.before-models  # it is the live file now; the next switch keeps a new one
+```
+
 **Rotating the key**: create the new key at Google (the same restrictions), write it with the `.new` + `mv` lines of
 step 4, check, restart the broker, then revoke the old key at Google. **Needs the host owner's approval.**
 
@@ -1377,6 +1501,10 @@ sudo systemctl start halugraph-ai
 `journalctl -u halugraph-ai` (one line per request, refusals summed up per minute); the admin page's halugraph AI card
 and its "AI today" column; per-user budgets in `acl.yaml` (`ai_daily_usd: 0` turns it off for one user, `default` gives
 the default — with `access: acl` only those entries get it).
+
+**Rollback** to a release from before 0.1.0-f748f3d, which knows one model only: first write one `model:` instead of
+`models:`, take `cache_write` out of the prices (put its rate into `input`) and use no `thinking` of `minimal` or `xhigh`; that
+release refuses them, and `release.sh --rollback` says so.
 
 **Rollback** to a release without halugraph AI: stop and disable `halugraph-ai.service`, then remove `ai:` and every
 `ai_daily_usd` (from `cloud.yaml` and `acl.yaml`) first — that release refuses both: its gateway would not start, or

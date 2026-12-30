@@ -26,7 +26,7 @@ import { UPLOAD_BROKE_OFF_TEXT } from '../../../dashboard/uploadZip';
 import { zipErrorText } from '../../../shared/zipText';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB, ZIP_DOWNLOAD_LIMITS, ZIP_STREAM_LIMITS, ZIP_UPLOAD_LIMITS } from '../../../shared/zipRules';
 import { AGENT_FILES_HIDE, AGENT_FILES_TUTORIAL, agentFilesNote, agentFilesNoteText } from '../../launcher/model';
-import { AI_STOPPED_TITLE, AI_SUBCHOICE_LABEL, HALUGRAPH_AI_LABEL, HALUGRAPH_AI_NOTE, OWN_AI_LABEL } from '../../launcher/model';
+import { AI_STOPPED_TITLE, AI_SUBCHOICE_LABEL, HALUGRAPH_AI_LABEL, HALUGRAPH_AI_NOTE, OWN_AI_LABEL, GEMINI_MODEL_LABEL, HALUGRAPH_AI_MODELS_RESTART } from '../../launcher/model';
 import { AI_BUDGET_TOTAL_TEXT, AI_BUDGET_USER_TEXT, AI_DIR_IN_CONTAINER, AI_REFUSALS, HALUGRAPH_AI } from '../../../shared/halugraphAi';
 import { ZIP_SKIP_TEXT, ZIP_TEXT, zipTooLargeText } from '../../cloud/zip/text';
 import { ADD_STEPS, ASSISTANTS_TEXT, CONNECT_TEXT, CONNECTION_DAYS, PRIVACY_TEXT } from '../../../dashboard/assistantsText';
@@ -378,6 +378,18 @@ describe('docs/user/cloud.md › halugraph AI', () => {
     }
   });
 
+  it('several models: where to choose, what it costs, /models, the line to continue with one, the restart, the 12 hours', () => {
+    const s = sec();
+    expect(s).toContain(`choose one under ${GEMINI_MODEL_LABEL} before you press Start`);
+    expect(s).toContain('Gemini 4 Carbon about 2.7 times as fast as Gemini Helium');
+    expect(s).toContain('type `/models`');
+    expect(s).toContain(`\`${AI_LAUNCHER} --halugraph-model=gemini-4-carbon --continue\``);
+    expect(HALUGRAPH_AI_MODELS_RESTART.toLowerCase()).toContain('restart your workspace to get its current models');
+    expect(s).toContain('"Restart your workspace to get its current models"');
+    const kept = 'may also keep parts of a session for up to 12 hours, so that repeated steps cost less';
+    for (const text of [s, flat(HALUGRAPH_AI_NOTE('halugraph.com', 'gemini-4-carbon', 5_000_000, 'yours'))]) expect(text).toContain(kept);
+  });
+
   it('the budget texts verbatim, and what to do when it stops OpenCode mid-compile', () => {
     const s = sec();
     expect(s).toContain(AI_BUDGET_USER_TEXT);
@@ -405,7 +417,7 @@ describe('docs/user/cloud.md › halugraph AI', () => {
     const s = sec();
     expect(s).toContain(`its key (in \`${AI_DIR_IN_CONTAINER}/\`) is useless anywhere else and changes at every start`);
     expect(s).toContain('Anything in your workspace can use it within your budget');
-    expect(s).toContain('Thinking is set to medium and the model to Gemini 3.8 Flash');
+    expect(s).toContain('Your site chooses the models and how much they think; your own OpenCode config cannot change that');
     expect(s).toContain('nor add Google Search or other Google tools');
   });
 });

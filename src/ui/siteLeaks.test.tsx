@@ -86,10 +86,10 @@ function texts(m: Modules, agents: AgentOffer | 'none'): Record<string, string> 
   m.store.useStore.setState(state(true) as never);
   out['connect card'] = draw(<m.card.AgentConnectCard />);
   out['about your data'] = draw(<m.about.AboutCard host="studio.example.org" />) + draw(<m.about.AboutCard host="studio.example.org" github={false} />);
-  out['AI card'] = agents === 'none' || agents === null || agents.includes('site') ? m.about.AI_CARD_TEXT.about('gemini-3.8-flash', 'studio.example.org') : '';
+  out['AI card'] = agents === 'none' || agents === null || agents.includes('site') ? [m.about.AI_CARD_TEXT.about('gemini-3.8-flash', 'studio.example.org'), m.about.AI_CARD_TEXT.about(['gemini-helium', 'gemini-4-carbon'], 'studio.example.org')].join('\n') : '';
   out.transport = m.transport.transportExplanation('mcp', 'The agent') + m.transport.transportExplanation('cli', 'The agent');
   if (agents === 'none' || agents === null || agents.includes('site'))
-    out['site AI'] = [m.model.HALUGRAPH_AI_NOTE('studio.example.org', 'gemini-3.8-flash', 5_000_000), m.model.HALUGRAPH_AI_STATUS_LABEL, m.model.AI_STOPPED_TITLE, m.model.HALUGRAPH_AI_RESTART_HINT, m.model.HALUGRAPH_AI_NOT_OFFERED].join('\n');
+    out['site AI'] = [m.model.HALUGRAPH_AI_NOTE('studio.example.org', 'gemini-3.8-flash', 5_000_000), m.model.HALUGRAPH_AI_NOTE('studio.example.org', 'gemini-4-carbon', 5_000_000, 'yours'), m.model.AI_MODELS_CAPTION, m.model.HALUGRAPH_AI_MODELS_RESTART, m.model.HALUGRAPH_AI_STATUS_LABEL, m.model.AI_STOPPED_TITLE, m.model.HALUGRAPH_AI_RESTART_HINT, m.model.HALUGRAPH_AI_NOT_OFFERED].join('\n');
   return out;
 }
 

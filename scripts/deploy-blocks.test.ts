@@ -45,6 +45,8 @@ import { AI_REFUSAL_CODES } from '../src/shared/halugraphAi';
 import { runAclCli, type CliIo } from '../src/cloud/auth/cli';
 import { verifyPasswordSync } from '../src/cloud/auth/passwords';
 import { parseCloudConfig } from '../src/cloud/config';
+import { aiConfigFinding } from '../src/cloud/doctor';
+import { meModels } from '../src/cloud/gateway/aiClient';
 import { AI_DIR_MODE, type WsdCore } from '../src/cloud/wsd/core';
 import { startWsd, type RunningWsd } from '../src/cloud/wsd/server';
 import { NET_MODULES } from '../src/cloud/wsd/shaping';
@@ -505,8 +507,8 @@ const tmpfilesLines = (text: string) =>
  * credential, no group, no path — so release.sh shows no "differs" note on every host after the release.
  */
 const GATEWAY_UNIT_SHA256 = '64cfb6ea353a12214351ccebec14acb66c02c57e61fae428a19ccaa54104e3aa';
-/** The `ai:` keys the shipped cloud.yaml and the spec's quoted block hold (spec §13.17 Configuration: only the first seven). */
-const SHIPPED_AI_KEYS = ['access', 'daily_usd_per_user', 'daily_usd_total', 'model', 'thinking', 'upstream_ip', 'prices'];
+/** The `ai:` keys the shipped cloud.yaml and the spec's quoted block hold (spec §13.17 Configuration: only these six). */
+const SHIPPED_AI_KEYS = ['access', 'daily_usd_per_user', 'daily_usd_total', 'models', 'upstream_ip', 'prices'];
 
 describe('(halugraph AI, spec §13.17) the broker unit, the tmpfiles snippet and cloud.yaml', () => {
   it('halugraph-ai.service is the unit spec §13.17 quotes, byte for byte', () => {
@@ -603,47 +605,74 @@ describe('(halugraph AI, spec §13.17) the broker unit, the tmpfiles snippet and
     }
   });
 
-  it("the shipped cloud.yaml turns halugraph AI on with the owner's values: $5 per user, $8 in all, one price", () => {
+  it("the shipped cloud.yaml offers two models with the owner's values: $10 per user, $25 in all, today's prices and those from 2027-01-12", () => {
     const text = read('cloud.yaml');
     const block = /^ai:[^\n]*\n((?:[ ]+[^\n]*\n)*)/m.exec(text);
     expect(block, 'an ai: block').not.toBeNull();
-    // only the seven keys of the example (the others keep their defaults)
+    // only the six keys of the example (the others keep their defaults)
     expect([...block![1].matchAll(/^ {2}([a-z_]+):/gm)].map((m) => m[1])).toEqual(SHIPPED_AI_KEYS);
     const cfg = parseCloudConfig(text.replace('Iv23…', 'Iv23liAbCdEf0123456789'), { version: '0.1.0' });
+    // USD per 1M tokens → pico-USD per token; a cache write costs 1.25 times the input price
+    const helium = { model: 'gemini-helium', inputPico: 1_500_000, outputPico: 7_500_000, cachedInputPico: 75_000, audioInputPico: 1_500_000 };
+    const carbon = { model: 'gemini-4-carbon', inputPico: 4_000_000, outputPico: 20_000_000, cachedInputPico: 200_000, audioInputPico: 4_000_000 };
     expect(cfg.ai).toEqual({
       access: 'everyone',
-      dailyBudgetMicroUsd: 5_000_000,
-      // ornio: 8 × 31 = $248, under Google Tier 1's $250 a month for the whole billing account
-      totalBudgetMicroUsd: 8_000_000,
-      model: 'gemini-3.8-flash',
+      dailyBudgetMicroUsd: 10_000_000,
+      totalBudgetMicroUsd: 25_000_000,
+      model: 'gemini-helium',
       thinking: 'medium',
+      models: [
+        { model: 'gemini-helium', thinking: 'medium' },
+        { model: 'gemini-4-carbon', thinking: 'medium', note: 'strongest reasoning' },
+      ],
       upstreamIp: 'ipv6',
-      // ONE entry, today's (the owner edits cloud.yaml when Google's prices change); USD per 1M tokens → pico-USD per token
-      prices: [{ model: 'gemini-3.8-flash', from: '2026-09-02', inputPico: 750_000, outputPico: 3_750_000, cachedInputPico: 75_000, audioInputPico: 750_000 }],
+      prices: expect.any(Array),
       maxOutputTokens: 32_000,
       contextTokens: 1_048_576,
       maxRequestBytes: 50 * 1024 * 1024,
       concurrencyPerUser: 4,
       concurrencyTotal: 12,
     });
-    // the code's default for the total stays $15: the 8 is ornio's, written in the file
+    const byModel = (m: string) => cfg.ai!.prices.filter((p) => p.model === m);
+    expect(cfg.ai!.prices).toHaveLength(4);
+    expect(byModel('gemini-helium')).toEqual([{ ...helium, from: '2026-12-18' }, { ...helium, from: '2027-01-12', cacheWritePico: 1_875_000 }]);
+    expect(byModel('gemini-4-carbon')).toEqual([{ ...carbon, from: '2026-12-01' }, { ...carbon, from: '2027-01-12', cacheWritePico: 5_000_000 }]);
+    // the code's default for the total stays $15: the 25 is written in the file
     const withoutTotal = text.replace('Iv23…', 'Iv23liAbCdEf0123456789').replace(/^ {2}daily_usd_total:[^\n]*\n(?: {40}#[^\n]*\n)*/m, '');
     expect(withoutTotal).not.toContain('daily_usd_total');
     expect(parseCloudConfig(withoutTotal, { version: '0.1.0' }).ai?.totalBudgetMicroUsd).toBe(15_000_000);
   });
 
-  it("the ai: block's comments: why ornio sets 8, and Google's 2027 prices to add before then", () => {
+  it.each([
+    ['2026-12-31T23:59:59Z', false],
+    ['2027-01-01T00:00:00Z', false],
+    ['2027-01-11T23:59:59Z', false],
+    ['2027-01-12T00:00:00Z', true],
+    ['2027-06-01T12:00:00Z', true],
+  ])("doctor's ai-config passes the shipped ai: block at %s, both models offered (cache writes priced: %s)", (at, cacheWrites) => {
+    const ai = parseCloudConfig(read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789'), { version: '0.1.0' }).ai!;
+    const finding = (a: typeof ai) => aiConfigFinding(a, { now: Date.parse(at), runtime: 'runc' });
+    const f = finding(ai);
+    expect(f.status, f.detail).toBe('pass');
+    expect(f.fix).toBeUndefined();
+    expect(f.detail).toMatch(/gemini-helium, thinking medium, .*\$1\.50 input, \$7\.50 output/);
+    expect(f.detail).toMatch(/gemini-4-carbon, thinking medium, .*\$4\.00 input, \$20\.00 output/);
+    expect(f.detail.match(/cache write/g)?.length ?? 0).toBe(cacheWrites ? 2 : 0);
+    // the check has teeth: without the 2027-01-12 lines it warns on every one of these days
+    expect(finding({ ...ai, prices: ai.prices.filter((p) => p.from !== '2027-01-12') }).status).toBe('warn');
+  });
+
+  it("the ai: block's comments: Google's tiers against a month at this budget, the key's network, the cache-write prices", () => {
     const comments = /^ai:[^\n]*\n((?:[ ]+[^\n]*\n)*)/m
       .exec(read('cloud.yaml'))![1]
       .split('\n')
       .map((l) => l.replace(/^[^#]*#?/, '').trim())
       .join(' ');
-    expect(comments).toMatch(/Tier 1 caps the billing account at \$250 a month/);
-    expect(comments).toMatch(/8 × 31 = \$248/);
+    expect(comments).toMatch(/25 × 31 = \$775/);
+    expect(comments).toMatch(/Tier 1 pauses the whole billing account at \$250 a month, Tier 2 at \$2,000/);
     expect(comments).toMatch(/default 15/);
-    expect(comments).toContain('1.50 / 7.50 / 0.15 from 2027-01-01');
-    expect(comments).toMatch(/add that entry before then, or the meter counts half the real cost/);
-    expect(read('cloud.yaml')).not.toMatch(/from: 2027-01-01/);
+    expect(comments).toMatch(/\/64/);
+    expect(comments).toMatch(/2027-01-12[^.]*cache writes[^.]*1\.25 times/);
   });
 });
 
@@ -1534,27 +1563,98 @@ describe('(halugraph AI, spec §13.17) the runbook\'s "halugraph AI", DEPLOY.md 
     expect(rotate.indexOf('sudo halugraph-cloud doctor --no-probe')).toBeLessThan(rotate.indexOf('sudo systemctl restart halugraph-ai'));
   });
 
-  it("the owner's steps at Google: why ornio sets 8 (Tier 1's $250 a month), the backstops, the IPv6 check, the 2027 prices", () => {
+  it("the owner's steps at Google: the tiers against $25 a day, the backstops, the IPv6 check and the key's /64, the prices", () => {
     const text = flat(section());
-    // Tier 1 caps the whole billing account at $250 a month; 8 × 31 = $248; the 10-minute limit answers 429
-    expect(text).toMatch(/Tier 1/);
-    expect(text).toMatch(/\$250 a month/);
-    expect(text).toMatch(/8 × 31 = \$248/);
+    expect(text).toMatch(/25 × 31 = \$775/);
+    expect(text).toMatch(/Tier 1 pauses the whole billing account at \*\*\$250 a month\*\*/);
+    expect(text).toMatch(/Tier 2 at \*\*\$2,000\*\*/);
+    // what fits Tier 1
+    expect(text).toMatch(/`daily_usd_total: 8` \(8 × 31 = \$248\)/);
     expect(text).toMatch(/\$10 per 10 minutes/);
-    // the backstops at Google: a monthly spend cap ≤ $250, a daily request quota of 5 000, alerts at 50 / 90 / 100 % of $248
-    expect(text).toMatch(/monthly spend cap of at most \$250/);
-    expect(text).toMatch(/daily request quota of 5 000/);
-    expect(text).toMatch(/50 \/ 90 \/ 100 % of \$248/);
-    // whether ornio has IPv6 is not known yet — the owner looks before turning it on, and sets ipv4 when it prints nothing
+    expect(text).toMatch(/monthly spend cap/);
+    expect(text).toMatch(/daily request quota of 5 000[^.]*each/);
+    expect(text).toMatch(/budget alerts/);
+    // whether the host has IPv6: the owner looks before turning it on, and sets ipv4 when it prints nothing
     expect(text).toContain('ip -6 route show default');
     expect(text).toMatch(/prints nothing[^.]*`upstream_ip: ipv4`/);
-    // one price shipped; the sentence about 2027
-    expect(text).toContain('$1.50 / $7.50 / $0.15 from 2027-01-01');
-    expect(text).toMatch(/or the meter counts half the real cost/);
-    expect(text).toContain('https://ai.google.dev/gemini-api/docs/pricing');
-    expect(text).toContain('Last updated 2026-10-09 UTC');
+    // the key: the /64 network, never the one address (temporary addresses rotate)
+    expect(text).toMatch(/IP addresses → the \*\*\/64 network\*\*/);
+    expect(text).toMatch(/temporary IPv6 addresses[^.]*change/);
+    // the prices with their source and the day they were read
+    expect(text).toMatch(/https:\/\/aistudio\.google\.com\/docs\/pricing[^.]*read 2026-12-30/);
+    expect(text).not.toContain('ai.google.dev');
+    for (const m of read('cloud.yaml').matchAll(/^ {4}- (\{ model: gemini-[^,]*, from:[^}]*\})/gm)) expect(text, m[1]).toContain(`\`${m[1]}\``);
     // the key is the owner's alone, and the first trial with it is the owner's
     expect(text).toMatch(/The key is the owner's alone/);
+  });
+
+  it('from one model to two on a running site: preflight on a copy that keeps the old model, prices, doctor, broker then gateway, a look, the old model out, the way back', () => {
+    const all = blocks();
+    const text = section();
+    const from = text.indexOf('**From one model to two on a running site.**');
+    expect(from).toBeGreaterThan(0);
+    const part = text.slice(from, text.indexOf('**Rotating the key**'));
+    const lines = codeBlocks(part, 'sh')
+      .join('')
+      .split('\n')
+      .map((l) => l.replace(/\s+#.*$/, '').trim())
+      .filter(Boolean);
+    const NEW = '/root/cloud-new-models.yaml';
+    const LIVE = '/etc/halugraph/cloud.yaml';
+    const install = (file: string) => `sudo install -o root -g halugraph -m 0640 ${file} ${LIVE}`;
+    const RESTARTS = ['sudo systemctl restart halugraph-ai.service', 'sudo systemctl restart halugraph-gateway.service', 'sudo halugraph-cloud doctor --no-probe'];
+    expect(lines).toEqual([
+      `sudo install -m 0600 ${LIVE} ${NEW}`,
+      `sudoedit ${NEW}`,
+      `sudo halugraph-cloud ai preflight --key-file /etc/halugraph/credentials/gemini-api-key --config ${NEW}`,
+      `sudo halugraph-cloud doctor --no-probe --config ${NEW}`,
+      `sudo diff ${LIVE} ${NEW}`,
+      // once: a second run must not put the changed file in the original's place
+      `sudo test -e ${LIVE}.before-models || sudo cp -p ${LIVE} ${LIVE}.before-models`,
+      install(NEW),
+      ...RESTARTS,
+      "journalctl -u halugraph-ai --since today | grep 'ai: '",
+      'sudo halugraph-cloud ai usage',
+      `sudo install -m 0600 ${LIVE} ${NEW}`,
+      `sudoedit ${NEW}`,
+      `sudo halugraph-cloud doctor --no-probe --config ${NEW}`,
+      `sudo diff ${LIVE} ${NEW}`,
+      install(NEW),
+      ...RESTARTS,
+      `sudo halugraph-cloud doctor --no-probe --config ${LIVE}.before-models`,
+      install(`${LIVE}.before-models`),
+      ...RESTARTS,
+      `sudo rm ${LIVE}.before-models`,
+    ]);
+    // pasted as they stand: no placeholder, which a shell reads as a redirection
+    for (const l of lines) expect(l).not.toMatch(/<[a-z]/);
+    // the list of the copy: the shipped one and the old model last, said before anything is installed; doctor passes with both its price lines
+    const shipped = read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789');
+    const [list] = codeBlocks(part, 'yaml');
+    expect(part.indexOf('gemini-3.8-flash')).toBeLessThan(part.indexOf(`${LIVE}.before-models`));
+    const old = [['2026-09-02', '0.75, output: 3.75, cached_input: 0.075'], ['2027-01-01', '1.50, output: 7.50, cached_input: 0.15']].map(([day, usd]) => `    - { model: gemini-3.8-flash, from: ${day}, input: ${usd} }\n`);
+    const copy = (prices: string[]) =>
+      parseCloudConfig(shipped.replace(/^ {2}models:.*\n(?: {4}- .*\n)+/m, () => list).replace(/^ {2}prices:.*\n(?: +#.*\n)*/m, (m) => m + prices.join('')), { version: '0.1.0' }).ai!;
+    expect(copy(old).models).toEqual([...parseCloudConfig(shipped, { version: '0.1.0' }).ai!.models!, { model: 'gemini-3.8-flash', thinking: 'medium' }]);
+    for (const day of ['2026-12-31', '2027-01-01', '2027-01-12']) expect(aiConfigFinding(copy(old), { now: Date.parse(`${day}T12:00:00Z`), runtime: 'runc' }), day).toMatchObject({ status: 'pass' });
+    const factors = (day: string) => meModels(copy(old), day)!.map((m) => m.costFactor);
+    expect([factors('2026-12-31'), factors('2027-01-01')]).toEqual([[2, 5.3, 1], [1, 2.7, 1]]);
+    expect(flat(part)).toMatch(/until 2026-12-31[^.]*Gemini 3\.8 Flash.*"about 2×".*"about 5\.3×".*From 2027-01-01 it is 1 and 2\.7/);
+    // each block needs the owner's yes, and the preflight is the owner's to run
+    for (const b of all.filter((x) => x.body.includes('cloud-new-models') || x.body.includes('before-models'))) expect(b.before, b.body.slice(0, 80)).toMatch(APPROVAL);
+    const words = flat(part);
+    expect(words).toMatch(/Only the owner runs the preflight/);
+    for (const verdict of ['`pass`', 'requires ids', 'inconclusive']) expect(words, verdict).toContain(verdict);
+    expect(words).toMatch(/Restart workspace/);
+    expect(words).toMatch(/\*Back to one model\.\* \*\*This interrupts people:\*\*/);
+  });
+
+  it('a rollback to a release that knows one model only: models:, note, cache_write and the two new levels go first', () => {
+    const text = flat(section());
+    expect(text).toMatch(/\*\*Rollback\*\* to a release from before 0\.1\.0-f748f3d[^.]*`models:`[^.]*`cache_write`/);
+    const deploy = flat(fs.readFileSync(path.join(REPO, 'DEPLOY.md'), 'utf8'));
+    expect(deploy).toMatch(/before 0\.1\.0-f748f3d[^.]*`models:`[^.]*`cache_write`/);
+    expect(flat(specSection('13.17'))).toMatch(/\*\*Upgrades and rollbacks\.\*\*.*`models:`.*`cache_write`/);
   });
 
   it('turning it off, a damaged usage file, the facts to measure, and the rollback', () => {
@@ -1581,16 +1681,17 @@ describe('(halugraph AI, spec §13.17) the runbook\'s "halugraph AI", DEPLOY.md 
     const at = d.indexOf('* **halugraph AI**');
     expect(at).toBeGreaterThan(d.indexOf('* **Published sites**'));
     const bullet = d.slice(at, d.indexOf('* **The workspace image**'));
-    for (const s of ['runbook "halugraph AI"', 'release first', 'halugraph-ai.service', '/etc/tmpfiles.d/halugraph.conf', '/etc/halugraph/credentials/gemini-api-key', 'daily_usd_per_user: 0', 'ai_daily_usd', 'generativelanguage.googleapis.com:443', '$250 a month', 'daily_usd_total: 8', 'Tier 1']) {
+    for (const s of ['runbook "halugraph AI"', 'release first', 'halugraph-ai.service', '/etc/tmpfiles.d/halugraph.conf', '/etc/halugraph/credentials/gemini-api-key', 'daily_usd_per_user: 0', 'ai_daily_usd', 'generativelanguage.googleapis.com:443', '$250 a month', '$2,000', 'daily_usd_total: 25', 'Tier 1', '/64', 'https://aistudio.google.com/docs/pricing', 'gemini-helium', 'gemini-4-carbon', 'ai preflight']) {
       expect(bullet, s).toContain(s);
     }
-    expect(bullet).not.toMatch(/Tier 2 or more/);
+    // it is on at halugraph.com: no text says that it is still off
+    expect(bullet).not.toMatch(/not turned on yet/i);
     expect(d).not.toMatch(/Halugraph AI/);
   });
 
   it('spec §13.12 lists what to measure for halugraph AI, §13.10 its audit events, Appendix A.5 its codes', () => {
     const facts = flat(specSection('13.12'));
-    for (const f of ['halugraph AI', '/proc/net/unix', 'getent ahostsv6', 'systemctl is-active halugraph-ai', 'ProtectSystem=strict', 'Requests ending with a model turn', '2240']) {
+    for (const f of ['halugraph AI', '/proc/net/unix', 'getent ahostsv6', 'systemctl is-active halugraph-ai', 'ProtectSystem=strict', 'Requests ending with a model turn', '2240', 'store: false', 'what a cache write bills', 'picture beside a function response']) {
       expect(facts, f).toContain(f);
     }
     // the threat row "another account on the host connects to a workspace's socket" is measured too, in the

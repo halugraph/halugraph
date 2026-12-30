@@ -19,13 +19,13 @@
  * **Your own AI** (`AiChoice`; preselected by `aiPreselection`, remembered per project at Start under
  * `halugraph.launcher.ai.v1`, `loadAiChoice` / `saveAiChoice`). One-click starts go through `opencodeQuickChoice`: they
  * start halugraph AI only when it is the remembered choice and offered now. Its automatic start is `autoStart.ts`. `aiStoppedOf` says when halugraph AI
- * stopped a running OpenCode. The texts (`HALUGRAPH_AI_NOTE`, …) are pinned here; budget and refusal texts come
+ * stopped a running OpenCode. Where the site lists several Gemini models the user also chooses one (`aiModelsOffered`, `loadAiModel`). The texts (`HALUGRAPH_AI_NOTE`, …) are pinned here; budget and refusal texts come
  * from `src/shared/halugraphAi.ts`. "halugraph AI" is always written with a lower-case "halugraph".
  */
 import { AGENT_LABEL, BRAND, mayName, say } from '../brand';
 import { OFFERED_META, type AgentFilesInfo } from '../../shared/api';
-import type { CloudAiInfo, CloudMeResponse } from '../../shared/cloudApi';
-import { formatUsd, geminiDisplayName, isAiModel } from '../../shared/halugraphAi';
+import type { CloudAiInfo, CloudAiModel, CloudMeResponse } from '../../shared/cloudApi';
+import { formatUsd, geminiDisplayName, isAiModel, isAiModelList } from '../../shared/halugraphAi';
 import { OFFERED_AI_NAMES, parseOffer, type AgentOffer, type OfferedAi } from '../../shared/offeredAgents';
 import { escapeSitePath } from '../../shared/sitePaths';
 import type { AgentCli, AgentCliInfo, AgentPresence, TerminalAvailability, TerminalInfo } from '../../shared/types';
@@ -191,9 +191,12 @@ export function parseAgentsAvailable(body: unknown): AgentCliInfo[] {
     if (typeof r.outdated === 'boolean') info.outdated = r.outdated;
     if (typeof r.hint === 'string') info.hint = r.hint;
     if (typeof r.firstPrompt === 'boolean') info.firstPrompt = r.firstPrompt;
-    // *(halugraph AI)* the capability (the model alone, a Gemini model name) and the model / sign-in hint
+    // *(halugraph AI)* the capability (the model, a Gemini model name, and the list where the site has one) and the model / sign-in hint
     const ai = r.halugraphAi;
-    if (typeof ai === 'object' && ai !== null && !Array.isArray(ai) && isAiModel((ai as { model?: unknown }).model)) info.halugraphAi = { model: (ai as { model: string }).model };
+    if (typeof ai === 'object' && ai !== null && !Array.isArray(ai) && isAiModel((ai as { model?: unknown }).model)) {
+      const { model, models } = ai as { model: string; models?: unknown };
+      info.halugraphAi = { model, ...(isAiModelList(models, model) ? { models } : {}) };
+    }
     if (typeof r.modelHint === 'string') info.modelHint = r.modelHint;
     byId.set(r.id, info);
   }
@@ -342,7 +345,7 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
-function defaultStorage(): StorageLike | null {
+function defaultStorage(): Storage | null {
   try {
     return typeof localStorage === 'undefined' ? null : localStorage;
   } catch {
@@ -350,36 +353,45 @@ function defaultStorage(): StorageLike | null {
   }
 }
 
-/** `[root, choice]` pairs, least recently chosen first (an array: object keys would reorder "123"). */
-function readEntries(storage: StorageLike | null): [string, LauncherChoice][] {
+/** `[root, choice]` pairs under `key`, least recently chosen first (an array: object keys would reorder "123"). */
+function readPairs<T>(storage: StorageLike | null, key: string, is: (v: unknown) => v is T): [string, T][] {
   if (!storage) return [];
   try {
-    const parsed: unknown = JSON.parse(storage.getItem(scopedKey(LAUNCHER_KEY)) ?? 'null');
+    const parsed: unknown = JSON.parse(storage.getItem(scopedKey(key)) ?? 'null');
     const projects = typeof parsed === 'object' && parsed !== null ? (parsed as { projects?: unknown }).projects : undefined;
     if (!Array.isArray(projects)) return [];
-    return (projects as unknown[]).filter(
-      (e): e is [string, LauncherChoice] => Array.isArray(e) && e.length === 2 && typeof e[0] === 'string' && isChoice(e[1]),
-    );
+    return (projects as unknown[]).filter((e): e is [string, T] => Array.isArray(e) && e.length === 2 && typeof e[0] === 'string' && is(e[1]));
   } catch {
     return [];
   }
 }
 
-export function loadChoice(root: string | undefined, storage: StorageLike | null = defaultStorage()): LauncherChoice | null {
+function loadPair<T>(storage: StorageLike | null, key: string, is: (v: unknown) => v is T, root: string | undefined): T | null {
   if (root === undefined) return null;
-  const hit = readEntries(storage).find(([r]) => r === root);
+  const hit = readPairs(storage, key, is).find(([r]) => r === root);
   return hit ? hit[1] : null;
 }
 
-export function saveChoice(root: string | undefined, choice: LauncherChoice, storage: StorageLike | null = defaultStorage()): void {
+/** At most {@link CHOICE_LIMIT} projects, the least recent forgotten; null forgets this one. */
+function savePair<T>(storage: StorageLike | null, key: string, is: (v: unknown) => v is T, root: string | undefined, value: T | null): void {
   if (root === undefined || !storage) return;
-  const entries = readEntries(storage).filter(([r]) => r !== root);
-  entries.push([root, choice]);
+  const before = readPairs(storage, key, is);
+  const entries = before.filter(([r]) => r !== root);
+  if (value !== null) entries.push([root, value]);
+  else if (entries.length === before.length) return;
   try {
-    storage.setItem(scopedKey(LAUNCHER_KEY), JSON.stringify({ projects: entries.slice(-CHOICE_LIMIT) }));
+    storage.setItem(scopedKey(key), JSON.stringify({ projects: entries.slice(-CHOICE_LIMIT) }));
   } catch {
     // storage full or blocked: the choice just isn't remembered
   }
+}
+
+export function loadChoice(root: string | undefined, storage: StorageLike | null = defaultStorage()): LauncherChoice | null {
+  return loadPair(storage, LAUNCHER_KEY, isChoice, root);
+}
+
+export function saveChoice(root: string | undefined, choice: LauncherChoice, storage: StorageLike | null = defaultStorage()): void {
+  savePair(storage, LAUNCHER_KEY, isChoice, root, choice);
 }
 
 // ---------------------------------------------------------------------------
@@ -421,11 +433,15 @@ export function halugraphAiSite(): string {
 /**
  * The note under Start and in the progress while halugraph AI is chosen (`**…**` renders bold): the model, who
  * pays, the budget, and what goes where. `site` is the page's host ("halugraph.com"), `budgetMicroUsd` this user's.
+ * `choice`: only where there are several models, whose choice this one is. Google keeps cached parts of a session for hours since
+ * its Gemini 4 models; an older model alone does not have that sentence.
  */
-export function HALUGRAPH_AI_NOTE(site: string, model: string, budgetMicroUsd: number): string {
+export function HALUGRAPH_AI_NOTE(site: string, model: string, budgetMicroUsd: number, choice?: 'yours' | 'default'): string {
+  const whose = choice ? ` (${choice === 'yours' ? 'your choice' : 'the default'}; \`/models\` switches)` : '';
+  const cached = choice || !/^gemini-[1-3][.-]/.test(model) ? 'Google may also keep parts of a session for up to 12 hours, so that repeated steps cost less. ' : '';
   return (
-    `**${BRAND.aiName}** is ${geminiDisplayName(model)} on Google's Gemini API, paid for by ${site}: up to ${formatUsd(budgetMicroUsd)} a day for you, reset at 00:00 UTC. ` +
-    `Everything ${mayName('opencode') ? 'OpenCode' : 'it'} works with — your messages, the files it reads, the output of its commands — goes through ${site} to Google, which keeps it for a limited time to detect abuse and does not use it to improve its products. ` +
+    `**${BRAND.aiName}** is ${geminiDisplayName(model)}${whose} on Google's Gemini API, paid for by ${site}: up to ${formatUsd(budgetMicroUsd)} a day for you, reset at 00:00 UTC. ` +
+    `Everything ${mayName('opencode') ? 'OpenCode' : 'it'} works with — your messages, the files it reads, the output of its commands — goes through ${site} to Google, which keeps it for a limited time to detect abuse and does not use it to improve its products. ${cached}` +
     `${site} records how much you used, not what you sent.`
   );
 }
@@ -441,7 +457,7 @@ export function halugraphAiUnavailable(reason?: string): string {
 }
 
 /** The OpenCode entry's halugraph AI capability (`AgentCliInfo.halugraphAi`), or null. */
-export function halugraphAiOf(agents: readonly AgentCliInfo[] | null | undefined): { model: string } | null {
+export function halugraphAiOf(agents: readonly AgentCliInfo[] | null | undefined): AgentCliInfo['halugraphAi'] | null {
   return agents?.find((a) => a.id === 'opencode')?.halugraphAi ?? null;
 }
 
@@ -483,34 +499,115 @@ export const AI_CHOICE_KEY = 'halugraph.launcher.ai.v1';
 
 const isAiChoice = (v: unknown): v is AiChoice => v === 'halugraph' || v === 'own';
 
-/** `[root, choice]` pairs of the sub-choice, least recently chosen first. */
-function readAiEntries(storage: StorageLike | null): [string, AiChoice][] {
-  if (!storage) return [];
-  try {
-    const parsed: unknown = JSON.parse(storage.getItem(scopedKey(AI_CHOICE_KEY)) ?? 'null');
-    const projects = typeof parsed === 'object' && parsed !== null ? (parsed as { projects?: unknown }).projects : undefined;
-    if (!Array.isArray(projects)) return [];
-    return (projects as unknown[]).filter((e): e is [string, AiChoice] => Array.isArray(e) && e.length === 2 && typeof e[0] === 'string' && isAiChoice(e[1]));
-  } catch {
-    return [];
-  }
-}
-
 export function loadAiChoice(root: string | undefined, storage: StorageLike | null = defaultStorage()): AiChoice | null {
-  if (root === undefined) return null;
-  const hit = readAiEntries(storage).find(([r]) => r === root);
-  return hit ? hit[1] : null;
+  return loadPair(storage, AI_CHOICE_KEY, isAiChoice, root);
 }
 
-/** Remember the sub-choice of a project (at Start); at most {@link CHOICE_LIMIT} projects, the least recent forgotten. */
+/** Remember the sub-choice of a project (at Start). */
 export function saveAiChoice(root: string | undefined, choice: AiChoice, storage: StorageLike | null = defaultStorage()): void {
-  if (root === undefined || !storage) return;
-  const entries = readAiEntries(storage).filter(([r]) => r !== root);
-  entries.push([root, choice]);
+  savePair(storage, AI_CHOICE_KEY, isAiChoice, root, choice);
+}
+
+// ---------------------------------------------------------------------------
+// *(halugraph AI)* Several Gemini models: only where the site or the workspace has a list of them. Without one everything is as before.
+// ---------------------------------------------------------------------------
+
+/** The group below "Model for OpenCode". */
+export const GEMINI_MODEL_LABEL = 'Gemini model';
+export const AI_MODELS_CAPTION = mayName('opencode') ? 'You can switch any time inside OpenCode with /models.' : 'You can switch any time in its terminal with /models.';
+/** The site and this workspace, started before a change of the list, have no model in common. */
+export const HALUGRAPH_AI_MODELS_RESTART = say('halugraph AI: restart your workspace to get its current models');
+
+export type AiModelOption = Pick<CloudAiModel, 'model' | 'note' | 'costFactor' | 'blocked'>;
+
+export interface AiModelsOffered {
+  /** The site or the workspace has a list. */
+  listed: boolean;
+  /** What this project can start: the models in both lists, in the site's order. Two or more: the user chooses. */
+  models: AiModelOption[];
+}
+
+/** `workspace`: `halugraphAiOf`; null while it is not known, then the site's list alone counts. */
+export function aiModelsOffered(ai: Pick<CloudAiInfo, 'model' | 'models'>, workspace: AgentCliInfo['halugraphAi'] | null): AiModelsOffered {
+  const site: AiModelOption[] = ai.models ?? [{ model: ai.model }];
+  const listed = ai.models !== undefined || workspace?.models !== undefined;
+  if (!listed || !workspace) return { listed, models: site };
+  const here = workspace.models ?? [workspace.model];
+  return { listed, models: site.filter((m) => here.includes(m.model)) };
+}
+
+/** The first of `wanted` that is offered, else the first offered one. */
+export function pickAiModel(models: readonly AiModelOption[], ...wanted: (string | null | undefined)[]): AiModelOption | null {
+  for (const w of wanted) {
+    const hit = models.find((m) => m.model === w);
+    if (hit) return hit;
+  }
+  return models[0] ?? null;
+}
+
+/**
+ * The model of an automatic start: the one the user chose, else the site's default; one that is blocked or not offered here does
+ * not count. null: none, so nothing starts. It never is a model that is neither chosen nor the default: that one may be dearer.
+ */
+export function autoAiModel(ai: Pick<CloudAiInfo, 'model' | 'models'>, workspace: AgentCliInfo['halugraphAi'] | null, remembered: string | null): string | null {
+  const { listed, models } = aiModelsOffered(ai, workspace);
+  if (!listed) return ai.model;
+  return [remembered, ai.model].find((w) => models.some((m) => m.model === w && !m.blocked)) ?? null;
+}
+
+const BLOCKED_LINE = { user: 'needs more budget than you have left today', total: "needs more than is left of today's budget for everyone" } as const;
+
+/** From here on a model is said to use the budget faster. */
+const DEARER_FROM = 1.2;
+
+/** A model's second line ("" without anything to say); `byDefault`: the site's default. */
+export function aiModelLine(m: AiModelOption, byDefault: string): string {
+  if (m.blocked) return BLOCKED_LINE[m.blocked];
+  const about = m.note ?? (m.model === byDefault ? 'the default' : null);
+  const cost = m.costFactor !== undefined && m.costFactor >= DEARER_FROM ? `uses your budget about ${m.costFactor}× as fast` : null;
+  return [about, cost].filter((x) => x !== null).join(' · ');
+}
+
+/**
+ * The notice of an automatic start, whose card with these lines nobody saw: that the user's own choice (`remembered`) does not fit
+ * today's budget, and how much faster each dearer model uses the budget than the one that runs, since `/models` switches to it.
+ */
+export function autoStartModelLines(models: readonly AiModelOption[], running: string, remembered: string | null): string[] {
+  const now = models.find((m) => m.model === running);
+  if (!now) return [];
+  const chosen = models.find((m) => m.model === remembered && m.model !== running && m.blocked);
+  const dearer = models.flatMap((m) => {
+    const times = m === chosen ? 0 : Math.round(((m.costFactor ?? 0) / (now.costFactor ?? 1)) * 10) / 10;
+    return times >= DEARER_FROM ? [`Switching to ${geminiDisplayName(m.model)} (\`/models\` in its terminal) uses your budget about ${times}× as fast.`] : [];
+  });
+  return [...(chosen?.blocked ? [`${geminiDisplayName(chosen.model)}, your choice, ${BLOCKED_LINE[chosen.blocked]}.`] : []), ...dearer];
+}
+
+/** Why one click cannot start this model, and which one it could; null: it can. */
+export function aiModelBlocker(m: AiModelOption, models: readonly AiModelOption[]): string | null {
+  if (!m.blocked) return null;
+  const other = models.find((x) => !x.blocked);
+  return `${geminiDisplayName(m.model)} ${BLOCKED_LINE[m.blocked]} — choose ${other ? `${geminiDisplayName(other.model)} ` : ''}in the Agent panel.`;
+}
+
+/** localStorage key of the chosen model: `[root, model]` pairs (saved at Start; apart, because older pages read the pairs of {@link AI_CHOICE_KEY} strictly). */
+export const AI_MODEL_KEY = 'halugraph.launcher.aiModel.v1';
+
+export function loadAiModel(root: string | undefined, storage: StorageLike | null = defaultStorage()): string | null {
+  return loadPair(storage, AI_MODEL_KEY, isAiModel, root);
+}
+
+/** null forgets it. */
+export function saveAiModel(root: string | undefined, model: string | null, storage: StorageLike | null = defaultStorage()): void {
+  savePair(storage, AI_MODEL_KEY, isAiModel, root, model);
+}
+
+/** Every project's: the site has a single model now. */
+export function forgetAiModels(storage: Pick<Storage, 'removeItem'> | null = defaultStorage()): void {
   try {
-    storage.setItem(scopedKey(AI_CHOICE_KEY), JSON.stringify({ projects: entries.slice(-CHOICE_LIMIT) }));
+    storage?.removeItem(scopedKey(AI_MODEL_KEY));
   } catch {
-    // storage full or blocked: the choice just isn't remembered
+    // storage blocked: nothing was remembered
   }
 }
 
@@ -583,6 +680,8 @@ export interface LaunchPending {
    * `HALUGRAPH_AI_NOTE` (never `OPENCODE_TYPE_PROMPT` / `OPENCODE_MODEL_NOTE`: the launcher brings the model).
    */
   ai?: 'halugraph';
+  /** *(halugraph AI)* The Gemini model it starts with; Try again keeps it. */
+  aiModel?: string;
   /** ms (browser clock). */
   startedAt: number;
   /** Terminal ids that existed before the launch (so the new one can be told apart). */

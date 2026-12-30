@@ -410,12 +410,18 @@ a project safe either ([New project from a .zip](#new-project-from-a-zip)).
 
 ## halugraph AI
 
-halugraph.com can run OpenCode with **halugraph AI**: Google's Gemini 3.8 Flash, paid for by halugraph.com, up to a
+halugraph.com can run OpenCode with **halugraph AI**: Google's Gemini, paid for by halugraph.com, up to a
 daily budget (on your dashboard; $5.00 a day unless the operator set another; it resets at 00:00 UTC). Nothing to sign
 in to: **it starts by itself when you open a project**, and you can write your first message right away. To start it by hand,
 in a project's **Agent** panel choose **OpenCode**, then **halugraph AI** under **Model for OpenCode**, then **Start**. Not there? Restart your workspace (**File → Restart workspace…**). The other choice, **Your own AI**, is
 OpenCode with a model provider of yours, as above.
 
+* **Which Gemini model.** The Agent panel names it, for example Gemini 3.8 Flash. Where your site offers several, such as Gemini
+  Helium and Gemini 4 Carbon, choose one under **Gemini model** before you press **Start**. The panel says what each is for and
+  how much faster it uses your budget: Gemini 4 Carbon about 2.7 times as fast as Gemini Helium. halugraph remembers your choice for the project,
+  also for the next automatic start; until you choose, it starts the site's default. In OpenCode you can switch
+  at any time: type `/models`. A model that needs more budget than you have left today cannot be started; the others still can.
+  When halugraph AI starts by itself, its notice says which model it is, why it is not the one you chose, and which others use your budget faster.
 * **Use my own AI.** The chat and the **Agent** panel say when halugraph AI started by itself, and what goes where. Press **Use my
   own AI** there to stop it and choose another one, or to connect one by hand. halugraph.com remembers that for the project,
   on all your devices, until you start halugraph AI by hand. A message the agent has not taken yet waits for the next one. Once you
@@ -428,7 +434,8 @@ OpenCode with a model provider of yours, as above.
 
 * **What goes where.** Everything OpenCode works with — your messages, the project files it reads, the output of the
   commands it runs — goes through halugraph.com to Google's Gemini API. halugraph.com uses Google's paid tier: Google
-  does not use it to improve its products, but keeps it for a limited time to detect abuse. halugraph.com records how
+  does not use it to improve its products, but keeps it for a limited time to detect abuse. With Gemini Helium and the Gemini 4
+  models Google may also keep parts of a session for up to 12 hours, so that repeated steps cost less. halugraph.com records how
   much you used per day, not what you sent, and sends Google a pseudonymous id for your account (not your name) so
   that misuse is traced to one account. OpenCode keeps its own sessions in your workspace, as always.
 * **Pictures and PDFs** OpenCode reads are sent again with every later step, so a long session with many of them uses
@@ -439,12 +446,16 @@ OpenCode with a model provider of yours, as above.
   continue the session with your own AI through `opencode --continue`. If everyone's budget for the day is used up, it
   says "halugraph AI has used today's budget for everyone; it resets at 00:00 UTC." A single step that needs more than
   you have left says "This step needs more of your halugraph AI budget than you have left today. Start a new session
-  (/new) to send less, or use your own AI."
+  (/new) to send less, or use your own AI." Where your site offers several models, it also names a cheaper one that still fits:
+  press **Open terminal** in the notice and type `/models` or `/new` there.
 * **Continuing a session** after your workspace stopped: `/tmp/halugraph-ai/opencode --continue` in a terminal tab.
-  A plain `opencode --continue` uses your own AI.
+  A plain `opencode --continue` uses your own AI. It goes on with the site's default model; for another one:
+  `/tmp/halugraph-ai/opencode --halugraph-model=gemini-4-carbon --continue`.
+* **"Restart your workspace to get its current models"** means that your site changed its models since your workspace started: press
+  **Restart workspace** there.
 * halugraph AI works only inside your workspace; its key (in `/tmp/halugraph-ai/`) is useless anywhere else and
   changes at every start. Anything in your workspace can use it within your budget, but it is meant for working on
-  your projects. Thinking is set to medium and the model to Gemini 3.8 Flash; your own OpenCode config cannot change
+  your projects. Your site chooses the models and how much they think; your own OpenCode config cannot change
   that, nor add Google Search or other Google tools.
 
 ## Your own assistant

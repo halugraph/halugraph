@@ -103,7 +103,7 @@ npx playwright test e2e/cloud/cloud-assistant-connect.spec.ts --workers=4 --outp
 npm run dev:cloud -- --fake-agents   # (assistants) workspaces find only e2e/fake-agents; then npm run assistant:try -- <url> --talk plays a whole conversation
 npm run assistant:try -- http://hlg.localhost:<port>   # (assistants) a small assistant against npm run dev:cloud (--password bob-demo with --auth password)
 npx vitest run src/cloud/zip src/cloud/integration/zip.test.ts   # (zip, spec §13.15) the codec, and Download / Upload .zip end to end (needs Info-ZIP unzip)
-npx vitest run src/shared/halugraphAi.test.ts src/cloud/aiKey.test.ts src/cloud/aiAccess.test.ts src/cloud/ai src/cloud/testing/fakeGemini.test.ts src/cloud/gateway/aiClient.test.ts src/cloud/gateway/serverAi.test.ts src/cloud/integration/ai.test.ts
+npx vitest run src/shared/halugraphAi.test.ts src/cloud/aiKey.test.ts src/cloud/aiAccess.test.ts src/cloud/ai src/cloud/testing/fakeGemini.test.ts src/cloud/gateway/aiClient.test.ts src/cloud/gateway/serverAi.test.ts src/cloud/integration/ai.test.ts src/cloud/integration/aiModels.test.ts
                                   # (halugraph AI, spec §13.17) the rules, the broker and the gateway end to end, against the fake Gemini
 npx playwright test e2e/cloud/cloud-ai.spec.ts e2e/cloud/cloud-ai-autostart.spec.ts --workers=3 --output <private dir>   # (halugraph AI) in the browser, the fake Gemini only
 HALUGRAPH_TEST_OPENCODE=<opencode> npx vitest run src/cloud/integration/aiOpencode.test.ts

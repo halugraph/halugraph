@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { diskRefusal, usageLevel } from '../../shared/cloudNames';
-import { isAiModel } from '../../shared/halugraphAi';
+import { isAiModel, isAiModelList } from '../../shared/halugraphAi';
 import { AlreadyRunningError, StartupError, startServer, type HostedStartOptions, type RunningServer, type StartOptions } from '../../server/server';
 import type { SupervisorDiskState } from '../contracts';
 import { readAgentFilesRecord, recordPulledAgentFiles, removeAgentFilesRecord } from './agentFiles';
@@ -140,11 +140,8 @@ function asProjectServerAi(v: unknown): ProjectServerAi | string {
   if (!isSpecPath(a.launcher)) return 'ai.launcher must be an absolute path';
   const out: ProjectServerAi = { model: a.model, opencodeConfig: a.opencodeConfig, launcher: a.launcher };
   if (a.models !== undefined) {
-    const list: unknown = a.models;
-    if (!Array.isArray(list) || list.length < 1 || list.length > 4 || !list.every(isAiModel) || list[0] !== a.model || new Set(list).size !== list.length) {
-      return 'ai.models must be 1 to 4 different Gemini model ids, ai.model first';
-    }
-    out.models = [...list];
+    if (!isAiModelList(a.models, a.model)) return 'ai.models must be 1 to 4 different Gemini model ids, ai.model first';
+    out.models = [...a.models];
   }
   return out;
 }

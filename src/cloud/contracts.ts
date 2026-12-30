@@ -191,7 +191,7 @@ export interface AiConfig {
   thinking: AiThinking;
   /** The models users may choose from, the default first; only when cloud.yaml lists them. Read with `aiModelsOf`. */
   models?: AiModelConfig[];
-  /** How the broker reaches Google (default `ipv6`: the key restricted to ornio's IPv6 address). */
+  /** How the broker reaches Google (default `ipv6`: the key restricted to ornio's IPv6 network). */
   upstreamIp: 'ipv6' | 'ipv4';
   /** Sorted by (model, from); none for the model on a day = off that day (`priceFor`). */
   prices: AiPrice[];

@@ -75,7 +75,7 @@ import path from 'node:path';
 import type { AgentFilesInfo, SaveResponse } from '../shared/api';
 import type { AssetInfo, CompileRecord, FileChange, HostedInfo, LogEntry, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
 import { DESKTOP_TEXT } from '../shared/desktop';
-import { isAiModel } from '../shared/halugraphAi';
+import { isAiModel, isAiModelList } from '../shared/halugraphAi';
 import { isOfferedAi, OFFERED_AIS, type OfferedAi } from '../shared/offeredAgents';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
@@ -164,7 +164,8 @@ export interface HostedStartOptions {
   agentCompileGate?: AgentCompileGate;
   /**
    * *(halugraph AI, spec §11.6, §13.17)* The workspace's halugraph AI: the model and the two files its supervisor
-   * wrote for this project (`ProjectServerSpec.ai` — absolute paths, `AI_MODEL_RE`). The launcher then offers OpenCode
+   * wrote for this project (`ProjectServerSpec.ai` — absolute paths, `AI_MODEL_RE`; `models`: every model the files offer,
+   * only where the site lists them). The launcher then offers OpenCode
    * with halugraph AI (`AgentCliInfo.halugraphAi`) while both files exist. Set by the supervisor's project-server entry
    * when the start options carry `ai` (src/cloud/workspace/projectServer.ts); a local server never has it.
    */
@@ -648,6 +649,7 @@ function checkHosted(h: HostedStartOptions): void {
     if (typeof ai !== 'object' || ai === null || Array.isArray(ai)) throw new StartupError('hosted: ai must be an object', hint);
     const a = ai as Record<string, unknown>;
     if (!isAiModel(a.model)) throw new StartupError(`hosted: ai.model ${JSON.stringify(a.model)} is not a Gemini model name`, hint);
+    if (a.models !== undefined && !isAiModelList(a.models, a.model)) throw new StartupError(`hosted: ai.models ${JSON.stringify(a.models)} is not a list of 1 to 4 different Gemini model names, ai.model first`, hint);
     for (const field of ['opencodeConfig', 'launcher'] as const) {
       const p = a[field];
       if (typeof p !== 'string' || !path.isAbsolute(p) || p.includes('\0')) throw new StartupError(`hosted: ai.${field} ${JSON.stringify(p)} is not an absolute path`, hint);
