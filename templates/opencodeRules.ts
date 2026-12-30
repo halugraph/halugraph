@@ -3,7 +3,8 @@
  * OpenCode do without running it (spec §6.5 "What the rules do", §11.10's verdict table): which commands and edits
  * run without a question, which ask, which are refused, and which tools an agent does not get at all.
  *
- * Copied from OpenCode 1.18.34 (https://github.com/anomalyco/opencode, tag v1.18.34):
+ * Copied from OpenCode 1.18.34 (https://github.com/anomalyco/opencode, tag v1.18.34; the three files are the same at
+ * v1.19.6):
  *   - `wildcardMatch` = `match` of `packages/core/src/util/wildcard.ts` (the matcher the permission module imports),
  *     with the platform an argument instead of `process.platform`;
  *   - `fromConfig` (with `expand`), `merge`, `evaluate` and `disabled` = `packages/opencode/src/permission/index.ts`

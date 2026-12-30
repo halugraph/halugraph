@@ -292,11 +292,13 @@ works** are live too: administrators pin published works to `https://halugraph.c
   * **Dependencies:** none new (Node's `https`); the Google endpoint `generativelanguage.googleapis.com:443` over IPv6
     (or IPv4) from the broker; tests and `halugraph-cloud dev` use only a fake Gemini on loopback.
 * **The workspace image** `halugraph-workspace:<version>-<sha7>`, built on the host from `deploy/workspace/Dockerfile`
-  with the pins of `versions.env`: Ubuntu 24.04 by digest, Node 22.23.3 (sha256-checked), Claude Code 2.1.287,
-  Codex 0.160.0, OpenCode 1.18.34 (npm `opencode-ai`, a version of `OPENCODE_CHECKED_VERSIONS`: a newer one needs a
+  with the pins of `versions.env`: Ubuntu 24.04 by digest, Node 22.23.3 (sha256-checked), Claude Code 2.1.358,
+  Codex 0.180.0, OpenCode 1.19.6 (npm `opencode-ai`, a version of `OPENCODE_CHECKED_VERSIONS`: a newer one needs a
   passing opt-in run first; its update check off, `OPENCODE_DISABLE_AUTOUPDATE=1`), Playwright 1.63.0 with
   Chromium, Firefox and WebKit (`chromium` and `firefox` on the PATH: wrappers of Playwright's own browsers, resolved
-  at build time, Chromium with `--no-sandbox`); git, python3, build-essential, ripgrep.
+  at build time, Chromium with `--no-sandbox`); git, python3, build-essential, ripgrep. `/etc/codex/config.toml`
+  (`deploy/workspace/codex-config.toml`, spec §13.4) has `daemon_auto_start = false`, so that a home which ran an older
+  Codex gets the pinned one.
   *(plugins)* **Claude Code's plugin seed** `/opt/claude-plugins` (spec §13.4; `deploy/workspace/claude-plugins-seed.sh`
   and `claude-plugins-check.cjs`): the two plugins the template turns on, read-only, at the pins
   `CLAUDE_PLUGINS_OFFICIAL_COMMIT` (`anthropics/claude-plugins-official`, `d182ca4`) and `CLAUDE_AGENT_SKILLS_COMMIT`

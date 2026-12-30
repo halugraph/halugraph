@@ -27,7 +27,9 @@
  * inside an empty network namespace when one can be made; no process left behind):
  * 12. `HALUGRAPH_TEST_CLAUDE=<claude>`: `claude -p` against `claudeFakeApi.ts`, in `claudeTestEnv.ts`' allowlisted
  *     environment and home, lists each skill once
- * 13. `HALUGRAPH_TEST_CODEX=<codex>`: `codex debug prompt-input` (untrusted) lists each once under `.codex/skills`
+ * 13. `HALUGRAPH_TEST_CODEX=<codex>`: `codex debug prompt-input` lists each once under `.codex/skills`: with its
+ *     description in a trusted folder (the project's `omit_skill_descriptions = false`), at least by name in an untrusted
+ *     one (Codex 0.180 leaves the descriptions out there, 0.160 does not)
  * 14. `HALUGRAPH_TEST_OPENCODE=<opencode>`: `opencode run` (fake model) lists each once from `.claude/skills` and
  *     offers the `skill` tool
  * 15. `HALUGRAPH_TEST_SKILL_SNIPPETS=1` (network for npm): every fenced `ts` snippet type-checks with the app
@@ -850,16 +852,20 @@ describe.skipIf(!CODEX)(`#13 Codex lists each skill once, under <project>/.codex
     if (base) await removeTree(base);
   });
 
-  it('codex debug prompt-input in an untrusted folder', async () => {
-    const home = path.join(base, 'codex-home');
+  it.each(['trusted', 'untrusted'] as const)('codex debug prompt-input in a folder that is %s', async (trust) => {
+    const home = path.join(base, `codex-home-${trust}`);
     fs.mkdirSync(home); // CODEX_HOME must exist
+    const key = IS_WINDOWS ? `'${project}'` : JSON.stringify(project);
+    if (trust === 'trusted') fs.writeFileSync(path.join(home, 'config.toml'), `[projects.${key}]\ntrust_level = "trusted"\n`);
     const env = { ...scratchEnv(base, home, mark), CODEX_HOME: home };
     const argv = [...('why' in NS ? [] : NS.prefix), CODEX!, 'debug', 'prompt-input', PROMPT];
     const r = spawnSync(argv[0], argv.slice(1), { cwd: project, env, encoding: 'utf8', timeout: 120_000, shell: IS_WINDOWS && !/\.exe$/i.test(CODEX!) });
     expect(r.status, r.stderr.slice(-2000)).toBe(0);
-    // `- <name>: <description> (file: rN/<name>/SKILL.md)`, the roots table says which folder rN is
+    // `- <name>: <description> (file: rN/<name>/SKILL.md)` (0.180, untrusted: no description), the roots table says which folder rN is
     const out = r.stdout.replace(/\\n/g, '\n').replace(/\\"/g, '"');
-    expectListedOnce(out, 'Codex');
+    if (trust === 'trusted') expectListedOnce(out, 'Codex');
+    const listed = [...out.matchAll(/^- (hlg-[a-z0-9-]+):/gm)].map((m) => m[1]);
+    expect(listed.sort(), 'each skill once').toEqual([...SKILLS].sort());
     const root = path.join(project, '.codex', 'skills');
     for (const name of SKILLS) {
       const file = new RegExp(`- ${name}: [^\\n]*\\(file: (r\\d+)/${name}/SKILL\\.md\\)`).exec(out);

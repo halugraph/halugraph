@@ -87,7 +87,9 @@ describe('.codex/config.toml', () => {
     expect(tables[''].approval_policy).toBe('"on-request"');
     expect(tables.sandbox_workspace_write).toEqual({ network_access: 'false' });
     // (M6) plus halugraph's MCP server — its keys and values are checked in mcp-template.test.ts
-    expect(Object.keys(tables).sort()).toEqual(['', 'mcp_servers.halugraph', 'sandbox_workspace_write']);
+    expect(Object.keys(tables).sort()).toEqual(['', 'features', 'mcp_servers.halugraph', 'sandbox_workspace_write']);
+    // Codex ≥ 0.180 names skills without their descriptions unless this is off (skills.test.ts #13 runs the real one)
+    expect(tables.features).toEqual({ omit_skill_descriptions: 'false' });
     expect(text).not.toMatch(/danger-full-access|approval_policy\s*=\s*"never"/);
   });
 

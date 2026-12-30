@@ -73,8 +73,8 @@ Claude Code's `/plugin` → **Errors** names `frontend-design@claude-plugins-off
 
 * **"Isn't installed here":** Claude Code was started outside halugraph's terminal. Start it from halugraph (the
   **Start agent** button), or install the plugin once ([Skills and plugins](agent.md#skills-and-plugins)).
-* **Not found:** this Claude Code has no copy of the catalogue yet. It fetches one in a session in a project you
-  trusted; or run `claude plugin marketplace add anthropics/skills` (or `anthropics/claude-plugins-official`).
+* **Not found:** this Claude Code has no copy of the catalogue yet. It may fetch one in a session in a project you
+  trusted; if it does not, run `claude plugin marketplace add anthropics/skills` (or `anthropics/claude-plugins-official`).
 * **Renamed or moved:** Anthropic renamed the plugin or moved it. Turn it off for this project (below).
 * **Blocked by your organisation:** its settings forbid the catalogue.
 * **"Disabled in ~/.claude/settings.json but still loads":** the project turns it on, which beats your own setting.
@@ -182,9 +182,9 @@ env = { HALUGRAPH_MCP_TOOL_TIMEOUT_SEC = "600" }
 If Codex's terminal shows *timed out awaiting tools/call* for a halugraph tool, the two numbers no
 longer match (one was changed). Make them equal again, or put both back to 600, and start Codex again.
 The agent's instructions tell it to wait again at once, and everything from that next wait on reaches
-it. Only a compile or a message that arrived in the moment between Codex giving up and its next wait may
-not have reached the agent: when a compile stays at *Waiting for agent…*, cancel it and compile again;
-send a message again.
+it. Only with an older Codex (0.160; 0.180 tells halugraph that it gave up), a compile or a message that
+arrived in the moment between Codex giving up and its next wait may not have reached the agent: when a
+compile stays at *Waiting for agent…*, cancel it and compile again; send a message again.
 
 ### OpenCode says "MCP error -32001: Request timed out"
 

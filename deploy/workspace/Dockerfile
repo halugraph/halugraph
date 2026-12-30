@@ -135,6 +135,11 @@ RUN bash /usr/local/share/halugraph/claude-plugins-seed.sh /opt/claude-plugins /
 ENV CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-plugins \
     CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1
 
+# Codex's system settings (spec §13.4): no background daemon — it would run a copy of Codex kept in the user's home, so
+# this image's pinned version would not reach a home that ran an older one —, and skills with their descriptions
+COPY deploy/workspace/codex-config.toml /etc/codex/config.toml
+RUN chmod 0755 /etc/codex && chmod 0644 /etc/codex/config.toml
+
 # accounts come from the workspace's run folder (wsd writes them; spec §13.4)
 RUN ln -sf /run/halugraph/passwd /etc/passwd \
  && ln -sf /run/halugraph/group /etc/group

@@ -45,7 +45,7 @@ repeat forever:
   `task_update` while you wait.
 * Events are never lost: an event that arrives while no call waits is queued for the next one, and a call
   that is cancelled (Esc in Claude Code), whose agent goes away or that a new call ends puts its event back
-  in the queue. Codex never cancels a call it gives up on: your next call takes over from it, but an event
+  in the queue. An older Codex (0.160; 0.180 cancels) never cancels a call it gives up on: your next call takes over from it, but an event
   that came in between went into the abandoned call — that is why its limit and halugraph's must match
   ([Troubleshooting](#troubleshooting)). OpenCode cancels a call when its own timeout ends it (nothing is
   lost), and ~0.3 s after every call it also sends a late cancel for it, which halugraph ignores (the call is done).
@@ -160,7 +160,7 @@ halugraph knows your agent from the MCP handshake and ends every wait before the
 |---|---|---|
 | Claude Code, auto-background off (`.claude/settings.json` sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` to `"0"`) | 540 s | |
 | Claude Code otherwise | 100 s | Claude Code moves an MCP call that runs longer than 120 s to the background |
-| Codex | `tool_timeout_sec − 60` (at most 540 s; `.codex/config.toml` sets 600), else 240 s | Codex cuts a tool call after `tool_timeout_sec` (300 s by default) and sends no cancel |
+| Codex | `tool_timeout_sec − 60` (at most 540 s; `.codex/config.toml` sets 600), else 240 s | Codex cuts a tool call after `tool_timeout_sec` (300 s by default); 0.160 and older send no cancel |
 | OpenCode | `timeout − 60` s (at most 540 s; `opencode.json` sets `timeout: 600000` ms and reports 600), else 50 s | OpenCode cuts a call after its `timeout` (60 s by default), restarted by each progress, and then cancels it |
 | any other client | 50 s | |
 
@@ -237,7 +237,7 @@ trusted, or Claude Code was started in another folder.
 | `-32000` "halugraph is not running for this project — ask the user to start it" | halugraph stopped or restarted | AGENTS.md §9 (`tools/cmd/halugraph-client ping --wait 540`), then repeat the call |
 | "halugraph refused the MCP connection (HTTP 404)" | the running halugraph is older than this project | use the client for this session; the user can update halugraph |
 | a call came back "moved to the background as task …" | Claude Code's auto-background is on | end your turn; handle the task notification's result like a `wait_for_event` result (above). Tell the user once that `.claude/settings.json` is not in effect (an untrusted folder?) |
-| Codex: "timed out awaiting tools/call after …s" | in `.codex/config.toml`, `tool_timeout_sec` is lower than `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` (halugraph sizes its waits by the second; both are 600 in a new project) — Codex gave up on a wait that halugraph still holds, without cancelling it | call `wait_for_event` again at once: it takes over from the abandoned call (halugraph ends that one as if its time was up; an event or a dialog answer that reached it at that moment goes back to the queue). An event that arrived between Codex giving up and your next call went into the abandoned call and is lost: tell the user to make both numbers equal and start Codex again, and to send their last message or compile again |
+| Codex: "timed out awaiting tools/call after …s" | in `.codex/config.toml`, `tool_timeout_sec` is lower than `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` (halugraph sizes its waits by the second; both are 600 in a new project) — Codex gave up on a wait that halugraph still holds | call `wait_for_event` again at once: it takes over from the abandoned call (halugraph ends that one as if its time was up; an event or a dialog answer that reached it at that moment goes back to the queue). With an older Codex (0.160; 0.180 cancels the call) an event that arrived between Codex giving up and your next call went into the abandoned call and is lost: tell the user to make both numbers equal and start Codex again, and to send their last message or compile again |
 | OpenCode: `MCP error -32001: Request timed out` | the `timeout` of `mcp.halugraph` in `opencode.json` was lowered under 15 s (halugraph's progress, every 15 s, restarts it), or progress stopped coming | call `wait_for_event` again at once — nothing is lost (OpenCode cancels the call; its event goes back to the queue). Tell the user to set `timeout` back to `600000` (= `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` × 1000) |
 | every call asks for permission | Claude Code: the `mcp__halugraph` rule of `.claude/settings.json` is not loaded; Codex: `default_tools_approval_mode` likewise | the folder is not trusted: tell the user |
 | every command asks for permission (OpenCode) | a rule that comes after the project's: a `bash` or `edit` rule under `agent.build.permission` in the user's own OpenCode config, or `OPENCODE_PERMISSION` in the environment. A global `bash` / `edit` rule of the user's (`permission` in `~/.config/opencode/opencode.json`) comes before the project's rules: the project's win there, so a global deny of a command the project allows no longer holds | tell the user. A rule that must hold in every project goes under `agent.build.permission` (and `agent.plan.permission`) of their own config — an ask-for-everything there makes every command ask |

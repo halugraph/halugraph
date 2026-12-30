@@ -1,6 +1,6 @@
 /**
  * halugraph AI with the REAL OpenCode (spec §13.17, §13.11) — opt-in: `HALUGRAPH_TEST_OPENCODE=<path to
- * opencode>` (1.18.34 or 1.19.6, the checked versions). Skipped otherwise, and on Windows (cloud mode is Linux-only, spec §13).
+ * opencode>` (a checked version: `OPENCODE_CHECKED_VERSIONS`). Skipped otherwise, and on Windows (cloud mode is Linux-only, spec §13).
  *
  * The harness with `ai` (the process backend, the broker in process, the fake Gemini — **never a real model**: the
  * only upstream is the fake on 127.0.0.1, and the harness refuses a Gemini key in its environment). OpenCode runs
@@ -14,7 +14,7 @@
  *  2. fail-closed: the config deleted → neither the fake Gemini nor a local stand-in for OpenCode Zen (the models
  *     URL) receives anything;
  *  3. a project `opencode.json` with `enabled_providers: ["anthropic"]` → still only halugraph;
- *  4. compaction: a request over `max_request_mb` (1 MiB here) → 413 `too-big` → OpenCode compacts, and every
+ *  4. compaction: a request over `max_request_mb` (1 MiB here, by a PDF, which OpenCode sends whole) → 413 `too-big` → OpenCode compacts, and every
  *     request that reached the fake fits.
  *
  * Several models: the supervisor's two files made directly, OpenCode against a strict fake without a broker between them
@@ -203,15 +203,20 @@ describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with th
     }
     expect(zen.hits).toEqual([]);
 
-    // the same through a relay that keeps the request heads: a copy of the two files whose baseURL is the relay
+    // the same through a relay that keeps the request heads: a copy of the config whose baseURL is the relay
+    // (the launcher names the address too, in OPENCODE_CONFIG_CONTENT, which wins)
     const config = JSON.parse(await fsp.readFile(path.join(files(), 'opencode.json'), 'utf8'));
-    const forwarderPort = Number(new URL(config.provider.halugraph.options.baseURL).port);
+    const forwarderUrl: string = config.provider.halugraph.options.baseURL;
+    const forwarderPort = Number(new URL(forwarderUrl).port);
     const relay = await headRelay(forwarderPort);
     try {
       const copyDir = await fsp.mkdtemp(path.join(tmp, 'relay-'));
-      config.provider.halugraph.options.baseURL = `http://127.0.0.1:${relay.port}/v1beta`;
+      const relayUrl = `http://127.0.0.1:${relay.port}/v1beta`;
+      config.provider.halugraph.options.baseURL = relayUrl;
       await fsp.writeFile(path.join(copyDir, 'opencode.json'), JSON.stringify(config));
-      const launcher = (await fsp.readFile(path.join(files(), 'opencode'), 'utf8')).replace(path.join(files(), 'opencode.json'), path.join(copyDir, 'opencode.json')).replace(`http://127.0.0.1:${forwarderPort}/v1beta`, config.provider.halugraph.options.baseURL);
+      const original = await fsp.readFile(path.join(files(), 'opencode'), 'utf8');
+      expect(original, 'the launcher names the forwarder').toContain(forwarderUrl);
+      const launcher = original.replaceAll(path.join(files(), 'opencode.json'), path.join(copyDir, 'opencode.json')).replaceAll(forwarderUrl, relayUrl);
       await fsp.writeFile(path.join(copyDir, 'opencode'), launcher, { mode: 0o700 });
       const rr = await launch(path.join(copyDir, 'opencode'), ['run', 'say hi again']);
       expect(rr.status, rr.stderr.slice(-2000)).toBe(0);
@@ -260,13 +265,13 @@ describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with th
   });
 
   it('compaction: a request over max_request_mb → 413 too-big → OpenCode compacts; every request that reached the fake fits', async () => {
-    // a PDF goes into the message whole (OpenCode cuts a text file at 50 KB): 2 MiB, larger than the 1 MiB cap
     const big = path.join(projectDir(), 'big notes.pdf');
-    await fsp.writeFile(big, Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(2 * MIB, 0x20), Buffer.from('\n%%EOF\n')]));
+    // a 1.5 MiB PDF: OpenCode sends it whole (a long text it cuts), so the request is larger than the 1 MiB cap
+    await fsp.writeFile(big, Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(1.5 * MIB, 'x'), Buffer.from('\n%%EOF\n')]));
     const before = h.ai!.gemini.requests.length;
     const logsBefore = logs.length;
     try {
-      const r = await launch(path.join(files(), 'opencode'), ['run', 'summarize the attached notes', '-f', big], 240_000);
+      const r = await launch(path.join(files(), 'opencode'), ['run', 'summarize the attached notes', '-f', big] /* -f takes every word after it */, 240_000);
       expect(logs.slice(logsBefore).some((l) => /too-big/.test(l) && /413/.test(l)), logs.slice(logsBefore).join('\n').slice(-2000)).toBe(true);
       // `opencode run` ends with 1 after any error it showed, also when it went on
       expect(r.stdout).toContain('The conversation was compacted and media files were removed from context');

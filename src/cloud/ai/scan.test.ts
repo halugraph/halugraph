@@ -1,7 +1,7 @@
 /**
  * halugraph AI's scanner and rewrite (spec §13.17 The scanner, The rewrite, The bound and admission): the allow-list
  * over decoded keys, the strict grammar and its limits, the string skipper, the slices and the fresh parts, the input
- * bound, the CPU a hostile body costs, and every refusal sentence against OpenCode 1.18.34's retry and overflow
+ * bound, the CPU a hostile body costs, and every refusal sentence against OpenCode 1.19.6's retry and overflow
  * patterns. Pure: runs on every OS.
  */
 import { AI_THINKING_LEVELS, AI_EXTRA_OVERFLOW_PATTERNS, AI_EXTRA_RETRY_PATTERNS, OPENCODE_OVERFLOW_PATTERNS, OPENCODE_RETRY_PATTERNS, type AiThinking } from '../../shared/halugraphAi';
@@ -40,7 +40,7 @@ const OPTS = { maxOutputTokens: 32_000, thinking: 'medium' as const };
 const SAFETY_ID = 'hlg-0123456789abcdef01234567';
 
 // ---------------------------------------------------------------------------------------------------------------
-// OpenCode 1.18.34's retry and overflow rules (src/shared/halugraphAi.ts, pinned byte for byte against OpenCode's
+// OpenCode 1.19.6's retry and overflow rules (src/shared/halugraphAi.ts, pinned byte for byte against OpenCode's
 // source by src/shared/halugraphAi.test.ts) plus halugraph AI's own phrases: a refusal of the scanner is a 400 that
 // OpenCode must neither retry nor take for a context overflow (spec §13.17 Errors: the texts' rules).
 // ---------------------------------------------------------------------------------------------------------------

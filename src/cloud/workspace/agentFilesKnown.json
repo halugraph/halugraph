@@ -52,6 +52,7 @@
   },
   ".codex/config.toml": {
    "ids": [
+    "40a249a6c79495f7945b63181f6189fd6c1296cd",
     "4794f0ce57c0c1e5020878ad2b364a9d1f8195ce",
     "50e9e49a3d10f36d468e93fd12d246191e14b2bf"
    ]
@@ -400,6 +401,7 @@
   "tools/doc/halugraph-mcp.md": {
    "ids": [
     "39748f4f42f968641b8cebcdb49c7af700c59332",
+    "3a3260dd70bfc204b7f71543e628f1301a17913d",
     "3a5ed5672cbc8e2173dfd55a4db20cd370f882d7",
     "60b2ce68cb1fb302a0f268e55e9389389c20afd2",
     "6f42483ca64e79eb468895c7ff6833f5a6870876",

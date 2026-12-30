@@ -30,7 +30,7 @@
  * | 5xx, 408, 409 | `upstream-busy` |
  * | 401, 402, 403, 404; 400 with ErrorInfo `API_KEY_*` or a message about an API key or billing | `upstream-refused` + notice |
  * | 413 | `too-big` (OpenCode compacts, as it does for halugraph AI's own 413) |
- * | other 4xx | `upstream-invalid`: "Gemini: " + Google's message, cleaned (`cleanGoogleMessage`) — or, when that text matches one of OpenCode 1.18.34's retry or overflow patterns (`opencodeRetriesOrCompacts`: the message, or the answer's raw body), the fixed text, with Google's in `googleMessage` for the user's `lastError` |
+ * | other 4xx | `upstream-invalid`: "Gemini: " + Google's message, cleaned (`cleanGoogleMessage`) — or, when that text matches one of OpenCode 1.19.6's retry or overflow patterns (`opencodeRetriesOrCompacts`: the message, or the answer's raw body), the fixed text, with Google's in `googleMessage` for the user's `lastError` |
  *
  * Google's per-minute 429 says "check your plan and billing details" too, so "billing" alone never makes a spend cap:
  * the QuotaFailure decides first. The 429 bodies of the daily quota and the tier cap are not documented (spec §13.12
@@ -251,7 +251,7 @@ export interface GoogleErrorClass {
 const MAX_GOOGLE_MESSAGE = 1000;
 /** Runs of base64url characters this long are secrets or data, never words (an API key is 39). */
 const SECRET_RUN = /[A-Za-z0-9_-]{32,}/g;
-/** OpenCode 1.18.34 retries any message with one of these digit runs (session/retry.ts), even with a 4xx status. */
+/** OpenCode 1.19.6 retries any message with one of these digit runs (session/retry.ts), even with a 4xx status. */
 const RETRY_DIGITS = /429|500|502|503|504|524/;
 
 /**
