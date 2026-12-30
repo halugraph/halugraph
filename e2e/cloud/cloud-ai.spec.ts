@@ -24,6 +24,9 @@
  *     the halugraph AI terminal and starts OpenCode without `OPENCODE_CONFIG`).
  *  5. bob, whose ACL budget (`ai_daily_usd: 0.1`) is below one request's smallest reservation: the card shows the used-up
  *     text and disables Start for halugraph AI only; **Your own AI** starts (no `OPENCODE_CONFIG`).
+ *  9. (`aiModels`) Two Gemini models: Carbon chosen in the group "Gemini model" reaches Carbon at the fake; it is remembered, so after a
+ *     restart of the workspace it starts by itself with Carbon; the dashboard names both, the admin's card the use of each. bob, whose
+ *     budget is too small for Carbon's smallest request: his line says so, Helium starts by itself.
  *
  * *(auto start)* Its projects turned the automatic start off (`noAutoStart`): that is `cloud-ai-autostart.spec.ts`. bob's needs no
  * such thing: with a used-up budget nothing starts.
@@ -391,4 +394,97 @@ test('(case 5) a budget used up: the card says so and disables Start for halugra
   expect(launch).not.toHaveProperty('opencodeConfig');
   expect(await opencodeTerms(page, true)).toEqual([]);
   expect(await cloud.ai!.requests()).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// several Gemini models
+// ---------------------------------------------------------------------------------------------------------
+
+test.describe('(case 9) two Gemini models', () => {
+  const [HELIUM, CARBON] = ['gemini-helium', 'gemini-4-carbon'];
+  test.use({
+    cloudOptions: {
+      aiModels: true,
+      ai: { maxOutputTokens: MAX_OUTPUT },
+      users: [
+        { id: 1001, login: 'alice', name: 'Alice', admin: true },
+        // enough for a request to Helium ($0.24 of output), not for one to Carbon ($0.64)
+        { id: 1002, login: 'bob', name: 'Bob', aiDailyUsd: 0.5 },
+      ],
+    },
+  });
+  const geminiGroup = (launcher: Locator) => launcher.getByRole('radiogroup', { name: 'Gemini model' });
+  const streamPaths = async (cloud: Cloud) => (await cloud.ai!.requests()).filter((r) => r.rpc === 'streamGenerateContent').map((r) => r.path);
+
+  test('Carbon chosen reaches Carbon, is remembered for the automatic start, and is in the figures', async ({ page, cloud, context }) => {
+    test.setTimeout(300_000);
+    const alice = await cloud.api('alice');
+    await project(alice, 'two-models');
+    await noAutoStart(alice, 'two-models');
+    await cloud.signIn(page, 'alice');
+    await openUi(page, cloud, 'two-models');
+    const launcher = await chooseOpenCode(page);
+    await modelGroup(launcher).getByRole('radio', { name: /^halugraph AI/ }).click();
+    const group = geminiGroup(launcher);
+    await expect(group.getByRole('radio', { name: /^Gemini Helium/ })).toHaveAttribute('aria-checked', 'true', SLOW);
+    const carbon = group.getByRole('radio', { name: /^Gemini 4 Carbon/ });
+    await expect(carbon).toContainText('strongest reasoning · uses your budget about 2.7× as fast');
+    await expect(launcher).toContainText('You can switch any time inside OpenCode with /models.');
+    await carbon.click();
+    await expect(launcher.getByTestId('launcher-trust')).toContainText('Gemini 4 Carbon (your choice; /models switches)');
+    await startOpenCode(launcher).click();
+    const term = await newestAiTerminal(page);
+    await expect(screenOf(page, term.id)).toContainText('fake opencode: halugraph AI said:', SLOW);
+    expect(cloud.fakeAgentLaunches()[0]).toMatchObject({ agent: 'opencode', args: ['--model', `halugraph/${CARBON}`, '--prompt', PROMPT] });
+    expect(await streamPaths(cloud)).toEqual([`/v1beta/models/${CARBON}:streamGenerateContent`]);
+
+    // the workspace starts again: by itself, with the model chosen
+    await expect(async () => {
+      const r = await alice.post('/_/api/workspace/restart', {}); // one start per user per 10 s: too early, the operation fails
+      expect(r.status, r.text).toBe(202);
+      const { operation } = r.json() as { operation: { id: string } };
+      const state = async () => ((await alice.get(`/_/api/operations/${operation.id}`)).json() as { operation: { state: string } }).operation.state;
+      await expect.poll(state, { timeout: 30_000 }).toMatch(/^(done|failed)$/);
+      expect(await state()).toBe('done');
+    }).toPass({ timeout: 90_000, intervals: [3_000] });
+    await alice.openProject('two-models');
+    await openUi(page, cloud, 'two-models');
+    await showPanel(page, 'agent');
+    await expect(page.getByTestId('ai-auto-started').filter({ visible: true })).toContainText('halugraph AI started by itself with Gemini 4 Carbon.', SLOW);
+    await expect.poll(() => cloud.fakeAgentLaunches().length, SLOW).toBe(2);
+    expect(cloud.fakeAgentLaunches()[1].args).toContain(`halugraph/${CARBON}`);
+    await expect.poll(async () => (await streamPaths(cloud)).filter((p) => p.includes(CARBON)).length, SLOW).toBe(2);
+
+    const dash = await context.newPage();
+    await dash.goto(`${cloud.origin}/alice/`);
+    await expect(dash.getByTestId('halugraph-ai')).toContainText('Gemini Helium or Gemini 4 Carbon for OpenCode', SLOW);
+    await dash.goto(`${cloud.origin}/_/admin/`);
+    const lines = dash.getByTestId('admin-ai-models').getByRole('listitem');
+    await expect(lines).toHaveText([/^Gemini Helium · thinking medium · \$0\.00 · 0 requests$/, /^Gemini 4 Carbon · thinking medium · .+ · 2 requests$/], SLOW);
+    await dash.close();
+  });
+
+  test('a budget too small for Carbon: its line says so and it cannot start; Helium starts by itself', async ({ page, cloud }) => {
+    test.setTimeout(240_000);
+    const bob = await cloud.api('bob');
+    await project(bob, 'small-budget');
+    await cloud.signIn(page, 'bob');
+    await openUi(page, cloud, 'small-budget', 'bob');
+    await showPanel(page, 'agent');
+    await expect(page.getByTestId('ai-auto-started').filter({ visible: true })).toContainText('halugraph AI started by itself with Gemini Helium.', SLOW);
+    await expect(page.getByTestId('ai-auto-started-models').filter({ visible: true })).toHaveText('Switching to Gemini 4 Carbon (/models in its terminal) uses your budget about 2.7× as fast.');
+    await expect.poll(() => streamPaths(cloud), SLOW).toEqual([`/v1beta/models/${HELIUM}:streamGenerateContent`]);
+    const other = 'small-budget-2';
+    await project(bob, other);
+    await noAutoStart(bob, other);
+    await openUi(page, cloud, other, 'bob');
+    const launcher = await chooseOpenCode(page);
+    await modelGroup(launcher).getByRole('radio', { name: /^halugraph AI/ }).click();
+    const carbon = geminiGroup(launcher).getByRole('radio', { name: /^Gemini 4 Carbon/ });
+    await expect(carbon).toContainText('needs more budget than you have left today', SLOW);
+    await carbon.click();
+    await expect(startOpenCode(launcher)).toBeDisabled();
+    await geminiGroup(launcher).getByRole('radio', { name: /^Gemini Helium/ }).click();
+    await expect(startOpenCode(launcher)).toBeEnabled();
+  });
 });

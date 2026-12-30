@@ -49,8 +49,8 @@
  * password alice, and a profile of one kind holding the login refuses the other (`cloud-login-rebound`, which dev has
  * no cloud.yaml to `users rebind` with), so the other kind is refused before anything starts.
  *
- * *(halugraph AI, spec §13.17)* halugraph AI is on (the harness's `ai: true`: everyone, $5 a day): the broker runs in
- * process against the fake Gemini, whose reply says "halugraph-cloud dev: this is the fake Gemini — no model was asked."
+ * *(halugraph AI, spec §13.17)* halugraph AI is on, with two models to choose from (the harness's `harnessAiModels()`: Gemini
+ * Helium, the default, and Gemini 4 Carbon; everyone, $5 a day): the broker runs in process against the strict fake Gemini, whose reply says "halugraph-cloud dev: this is the fake Gemini — no model was asked."
  * (`DEV_GEMINI_TEXT`; the banner's `AI:` line) — never a real Google call or key: dev refuses to start when
  * `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` is set in its environment (`geminiKeyEnvProblem`,
  * which the harness checks too). In a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI.
@@ -65,11 +65,12 @@ import { isPasswordUserId } from './auth/passwords';
 import { addBatch, hashCdKey, newCdKey, nextBatchId, updateSignup } from './auth/signupStore';
 import { readBrandPack } from './brandPack';
 import { publishConfig, signupConfig } from './config';
-import type { CloudConfig } from './contracts';
+import type { AiConfig, CloudConfig } from './contracts';
 import type { HarnessTemplate } from './testing/harness';
 import { appRoot as defaultAppRoot } from './entry';
 import { formatCdKey } from '../shared/cdKey';
 import { cloudPlatformProblem } from '../shared/cloudNames';
+import { geminiDisplayName } from '../shared/halugraphAi';
 
 /** *(halugraph AI, spec §13.17)* What the fake Gemini of `halugraph-cloud dev` answers to every request. */
 export const DEV_GEMINI_TEXT = 'halugraph-cloud dev: this is the fake Gemini — no model was asked.';
@@ -157,8 +158,8 @@ export interface DevHarnessOptions {
   log?: (line: string) => void;
   /** `--fake-agents`: `fakeAgentsEnv`. */
   workspaceEnv?: Record<string, string>;
-  /** *(halugraph AI)* On, with the harness's defaults (src/cloud/testing/harness.ts `ai`). */
-  ai?: true;
+  /** *(halugraph AI)* On, with the harness's two models (src/cloud/testing/harness.ts `harnessAiModels`). */
+  ai?: AiConfig;
   /** *(halugraph AI)* The fake Gemini's reply: `DEV_GEMINI_TEXT`. */
   geminiReply?: { chunks: string[] };
 }
@@ -342,9 +343,8 @@ async function devCdKeys(dataDir: string): Promise<string[]> {
   return keys.map(formatCdKey);
 }
 
-async function importHarness(): Promise<(o: DevHarnessOptions) => Promise<DevHarness>> {
-  const mod = (await import('./testing/harness')) as unknown as { startCloudHarness: (o: DevHarnessOptions) => Promise<DevHarness> };
-  return mod.startCloudHarness;
+async function importHarness(): Promise<{ startCloudHarness: (o: DevHarnessOptions) => Promise<DevHarness>; harnessAiModels: () => AiConfig }> {
+  return (await import('./testing/harness')) as unknown as Awaited<ReturnType<typeof importHarness>>;
 }
 
 export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promise<number> {
@@ -439,8 +439,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     ...(parsed.ogDir !== null ? { ogDir: parsed.ogDir } : {}),
     ...(parsed.downloadsDir !== null ? { downloadsDir: parsed.downloadsDir } : {}),
     ...(parsed.fakeAgents ? { workspaceEnv: fakeAgentsEnv(root, (deps.env ?? process.env).PATH) } : {}),
-    // (halugraph AI, spec §13.17) on, with the fake Gemini saying what it is
-    ai: true,
+    // (halugraph AI, spec §13.17) the fake Gemini says what it is; the models (`ai`) come with the harness, below
     geminiReply: { chunks: [DEV_GEMINI_TEXT] },
   };
   // (installers) the gateway's verdict on --downloads-dir is shown: a set it refuses (a test key not in
@@ -457,8 +456,9 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
 
   let harness: DevHarness;
   try {
-    const start = deps.startHarness ?? (await importHarness());
-    harness = await start(options);
+    const mod = await importHarness();
+    options.ai = mod.harnessAiModels();
+    harness = await (deps.startHarness ?? mod.startCloudHarness)(options);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     err(`halugraph-cloud dev: could not start: ${message}`);
@@ -508,7 +508,8 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   out(`  Sites:    http://alice.${DEV_PUBLISH_DOMAIN}:${port}/ — alice's published projects (bob's at http://bob.${DEV_PUBLISH_DOMAIN}:${port}/); everyone may publish`);
   out(`  Featured: http://${DEV_PUBLISH_DOMAIN}:${port}/ — the Featured page, once alice pins a published work on the admin page`);
   out(`  Admin:    ${base}/_/admin/  (alice)`);
-  out('  AI:       halugraph AI with the fake Gemini (it answers "this is the fake Gemini — no model was asked") — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI');
+  const models = (options.ai?.models ?? []).map((m) => geminiDisplayName(m.model)).join(' or ');
+  out(`  AI:       halugraph AI with the fake Gemini (it answers "this is the fake Gemini — no model was asked") — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI → ${models}`);
   if (parsed.brandDir !== null) out(`  Brand:    ${brandName}, from ${parsed.brandDir} (start again after a change)`);
   out(`  MCP:      ${base}/_/mcp — try it: npm run assistant:try -- ${base}${passwordMode ? ` --password ${DEV_PASSWORD_USERS[1].password}` : ''}`);
   if (parsed.fakeAgents) out(`  Agents:   only the fake ones of e2e/fake-agents — a whole conversation: npm run assistant:try -- ${base} --talk${passwordMode ? ` --password ${DEV_PASSWORD_USERS[1].password}` : ''}`);

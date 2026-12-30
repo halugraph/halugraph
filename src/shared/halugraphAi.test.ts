@@ -28,6 +28,7 @@ import {
   geminiDisplayName,
   HALUGRAPH_AI,
   isAiModel,
+  isAiModelList,
   isAiThinking,
   isCloudAiInfo,
   isIsoInstant,
@@ -171,6 +172,14 @@ describe('halugraph AI constants', () => {
     expect(AI_DIR_IN_CONTAINER).toBe('/tmp/halugraph-ai');
     expect(AI_DEFAULT_MODEL).toBe('gemini-3.8-flash');
     expect([...AI_REFUSAL_CODES].sort()).toEqual([...CODES].sort());
+  });
+});
+
+describe('isAiModelList', () => {
+  it('1 to 4 model ids, none twice, the default first', () => {
+    const [a, b, c, d, e] = ['gemini-a', 'gemini-b', 'gemini-c', 'gemini-d', 'gemini-e'];
+    for (const v of [[a], [a, b], [a, b, c, d]]) expect(isAiModelList(v, a), v.join()).toBe(true);
+    for (const v of [[], [b, a], [a, a], [a, 'x'], [a, b, c, d, e], a, null, undefined, { 0: a, length: 1 }]) expect(isAiModelList(v, a), JSON.stringify(v)).toBe(false);
   });
 });
 

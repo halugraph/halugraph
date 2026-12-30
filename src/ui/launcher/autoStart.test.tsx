@@ -47,6 +47,7 @@ describe('autoStartVerdict', () => {
     agentsFailed: false,
     agentFiles: false,
     offered: true,
+    aiModel: AI.model,
     accepted: true,
   };
   it.each<[string, Partial<AutoStartFacts>, 'start' | 'no' | 'wait']>([
@@ -73,6 +74,7 @@ describe('autoStartVerdict', () => {
     ['the check of the CLIs failed', { agents: null, agentsFailed: true }, 'no'],
     ['agent files of somebody else', { agentFiles: true }, 'no'],
     ['the workspace must be restarted', { offered: false }, 'no'],
+    ['none of the site’s models may start here', { aiModel: null }, 'no'],
     ['the server says no, or is older', { accepted: false }, 'no'],
     ['OpenCode is outdated', { agents: [{ ...OPENCODE, outdated: true }] }, 'no'],
     ['no state yet', { server: null }, 'wait'],

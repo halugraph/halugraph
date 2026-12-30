@@ -1,7 +1,9 @@
 /**
  * *(auto start, spec §13.17 The launcher)* "halugraph AI started by itself": the notice of the Agent panel and the chat while a
  * terminal with `TerminalInfo.auto` runs, with the start card's note on where messages go, **Use my own AI** and **Hide**. Hide
- * accepts halugraph AI for the project (as a start from the card does): the note is then left out next time.
+ * accepts halugraph AI for the project (as a start from the card does): the note is then left out next time. Where there are several
+ * Gemini models it names the one that was started and says which of the others uses the budget faster, also without the note; Hide
+ * does not choose it.
  *
  * {@link switchFromAuto} ends it and leads to the launcher. The project server keeps that choice (`POST /api/agents/auto-start`), so it
  * holds on the user's other devices too. What waits for an agent stays in the queue for the next one.
@@ -12,6 +14,7 @@ import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
 import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import { alpha } from '@mui/material/styles';
 import { create } from 'zustand';
+import { geminiDisplayName } from '../../shared/halugraphAi';
 import { ownAiOffered } from '../../shared/offeredAgents';
 import { api } from '../api/client';
 import { BRAND } from '../brand';
@@ -22,10 +25,12 @@ import { closeTerminal } from '../terminal/terminals';
 import { NoteText } from './AgentLauncher';
 import { useAiStoppedNotice } from './AiStoppedNotice';
 import { showConnect } from './connect';
-import { HALUGRAPH_AI_NOTE, agentTerminals, halugraphAiSite, loadAiChoice, saveAiChoice } from './model';
-import { chooseLauncherOption, offerNow, openAgentTerminal, useLauncher, useOffer } from './state';
+import { HALUGRAPH_AI_NOTE, agentTerminals, autoStartModelLines, halugraphAiSite, loadAiChoice, loadAiModel, saveAiChoice } from './model';
+import { chooseLauncherOption, offerNow, openAgentTerminal, useAiModels, useLauncher, useOffer } from './state';
 
 export const AUTO_STARTED_TEXT = `${BRAND.aiName} started by itself.`;
+/** The same where there are several Gemini models. */
+export const autoStartedText = (model: string) => `${BRAND.aiName} started by itself with ${geminiDisplayName(model)}.`;
 export const USE_MY_OWN_AI = 'Use my own AI';
 /** *(brands)* On a site that offers nothing else. */
 export const STOP_IT = 'Stop it';
@@ -116,15 +121,20 @@ export function AutoStartNotice({ terminalButton = true, inPanel = false }: { te
   const shown = useAutoNoticeShown();
   const root = useStore((s) => s.server?.project.root);
   const own = useOwnAiOffer();
+  const models = useAiModels();
   const [busy, setBusy] = useState(false);
   // what stopped it is more important, and has the same way out
   if (!terminal || !shown) return null;
   const known = loadAiChoice(root) === 'halugraph';
-  const note = ai && !known && (
+  const several = models !== null && models.models.length > 1 ? terminal.aiModel : undefined;
+  // without a name of its own it is the workspace's only one
+  const model = terminal.aiModel ?? (models?.listed ? models.models[0]?.model : undefined) ?? ai?.model;
+  const note = ai && model !== undefined && !known && (
     <Typography variant="caption" component="p" data-testid="ai-auto-started-note" sx={{ color: 'text.secondary', m: 0, lineHeight: 1.45 }}>
-      <NoteText text={HALUGRAPH_AI_NOTE(halugraphAiSite(), ai.model, ai.budgetMicroUsd)} />
+      <NoteText text={HALUGRAPH_AI_NOTE(halugraphAiSite(), model, ai.budgetMicroUsd, several === undefined ? undefined : several === ai.model ? 'default' : 'yours')} />
     </Typography>
   );
+  const lines = several === undefined ? [] : autoStartModelLines(models!.models, several, loadAiModel(root));
   const buttons = (
     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
       <Button size="small" variant="outlined" disabled={busy} onClick={() => { setBusy(true); void switchFromAuto(terminal.id, own).finally(() => setBusy(false)); }}>
@@ -161,8 +171,13 @@ export function AutoStartNotice({ terminalButton = true, inPanel = false }: { te
       <AutoAwesomeOutlined />
       <Box sx={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
         <Typography variant="body2" component="div" sx={{ fontWeight: 600 }}>
-          {AUTO_STARTED_TEXT}
+          {several === undefined ? AUTO_STARTED_TEXT : autoStartedText(several)}
         </Typography>
+        {lines.length > 0 && (
+          <Typography variant="caption" component="p" data-testid="ai-auto-started-models" sx={{ m: 0, lineHeight: 1.45 }}>
+            <NoteText text={lines.join(' ')} />
+          </Typography>
+        )}
         {!inPanel && note}
         {buttons}
         {inPanel && note}

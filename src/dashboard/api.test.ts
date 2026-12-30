@@ -553,6 +553,12 @@ describe('(halugraph AI) me() and adminOverview() drop a malformed ai, keep the 
     expect((await meWith(ai)).ai).toEqual(ai);
   });
 
+  it('keeps the models; a malformed list alone is left out, and the budget stays', async () => {
+    const models = [{ model: 'gemini-3.8-flash', thinking: 'medium' }, { model: 'gemini-4-carbon', thinking: 'medium', costFactor: 2.7 }];
+    expect((await meWith({ ...AI, models })).ai).toEqual({ ...AI, models });
+    for (const bad of [[], 'x', [models[1]], [...models, models[1]]]) expect((await meWith({ ...AI, models: bad })).ai).toEqual(AI);
+  });
+
   it.each([
     ['not an object', 'halugraph'],
     ['null', null],
@@ -603,6 +609,14 @@ describe('(halugraph AI) me() and adminOverview() drop a malformed ai, keep the 
   it('keeps a well-formed overview ai and row ai', async () => {
     const o = await overviewWith((x) => x);
     expect(o).toEqual(OVERVIEW);
+  });
+
+  it("keeps the use per model; a malformed list alone is left out, and the card's figures stay", async () => {
+    const use = (model: string, extra: object = {}) => ({ model, thinking: 'medium', usedMicroUsd: 1, requests: 1, ...extra });
+    const withModels = (models: unknown) => overviewWith((o) => ({ ...o, ai: { ...o.ai, models } }));
+    for (const ok of [[], [use('gemini-3.8-flash')], [use('gemini-helium'), use('gemini-4-carbon')]]) expect((await withModels(ok)).ai).toEqual({ ...OVERVIEW.ai, models: ok });
+    const many = Array.from({ length: 17 }, (_, i) => use(`gemini-${i}`));
+    for (const bad of [null, 'x', [use('x')], [use('gemini-1'), use('gemini-1')], [use('gemini-1', { requests: -1 })], [use('gemini-1', { thinking: 'much' })], many]) expect((await withModels(bad)).ai, JSON.stringify(bad)?.slice(0, 80)).toEqual(OVERVIEW.ai);
   });
 
   it.each([

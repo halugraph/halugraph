@@ -281,6 +281,9 @@ export const ADMIN_AI_TEXT = {
   offChip: 'Off',
   off: (reason?: string) => (reason ? `Off: ${reason}` : 'Off'),
   today: (o: AdminAiOverview) => `Today (UTC): ${formatUsd(o.usedMicroUsd)} of ${formatUsd(o.budgetMicroUsd)} · ${plural(o.requests, 'request')} · ${plural(o.users, 'user')}`,
+  /** Above the lines per model: what was used, not what can be chosen. */
+  byModel: 'By model today (UTC):',
+  model: (m: NonNullable<AdminAiOverview['models']>[number]) => `${geminiDisplayName(m.model)} · thinking ${m.thinking} · ${formatUsd(m.usedMicroUsd)} · ${plural(m.requests, 'request')}`,
   charged: (o: AdminAiOverview) => `Charged as reserved: ${plural(o.chargedAsReserved.requests, 'request')}, ${formatUsd(o.chargedAsReserved.microUsd)}`,
   chargedHint: "Requests that ended before Google's finish (Esc, a restart, a dropped connection) are charged their input and the whole output allowance.",
   aboveBound: (n: number) => `Input above the bound: ${n}`,
@@ -321,9 +324,22 @@ function AiCard({ ai, now }: { ai: AdminAiOverview; now: number }) {
             {ADMIN_AI_TEXT.off(ai.reason)}
           </Alert>
         ) : null}
-        <Typography sx={line}>
-          Model: <code>{ai.model}</code> ({geminiDisplayName(ai.model)})
-        </Typography>
+        {running && ai.models !== undefined && ai.models.length > 1 ? (
+          <Box data-testid="admin-ai-models">
+            <Typography sx={line}>{ADMIN_AI_TEXT.byModel}</Typography>
+            <Box component="ul" sx={{ m: 0, pl: 2.25 }}>
+              {ai.models.map((m) => (
+                <Typography key={m.model} component="li" sx={line}>
+                  {ADMIN_AI_TEXT.model(m)}
+                </Typography>
+              ))}
+            </Box>
+          </Box>
+        ) : (
+          <Typography sx={line}>
+            Model: <code>{ai.model}</code> ({geminiDisplayName(ai.model)})
+          </Typography>
+        )}
         {running ? (
           <>
             <Box>

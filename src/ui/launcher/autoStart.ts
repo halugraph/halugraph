@@ -15,8 +15,8 @@ import { useStore } from '../state/store';
 import { useView } from '../state/view';
 import { launchQuietly } from '../terminal/terminals';
 import { useAutoStart } from './autoStartState';
-import { LAUNCH_SLOW_HELLO_MS, agentPlace, agentTerminals, cliStatus, loadAiChoice, loadChoice, terminalsOf, type AiChoice, type LauncherChoice } from './model';
-import { halugraphAiOfferedNow, hostedPageNow, offerNow, refreshAgents, useLauncher } from './state';
+import { LAUNCH_SLOW_HELLO_MS, agentPlace, agentTerminals, autoAiModel, cliStatus, forgetAiModels, halugraphAiOf, loadAiChoice, loadAiModel, loadChoice, terminalsOf, type AiChoice, type LauncherChoice } from './model';
+import { aiStartOf, halugraphAiOfferedNow, hostedPageNow, offerNow, refreshAgents, useLauncher } from './state';
 
 export interface AutoStartFacts {
   /** Behind the gateway. */
@@ -43,6 +43,8 @@ export interface AutoStartFacts {
   agentFiles: boolean;
   /** halugraph AI is offered to this account here (`halugraphAiOffered`). */
   offered: boolean;
+  /** The Gemini model it would start with (`autoAiModel`); null: none. */
+  aiModel: string | null;
   /** `AgentsAvailableResponse.autoStart`. */
   accepted: boolean;
 }
@@ -59,7 +61,7 @@ export function autoStartVerdict(f: AutoStartFacts): 'start' | 'no' | 'wait' {
   if (!f.visible || !f.viewDecided || !f.me || f.agents === null) return 'wait';
   const opencode = f.agents.find((a) => a.id === 'opencode');
   if (f.choice === 'opencode' && f.aiChoice === null && opencode?.firstPrompt !== false) return 'no';
-  return f.offered && !f.agentFiles && f.accepted && cliStatus(opencode, false) === 'ready' ? 'start' : 'no';
+  return f.offered && f.aiModel !== null && !f.agentFiles && f.accepted && cliStatus(opencode, false) === 'ready' ? 'start' : 'no';
 }
 
 function factsNow(): AutoStartFacts {
@@ -84,6 +86,7 @@ function factsNow(): AutoStartFacts {
     agentsFailed: launcher.error !== null,
     agentFiles: launcher.agentFiles !== null,
     offered: halugraphAiOfferedNow(),
+    aiModel: cloud.me?.ai ? autoAiModel(cloud.me.ai, halugraphAiOf(launcher.agents), loadAiModel(root)) : null,
     accepted: launcher.autoStart,
   };
 }
@@ -106,11 +109,16 @@ function check(): void {
     return;
   }
   useAutoStart.setState({ phase: 'asking' });
-  void launchQuietly().then((terminal) => useAutoStart.setState({ phase: 'done', coming: terminal && !inState(terminal.id) ? terminal.id : null }));
+  void launchQuietly(aiStartOf(facts.aiModel ?? undefined)).then((terminal) => useAutoStart.setState({ phase: 'done', coming: terminal && !inState(terminal.id) ? terminal.id : null }));
 }
 
 /** Mounted once (App.tsx). */
 export function useAutoStartWatch(): void {
+  // back to one model: a choice from before does not start by itself once there are several again
+  const single = useCloudMe((s) => !!s.me?.ai && (s.me.ai.models?.length ?? 0) < 2);
+  useEffect(() => {
+    if (single) forgetAiModels();
+  }, [single]);
   useEffect(() => {
     if (useAutoStart.getState().phase === 'off') useAutoStart.setState({ phase: 'waiting' });
     const stops = [useStore.subscribe(check), useLauncher.subscribe(check), useCloudMe.subscribe(check), useCloudSession.subscribe(check), useView.subscribe(check)];

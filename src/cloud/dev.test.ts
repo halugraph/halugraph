@@ -10,7 +10,8 @@ import { signupConfig } from './config';
 import { removeTree } from '../server/testSpawn';
 import { DEV_AUTH_FILE, DEV_GEMINI_TEXT, DEV_PASSWORD_USERS, DEV_PUBLISH_DOMAIN, DEV_TEMPLATES, DEV_USERS, fileDataDirAuth, GEMINI_KEY_ENV_NAMES, geminiKeyEnvProblem, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
 import { ogHash, ogPng } from './gateway/serverTestKit';
-import type { CloudHarnessOptions } from './testing/harness';
+import type { AiConfig } from './contracts';
+import { harnessAiModels, type CloudHarnessOptions } from './testing/harness';
 
 /**
  * Every option runDev hands the harness is one the real harness has (runDev imports it untyped): an option the harness
@@ -431,13 +432,16 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     const f = fakeDeps();
     const run = runDev([], f.deps);
     await vi.waitFor(() => expect(f.out.join('\n')).toContain('Stop:'));
-    expect(f.started[0].ai).toBe(true);
+    // two models to choose from, and with a list the harness's fake is strict
+    expect(f.started[0].ai).toEqual(harnessAiModels());
+    expect((f.started[0].ai as AiConfig).models!.map((m) => m.model)).toEqual(['gemini-helium', 'gemini-4-carbon']);
     const reply = f.started[0].geminiReply as { chunks: string[] };
     expect(reply.chunks.join('')).toBe('halugraph-cloud dev: this is the fake Gemini — no model was asked.');
     expect(DEV_GEMINI_TEXT).toBe('halugraph-cloud dev: this is the fake Gemini — no model was asked.');
     const line = f.out.find((l) => /^\s+AI:\s/.test(l));
     expect(line).toMatch(/halugraph AI.*fake Gemini.*no model/);
     expect(line).toMatch(/Model for OpenCode/);
+    expect(line).toMatch(/Gemini Helium or Gemini 4 Carbon/);
     expect(f.out.join('\n')).not.toMatch(/Halugraph AI/);
     f.stop();
     expect(await run).toBe(0);

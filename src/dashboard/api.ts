@@ -34,8 +34,8 @@
  * *(assistants, spec §13.19)* The user's own assistants (`ASSISTANT_ROUTES`): the list, Disconnect (→ the new list), and the consent
  * page's request: `approveAssistant` keeps the gateway's words of a 429 (they say when to try the password again).
  *
- * *(halugraph AI, spec §13.17)* `me()` drops a malformed `ai` (`isCloudAiInfo`) and `adminOverview()` a malformed `ai`
- * of the card or of a user's row (`isAdminAiOverview`, `isAdminAiRow`), keeping the rest of the answer: the cards never
+ * *(halugraph AI, spec §13.17)* `me()` drops a malformed `ai` (`cloudAiInfoOf`) and `adminOverview()` a malformed `ai`
+ * of the card or of a user's row (`adminAiOverviewOf`, `isAdminAiRow`), or a malformed list of models alone, keeping the rest of the answer: the cards never
  * show a half-read figure.
  */
 import type { ApiError } from '../shared/api';
@@ -73,7 +73,7 @@ import type {
   CloudZipCheckResponse,
 } from '../shared/cloudApi';
 import { ASSISTANT_ROUTES, CLOUD_ROUTES } from '../shared/cloudApi';
-import { isAiModel, isAiText, isCloudAiInfo, isIsoInstant, isUtcDay } from '../shared/halugraphAi';
+import { cloudAiInfoOf, isAiModel, isAiText, isAiThinking, isIsoInstant, isUtcDay } from '../shared/halugraphAi';
 import { xhrUploadZip } from './uploadZip';
 import { say } from '../ui/brand';
 
@@ -323,10 +323,32 @@ export function isAdminAiOverview(v: unknown): v is AdminAiOverview {
   );
 }
 
+/** The use per model: at most 16, none twice. */
+function isAdminAiModels(v: unknown): v is NonNullable<AdminAiOverview['models']> {
+  return (
+    Array.isArray(v) &&
+    v.length <= 16 &&
+    v.every((m) => isObject(m) && isAiModel(m.model) && isAiThinking(m.thinking) && isCount(m.usedMicroUsd) && isCount(m.requests)) &&
+    new Set(v.map((m: { model: string }) => m.model)).size === v.length
+  );
+}
+
+/** *(halugraph AI)* The overview's `ai` as the page may use it: null when malformed; malformed `models` alone are left out. */
+export function adminAiOverviewOf(v: unknown): AdminAiOverview | null {
+  if (!isAdminAiOverview(v)) return null;
+  if (!('models' in v) || isAdminAiModels(v.models)) return v;
+  const { models: _bad, ...rest } = v;
+  return rest;
+}
+
 /** *(halugraph AI)* The overview without a malformed `ai` (the card's, or a row's); the rest as sent. */
 function withAiChecked(o: AdminOverviewResponse): AdminOverviewResponse {
   const out = { ...o };
-  if ('ai' in out && !isAdminAiOverview(out.ai)) delete out.ai;
+  if ('ai' in out) {
+    const ai = adminAiOverviewOf(out.ai);
+    if (ai) out.ai = ai;
+    else delete out.ai;
+  }
   if (Array.isArray(out.users)) {
     out.users = out.users.map((u) => {
       if (!isObject(u) || !('ai' in u) || isAdminAiRow(u.ai)) return u;
@@ -419,9 +441,10 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
         throw new CloudApiError(200, say('halugraph sent an unexpected answer (no user or projects)'));
       }
       // (halugraph AI) a malformed ai is dropped, the rest kept
-      if ('ai' in body && !isCloudAiInfo(body.ai)) {
-        const { ai: _dropped, ...rest } = body;
-        return rest as CloudMeResponse;
+      if ('ai' in body) {
+        const { ai: sent, ...rest } = body;
+        const ai = cloudAiInfoOf(sent);
+        return { ...rest, ...(ai ? { ai } : {}) } as CloudMeResponse;
       }
       return body as CloudMeResponse;
     },

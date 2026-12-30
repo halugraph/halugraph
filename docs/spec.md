@@ -1384,7 +1384,7 @@ contract left open are given here.
 | `POST /api/terminals` | UI | *(M5)* `{shell?, cols, rows}` → `{terminal}` — a shell session in the project root. Size outside 1…1000, unknown / unavailable shell → 400; more than 8 running sessions → 409; unavailable or shutting down → 503. Broadcasts `state` |
 | `DELETE /api/terminals/<id>` | UI | *(M5)* kill the session's whole process tree, then `{deleted: id}`; its WebSockets close with 1000; unknown → 404. Broadcasts `state` |
 | `GET /api/agents/available[?refresh=1]` | UI | *(M5, §11.6)* `{agents: AgentCliInfo[]}` — `claude` / `codex` on the server's PATH with version, `outdated`, `hint` (*(halugraph AI)* OpenCode's `modelHint`, and `halugraphAi` on a hosted server that has it, §13.17); *(brands, §13.18)* `offered` on a site with a list of AIs; cached ~10 s (`refresh` = `1`, `true` or empty looks again); `Cache-Control: no-store`. TCP + token only: works while terminals are unavailable |
-| `POST /api/agents/launch` | UI | *(M5)* `{agent, cols, rows}` (`cols` and `rows` 1…1000 like a session, else 400) → `{terminal}`: an agent session typing `<cli> "Read AGENTS.md and strictly follow it."` into the default shell; CLI missing / outdated (re-checked without the cache) → 409 with the install / update command as hint; then the session's 409 / 503. *(halugraph AI)* `ai: 'halugraph'` with `opencode` (§11.3, §13.17); *(auto start)* `auto: true` with it: nobody clicked, at most one in a run, else 409 `auto-start-refused` (§13.17). *(brands)* An AI the site does not offer → 409 before anything else (§13.18) |
+| `POST /api/agents/launch` | UI | *(M5)* `{agent, cols, rows}` (`cols` and `rows` 1…1000 like a session, else 400) → `{terminal}`: an agent session typing `<cli> "Read AGENTS.md and strictly follow it."` into the default shell; CLI missing / outdated (re-checked without the cache) → 409 with the install / update command as hint; then the session's 409 / 503. *(halugraph AI)* `ai: 'halugraph'` with `opencode` (§11.3, §13.17), `aiModel` with it: one of its models; *(auto start)* `auto: true` with it: nobody clicked, at most one in a run, else 409 `auto-start-refused` (§13.17). *(brands)* An AI the site does not offer → 409 before anything else (§13.18) |
 | `POST /api/agents/auto-start` | UI | *(auto start, §13.17)* hosted only (else 404): `{allowed}` → `{allowed}`, whether halugraph AI may start by itself in this project; kept in the clone's git config |
 | `GET /api/activity` | supervisor | *(M7, §13.4)* `ActivityResponse`: `lastIoAt` (terminal input / output, ≤ 10 s stale, §11.2), `lastAgentActivityAt` (an agent request other than `hello`, `ping`, `wait`, `list_events`, `wait_for_event`, over the client or MCP — client: any request with `x-halugraph-client: agent` except `POST /api/agent/hello`, `POST /api/agent/wait`, `GET /api/agent/events`, `GET` / `HEAD /api/project`; MCP: any `tools/call` except `hello`, `wait_for_event`, `list_events`; protocol requests never), `compileActive` (a queued or running compile), `uiClients` (open `/ws` connections); cheap, `Cache-Control: no-store`, no broadcast |
 | `GET /api/git/remote` | UI | *(M7, §13.8)* `GitRemoteInfo`: branch (null when detached), head, `repoRoot` / `nested` (§2.2), remote (the branch's upstream remote, else `origin`), url (credentials stripped), upstream (the configured upstream, else `<remote>/<branch>` when that ref exists), ahead / behind against it (no fetch), uncommitted files (tracked changes and untracked files, the whole repository), *(tracked prompts)* `conversation?` (the commits HEAD reaches hold the stored conversation, §13.8), the last push of this server; `no-store`. Not a repository → nulls and `uncommitted: 0`. Hosted mode without a remote but with `refs/remotes/github/<branch>`: remote `github`, upstream `github/<branch>`, url null |
@@ -3673,7 +3673,7 @@ show while any status is `busy` or a compile is queued/running. They never block
   `halugraph.push.conversation` (the confirmed destination, §13.8), `halugraph.graph.minimap`, `halugraph.graph.snap`,
   *(graphs by default)* `halugraph.graph.follow` (`'0'` = View → Follow the agent is off, §7.3); *(M4)*
   `halugraph.terminalShell.v1`; *(M5)* `halugraph.launcher.v1` (the launcher's choice per project root), *(halugraph AI)*
-  `halugraph.launcher.ai.v1` (OpenCode's model sub-choice per project root, §13.17), *(auto start)* `halugraph.launcher.auto.v1` (the terminal whose
+  `halugraph.launcher.ai.v1` (OpenCode's model sub-choice per project root, §13.17) and `halugraph.launcher.aiModel.v1` (its Gemini model), *(auto start)* `halugraph.launcher.auto.v1` (the terminal whose
   notice "started by itself" was hidden), *(chat first)*
   `halugraph.view.v1` (the view per project root, §7.2) and
   `halugraph.terminal.screenReader.v1`; `halugraph.bottomPanel.autoCollapse.v1` (`'1'` = View → Auto-collapse
@@ -5873,7 +5873,11 @@ Types in `src/shared/api.ts`. REST (all behind §11.4's guard; JSON, §5.3):
   workspace…) to get it." / local: "halugraph AI exists on halugraph.com only"), from a default shell that is not
   POSIX (PowerShell, cmd, also Git Bash on a Windows server) 409 "halugraph AI starts from a bash terminal" — checked
   before the session starts; the answer echoes `ai` (`AgentLaunchResponse.ai`) and the session has `TerminalInfo.ai:
-  'halugraph'`. *(auto start)* `auto: true` with it is the start without a click (§13.17).
+  'halugraph'`. `aiModel` with `ai` names the model to start with: without `ai` → 400 `"aiModel" is for halugraph AI only`, not a
+  Gemini model id → 400 `"aiModel" must be a Gemini model name`, none of `AgentCliInfo.halugraphAi`'s → 409 "halugraph AI does not
+  offer gemini-4-carbon in this workspace", hint "Restart the workspace (File → Restart workspace…) to get the current models."
+  (`halugraphAiModelRefusal`); absent → the default. Where the site lists its models, or when the request named one, the answer and the
+  session say `aiModel`. *(auto start)* `auto: true` with it is the start without a click (§13.17).
 * `ServerState.terminals` (oldest first, exited ones until deleted) is in `GET /api/state` and every
   `{type:'state'}`; every change (opened, exited, title, size, closed) schedules a state broadcast.
   `ProjectInfo.terminal` = `{available, backend?, reason?}`.
@@ -6089,13 +6093,14 @@ gets `OPENCODE_SIGN_IN_HINT` (device code for GitHub Copilot and ChatGPT, with C
 turned on first as for Codex — OpenCode's "ChatGPT Pro/Plus (headless)" uses the Codex sign-in; API keys for
 the rest). Local mode has neither the sandbox flag nor the sign-in hints (OpenCode gets the no-model hint
 there instead; the no-`opencode.json` hint applies in both modes). *(halugraph AI)* On a hosted page whose project
-server has halugraph AI (`AgentCliInfo.halugraphAi: {model}` on the OpenCode entry: the server has
+server has halugraph AI (`AgentCliInfo.halugraphAi: {model, models?}` on the OpenCode entry: the server has
 `HostedStartOptions.ai` and both of its files exist as regular files, checked with `lstat` with the detection) and
 whose gateway offers it (`GET /_/api/me` carries `ai`), a radiogroup *Model for OpenCode* offers **halugraph AI** next
 to **Your own AI**; the halugraph AI line is `/tmp/halugraph-ai/opencode --prompt "Read AGENTS.md and strictly follow
 it."` (`halugraphAiLaunchCommand`; POSIX shells only — hosted terminals are bash), always with the first prompt
 (`opencodeModelSetUp` is neither asked nor changed, and the server's environment never gains `OPENCODE_CONFIG*`). The
-§11.6 rule "exactly two arguments, `--prompt` and the prompt" holds; only the program word differs. One-click starts
+§11.6 rule "exactly two arguments, `--prompt` and the prompt" holds; only the program word differs. Where the
+workspace offers several models, `--halugraph-model=<model>` stands before them; the launcher script takes it away. One-click starts
 use it only when it is the project's remembered choice and offered (§13.17 The launcher).
 
 **Launcher UI** (`src/ui/launcher/`, `<AgentLauncher dense? />`): the choice **Claude Code**, **Codex**,
@@ -8538,7 +8543,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
      migration. Project scope (`<key>@<userId>.<projectId>`): `halugraph.layout.v1`, `halugraph.explorer.v1`,
      `halugraph.library.recent.v1`, `halugraph.preview.enabled`, `halugraph.agent.draft`, *(tracked prompts)*
      `halugraph.agent.draft.keep`, `halugraph.push.conversation`, *(auto start)* `halugraph.launcher.auto.v1`. User scope (`<key>@<userId>`):
-     `halugraph.tutorial.v1`, `halugraph.launcher.v1`, *(halugraph AI)* `halugraph.launcher.ai.v1`, *(chat first)* `halugraph.view.v1`. Every other key stays per browser. Project scopes are
+     `halugraph.tutorial.v1`, `halugraph.launcher.v1`, *(halugraph AI)* `halugraph.launcher.ai.v1`, `halugraph.launcher.aiModel.v1`, *(chat first)* `halugraph.view.v1`. Every other key stays per browser. Project scopes are
      capped at 30 (least recently used out, index `halugraph.scopes.v1`; evicted when a page loads). `<userId>`
      contains no `.`: the user scope is the part before the first dot. A test lists every storage key in
      `src/ui` and requires a scope decision for each.
@@ -9718,16 +9723,22 @@ project_templates:                      # New project → Start from (§13.8); E
       repo: "https://github.com/halugraph/haluworld.git" }   # halugraph's public showcase; delete or add your own
 ai:                                     # halugraph AI (§13.17): Gemini for OpenCode in workspaces; absent = off
   access: everyone                      # or acl: only ACL entries with ai_daily_usd (above 0, or default)
-  daily_usd_per_user: 5                 # USD per user and UTC day (an ACL entry's ai_daily_usd overrides it); 0 = off for everyone
-  daily_usd_total: 8                    # USD per UTC day, all users together (default 15). ornio: 8 × 31 = $248 a month —
-                                        # Google's Tier 1 caps the billing account at $250 a month
-  model: gemini-3.8-flash
-  thinking: medium                      # low, medium or high: set on every request
-  upstream_ip: ipv6                     # how the broker reaches Google: ipv6 (the key restricted to ornio's IPv6 address) or ipv4
-  prices:                               # USD per 1M tokens, Google's paid Standard tier, per model; none for the model today = off
-    - { model: gemini-3.8-flash, from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075 }
-                                        # Google lists these through 2026-12-31 and 1.50 / 7.50 / 0.15 from 2027-01-01:
-                                        # add that entry before then, or the meter counts half the real cost
+  daily_usd_per_user: 10                # USD per user and UTC day (an ACL entry's ai_daily_usd overrides it); 0 = off for everyone
+  daily_usd_total: 25                   # USD per UTC day, all users together (default 15): 25 × 31 = $775 a month at most.
+                                        # Google's Tier 1 pauses the whole billing account at $250 a month, Tier 2 at $2,000:
+                                        # on Tier 1 write 8 (8 × 31 = $248)
+  models:                               # 1 to 4 Gemini models users choose from, the first is the default; or one: model: <name>
+    - { model: gemini-helium, thinking: medium }
+    - { model: gemini-4-carbon, thinking: medium, note: "strongest reasoning" }
+  upstream_ip: ipv6                     # how the broker reaches Google: ipv6 (the key restricted to the host's /64 network) or ipv4
+  prices:                               # USD per 1M tokens, Google's paid Standard tier; a model without one today is not offered.
+                                        # From 2027-01-12 Google bills cache writes at 1.25 times the input price
+    - { model: gemini-helium, from: 2026-12-18, input: 1.50, output: 7.50, cached_input: 0.075 }
+    - { model: gemini-helium, from: 2027-01-12, input: 1.50, output: 7.50, cached_input: 0.075, cache_write: 1.875 }
+    - { model: gemini-4-carbon, from: 2026-12-01, input: 4.00, output: 20.00, cached_input: 0.20 }
+    - { model: gemini-4-carbon, from: 2027-01-12, input: 4.00, output: 20.00, cached_input: 0.20, cache_write: 5.00 }
+                                        # Gemini 4 Neon instead of Carbon: 3.00 / 15.00 / 0.15 from 2026-11-18, and
+                                        # cache_write: 3.75 from 2027-01-12
 ```
 
 An invalid configuration, `max_attachment_mb` > 95 (MiB, as locally), `backend: process` without
@@ -9750,11 +9761,12 @@ override (§13.3 lists those, and an entry naming one is invalid), nor part of a
 to the user's `limits` (`zipLimits(config)`, `src/cloud/auth/acl.ts`). A release older than this feature
 refuses them as unknown keys, so a rollback goes after removing them (as for publishing, §13.13 *Upgrades and
 rollbacks*). The limits of one download (200 000 entries, 2 GB) and of one upload's content are not configurable.
-*(halugraph AI)* `ai:` (absent = halugraph AI off) and its optional keys are §13.17's; the example has its first seven
-keys. ornio's `daily_usd_total: 8` is the owner's (2026-10-11: Google's Tier 1 caps the whole billing account at $250
-a month, and 8 × 31 = $248); the code's default stays 15. The example lists one price, today's; the owner adds an entry
-when Google's prices change (Google lists $1.50 / $7.50 / $0.15 from 2027-01-01). A release older than halugraph AI
-refuses `ai:` (§13.17 Upgrades and rollbacks).
+*(halugraph AI)* `ai:` (absent = halugraph AI off) and its optional keys are §13.17's; the example has six
+of them. Its budgets, $10 per user and $25 in all, are the owner's of 2026-12-30, at most $775 a month; the code's defaults stay
+5 and 15. Google's Tier 1 pauses the whole billing account at $250 a month, Tier 2 at $2,000. The example lists two models, each with
+today's price and the one from 2027-01-12, when Google starts to bill cache writes; the owner adds an entry when Google's prices
+change. A running site keeps its single `model:` until its owner changes the file. A release older than halugraph AI refuses `ai:`,
+one from before 0.1.0-f748f3d refuses the list (§13.17 Upgrades and rollbacks).
 
 **Secrets** are systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`), never in
 `cloud.yaml`, never in an environment variable (children and `/proc/<pid>/environ` would see them), never
@@ -10353,7 +10365,7 @@ in `deploy/ornio/`.
     slots (the mint and a third token → 409 `busy`, the token kept); a workspace whose check reports `bytes: 0` is
     still charged what streamed; a rename or a trash while a download streams → `failed (…, project changed)`.
 * *(halugraph AI)* **halugraph AI** (§13.17): never a real Google call or key. Every upstream is the **fake Gemini**
-  (`src/cloud/testing/fakeGemini.ts`: one model on 127.0.0.1:0, only `FAKE_GEMINI_KEY`; SSE with usage on the last
+  (`src/cloud/testing/fakeGemini.ts`: one or more models on 127.0.0.1:0, only `FAKE_GEMINI_KEY`; SSE with usage on the last
   event or cumulative on every event, JSON, `countTokens`; Google's errors — a per-minute 429 with `RetryInfo`, the
   per-day `QuotaFailure`, a spend cap, 503, 400 `API_KEY_INVALID`, a plain 400, 404 —, a 307 to a second listener that
   must receive nothing, slow streams, cuts after N events, hangs). `createAiBroker` refuses a non-loopback origin
@@ -10366,7 +10378,7 @@ in `deploy/ornio/`.
   across midnight (`usage.test.ts`); the broker's reconcile (interleaved syncs), checks before the body, budgets,
   streaming and settlement over unix sockets (`broker.test.ts`, Linux); wsd's `ai/` and modes; the forwarder and the
   OpenCode files; the launcher's line through real bash with the fake `opencode`; the gateway in process with the
-  in-process broker and the fake (`serverAi.test.ts`, `src/cloud/integration/ai.test.ts`); e2e
+  in-process broker and the fake (`serverAi.test.ts`, `src/cloud/integration/ai.test.ts`, `aiModels.test.ts` with two models); e2e
   `e2e/cloud/cloud-ai.spec.ts` (the card, a start, the budget used up mid-compile, the stopped notice); opt-in
   `HALUGRAPH_TEST_OPENCODE=<opencode>` `src/cloud/integration/aiOpencode.test.ts` (the real OpenCode through the
   generated launcher with a scratch `HOME` against the fake: fail-closed when the config is gone or a project config
@@ -10440,9 +10452,9 @@ pack on the site (§13.18), read once at the start: what is wrong with it goes t
 **haluworld**, a sample project the harness serves over anonymous, read-only smart HTTP on loopback
 (`DEV_TEMPLATES`; the banner's `Template:` line; the harness's `startCloudHarness({templates})`, e2e's
 `startCloud({templates})`) — the real one on GitHub is configured on ornio. A data folder first used with the other
-kind is refused. *(halugraph AI, §13.17)* halugraph AI is on in both modes: the broker in process against the fake
-Gemini, whose reply says "halugraph-cloud dev: this is the fake Gemini — no model was asked." (`DEV_GEMINI_TEXT`; the
-banner's `AI:` line — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI); dev and the harness
+kind is refused. *(halugraph AI, §13.17)* halugraph AI is on in both modes, with two models to choose from (`harnessAiModels()`: Gemini Helium,
+the default, and Gemini 4 Carbon): the broker in process against the strict fake Gemini, whose reply says "halugraph-cloud dev: this is the fake Gemini — no model was asked." (`DEV_GEMINI_TEXT`; the
+banner's `AI:` line — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI, then the model); dev and the harness
 refuse to start while `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` is set (in any letter case,
 also empty; the names, never the values). The harness (`startCloudHarness({auth: 'password'})`: hashes at N = 2^14, sign-in through `/_/signin`)
 and e2e (`startCloud({auth: 'password'})`, `e2e/cloud/cloud-password.spec.ts`: the same 401 for a wrong
@@ -10558,8 +10570,11 @@ Filled in on ornio as they are measured (none is recorded here yet); `doctor --j
 | *(halugraph AI)* where `usageMetadata` appears in a stream (last event only, or cumulative) | §13.17 Settling: the element-wise maximum | — |
 | *(halugraph AI)* an image's input tokens against the bound's 2240 (Gemini 3's documented maximum per image) | §13.17 The bound; the admin card's "input above the bound" | — |
 | *(halugraph AI)* `countTokens` against the prompt Google bills | §13.17 Refinement: + 2 % + 256 | — |
-| *(halugraph AI)* tool turns: function-response ids (OpenCode 1.18.34 sends none), "Requests ending with a model turn are not supported" (opencode#47034) | `upstream-invalid` ("Gemini: …") | — |
+| *(halugraph AI)* tool turns on each listed model: function calls and responses without ids (OpenCode 1.18.34 and 1.19.6 send none; `ai preflight` asks Google), "Requests ending with a model turn are not supported" (opencode#47034) | `upstream-invalid` ("Gemini: …") | — |
 | *(halugraph AI)* whether Google accepts `labels.safety_identifier` | §13.17 The rewrite | — |
+| *(halugraph AI)* `store: false` is honoured: AI Studio's Logs page shows none of the requests, also with logging switched on for one message | §13.17 The rewrite | — |
+| *(halugraph AI)* a picture beside a function response (OpenCode's SDK sends it as a separate `inlineData` part for Gemini Helium and Gemini 4 Carbon): whether each model reads it | §13.17 The scanner | — |
+| *(halugraph AI)* from 2027-01-12: what a cache write bills on each model, over a week against `ai usage` (no usage field reports it, so the meter charges every uncached input token as one) | §13.17 Metering | — |
 | *(halugraph AI)* the 429 bodies of the daily request quota and of the Tier 1 spend limits | §13.17 Mapping Google's answers (`classifyGoogleError`) | — |
 | *(halugraph AI)* whether every normal end of a Gemini stream carries a `finishReason` (one without is charged as reserved) | §13.17 Settling | — |
 | *(halugraph AI)* the texts of Google's other 400s: how often one matches a phrase OpenCode retries ("try again later", "rate limit", "resource exhausted") or an overflow phrase ("too large", "too many tokens") — such a text is answered with the fixed "Gemini: the request was not accepted." (Google's stays in the user's `lastError`) | §13.17 Mapping Google's answers | — |
@@ -14173,8 +14188,8 @@ sound upper bound and stops at the budgets. The gateway stays the source of user
 and it never handles model traffic.
 
 The owner's decisions (2026-10-11): `ai:` in `cloud.yaml` (absent = off); `access: everyone` by default; budgets in
-USD per UTC day, **$5 per user and $15 in all** by default (ornio's `cloud.yaml` says 8 for the total, §13.9); the model
-`gemini-3.8-flash` with thinking `medium`; prices required — no price for the model today, or no key, means off; the
+USD per UTC day, **$5 per user and $15 in all** by default (the example says 10 and 25 since 2026-12-30, §13.9); the model
+`gemini-3.8-flash` with thinking `medium` unless `cloud.yaml` says otherwise (the example lists Gemini Helium and Gemini 4 Carbon); prices required — no price for the model today, or no key, means off; the
 day resets at 00:00 UTC; hosted OpenCode only; a fake Gemini only in tests (§13.11). Users get it at their
 workspace's next start.
 
@@ -14227,23 +14242,23 @@ container hlg-ws-<n> (uid uid_base+n, CapDrop ALL, read-only root)              
 | Google-side network access or extra cost (Search, URL context, MCP servers, code execution, file search, the Files API, cached contents, the priority tier, other models or APIs) | The path allow-list; the schema allow-list (function tools only, no `fileData`, no per-part resolution); `serviceTier`, `store`, `cachedContent`, `labels` and unknown members dropped. |
 | a crafted body stalls the broker | Scan limits (2 MiB outside strings, 500 000 structural tokens, depth 64, 64 top-level members: at most about 40 ms of CPU a body), a body deadline, per-user bytes, global bytes in flight, slots, rates — and the gateway is another process. |
 | a parser differential hides a field | Structural keys are compared decoded; duplicates and both proto spellings in one object are refused; the rebuilt top level holds only chosen members. |
-| the real key leaks | Only in the broker's memory and the TLS request to Google; never logged; Google's texts redacted; redirects never followed; restricted at Google to the Generative Language API and ornio's IPv6 address; `LimitCORE=0`. |
+| the real key leaks | Only in the broker's memory and the TLS request to Google; never logged; Google's texts redacted; redirects never followed; restricted at Google to the Generative Language API and ornio's IPv6 network (its /64); `LimitCORE=0`. |
 | a budget overrun | A sound bound, one synchronous reservation made durable before forwarding, early ends charged in full. |
-| a broker compromise | Gets the Gemini key (useless off ornio's IPv6 address), AI traffic and usage files — not sessions, the ACL, workspace keys or wsd (it is not in group `halugraph`). |
+| a broker compromise | Gets the Gemini key (useless outside ornio's /64), AI traffic and usage files — not sessions, the ACL, workspace keys or wsd (it is not in group `halugraph`). |
 | a journal flood | The rate bucket first, refusals aggregated; journald limits are per unit. |
 
-**Configuration** (`cloud.yaml` `ai:`; the example in §13.9 has the first seven keys; parsed by `parseAi` in
+**Configuration** (`cloud.yaml` `ai:`; the example in §13.9 has `access`, the two budgets, `models`, `upstream_ip` and `prices`; parsed by `parseAi` in
 `src/cloud/config.ts` into `AiConfig`, `src/cloud/contracts.ts`):
 
 | key | type, range | default | notes |
 |---|---|---|---|
 | `access` | `everyone` \| `acl` | `everyone` | `acl`: only ACL entries with `ai_daily_usd` above 0 or `default` (unlike `publishing.access`, whose default is `acl`) |
 | `daily_usd_per_user` | number 0 … 1000, ≤ 2 decimals | 5 | 0 = off for everyone, whatever the ACL says; an entry's `ai_daily_usd` overrides it |
-| `daily_usd_total` | number 0.01 … 100000, ≤ 2 decimals | 15 | read by the broker from its own copy (a gateway cannot raise it); ornio: 8 |
+| `daily_usd_total` | number 0.01 … 100000, ≤ 2 decimals | 15 | read by the broker from its own copy (a gateway cannot raise it); the example: 25 |
 | `models` | list of 1 to 4 `{model, thinking?, note?}`, none twice | none: the one `model` | what a user can choose from, the default first; not together with `model`. `thinking` defaults to `ai.thinking`; `note`: 1 to 80 characters without control characters, shown where a user chooses |
 | `model` | `AI_MODEL_RE` = `^gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*$`, ≤ 64 characters | `gemini-3.8-flash` | never a path, a query or `models/` |
 | `thinking` | `minimal` \| `low` \| `medium` \| `high` \| `xhigh` | `medium` | set on every request. Not every model takes every level (3.8 Flash and Gemini 4 Carbon: `low`, `medium`, `high`): doctor warns |
-| `upstream_ip` | `ipv6` \| `ipv4` | `ipv6` | how the broker reaches Google; `ipv6`: the key restricted to ornio's IPv6 address, which no workspace can use (workspaces leave through ornio's IPv4 address) |
+| `upstream_ip` | `ipv6` \| `ipv4` | `ipv6` | how the broker reaches Google; `ipv6`: the key restricted to ornio's /64 network, not to one address, because the host's temporary IPv6 addresses change; no workspace can use it (workspaces leave through ornio's IPv4 address), but other machines in that network could |
 | `prices` | list of at most 40 `{model, from, input, output, cached_input, input_audio?, cache_write?}` | none → off (absent, `[]` or empty) | USD per 1M tokens, 0 < x ≤ 1000, ≤ 6 decimals; `from` a real date `YYYY-MM-DD`, quoted or not, strictly increasing per model; `input_audio` defaults to `input`; `cache_write` (from 2027-01-12: 1.25 times `input`) absent = no surcharge (Metering, below). The price of a day is a model's last entry whose `from` ≤ that day (`priceFor`) |
 | `max_output_tokens` | whole 1024 … 65536 | 32000 | the clamp of every request; OpenCode's output limit |
 | `context_tokens` | whole 32768 … 2097152 | 1048576 | OpenCode's context: when it compacts. It does not lower the bound: Google takes, and bills, up to the model's own context (1 048 576 tokens) |
@@ -14256,11 +14271,11 @@ An `ai:` without `prices`, or without an entry for its model, parses and is off;
 commented out (null). `from` also accepts a YAML 1.1 timestamp of a day (a `%YAML 1.1` directive). Money becomes integers: budgets in
 micro-USD, prices in pico-USD per token (`round(price × 1e6)`: $0.75 per 1M tokens = 750 000 pUSD per token).
 `cloudConfigProblem` checks a code-built `ai` (the harness, `halugraph-cloud dev`). The owner edits the prices when
-Google changes them; ornio's file has one entry, today's, and a comment naming Google's prices from 2027-01-01 ($1.50 /
-$7.50 / $0.15 — without that entry from then on the meter counts half the real cost). Price source: Google's Gemini API
-pricing page, https://ai.google.dev/gemini-api/docs/pricing, Gemini 3.8 Flash, paid tier, Standard ("Last updated
-2026-10-09 UTC", read 2026-10-11): input (text, image, video, audio) $0.75, output (thinking included) $3.75, cached
-input $0.075 per 1M tokens through 2026-12-31.
+Google changes them. Price source: Google's pricing page, https://aistudio.google.com/docs/pricing, paid tier, Standard, read
+2026-12-30, USD per 1M tokens as input / output (thinking included) / cached input: Gemini Helium 1.50 / 7.50 / 0.075, Gemini 4 Carbon
+4.00 / 20.00 / 0.20; from 2027-01-12 cache writes cost 1.25 times the input price on all Gemini 4 models, Gemini Helium included
+(`cache_write` 1.875 and 5.00). Gemini 3.8 Flash, for a site that lists it: 0.75 / 3.75 / 0.075 through 2026-12-31 and
+1.50 / 7.50 / 0.15 from 2027-01-01; without that entry the meter counts half the real cost.
 
 **Several models.** With `models:` a user can choose from 1 to 4 models; with `model:` everything stays as it was with one.
 `AiConfig.models?: {model, thinking, note?}[]` is the list, set only with `models:`; `model` / `thinking` are then its first entry's
@@ -14272,8 +14287,8 @@ input $0.075 per 1M tokens through 2026-12-31.
 * With a list the gateway sends it in the start options and `/me` (The gateway's side), and the workspace's files offer every model
   in it (The workspace's side). With a single `model` none of them names a list. The admin overview's `models` is the use per model
   and is there with a single `model` too: its presence does not mean that users can choose.
-* Fields no server answers or reads yet: `AgentCliInfo.halugraphAi.models`, and `aiModel` of `AgentLaunchRequest`,
-  `AgentLaunchResponse` and `TerminalInfo`.
+* The project server lists the workspace's models in `AgentCliInfo.halugraphAi.models` and starts the one a launch names
+  (`aiModel`; The launcher).
 
 **Who may use it** (`src/cloud/aiAccess.ts`, pure). `aiBudgetFor(ai, decision)` is the user's budget for a day in
 micro-USD, 0 = none: 0 without `ai`, for a user the ACL does not allow, or with `daily_usd_per_user: 0`; an entry's
@@ -14829,18 +14844,26 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
 
 **The launcher** (§11.6; contracts additive):
 
-* `AgentCliInfo.halugraphAi?: {model}` on the OpenCode entry of `GET /api/agents/available` when the server has
+* `AgentCliInfo.halugraphAi?: {model, models?}` on the OpenCode entry of `GET /api/agents/available` when the server has
   `halugraphAi` (from `HostedStartOptions.ai`) and both files (`opencodeConfig`, `launcher`) are regular files (`lstat`),
   checked with the detection (same cache) and again at the launch — only on a found, current OpenCode (a missing,
-  outdated or broken one gets none: it cannot start). `AgentCliInfo.modelHint?`: `OPENCODE_SIGN_IN_HINT` / `OPENCODE_NO_MODEL_HINT`
+  outdated or broken one gets none: it cannot start). `models` is there only where cloud.yaml lists models: what this project's
+  files offer, the default `model` first (`HostedStartOptions.ai.models`: 1 to 4 ids, none twice, else the server does not start).
+  `AgentCliInfo.modelHint?`: `OPENCODE_SIGN_IN_HINT` / `OPENCODE_NO_MODEL_HINT`
   moved there out of `hint`, which keeps the no-config and version hints. The gateway serves each workspace the UI of
   its own version (§13.6), so UI and server always match; a workspace still on an older version shows the older UI,
   without halugraph AI, until it restarts.
 * `AgentLaunchRequest.ai?: 'halugraph'`, `AgentLaunchResponse.ai?: 'halugraph'`, `TerminalInfo.ai?: 'halugraph'` (tab
-  title "OpenCode · halugraph AI"), `CreateSessionOptions.ai?` — answers and refusals in §11.3. The line
-  (`halugraphAiLaunchCommand(shell, launcher, platform)`, POSIX shells only) is `/tmp/halugraph-ai/opencode --prompt
-  "Read AGENTS.md and strictly follow it."`, always with the first prompt. **Continuing** after a stop:
-  `/tmp/halugraph-ai/opencode --continue`; a plain `opencode --continue` uses the artist's own model (without one,
+  title "OpenCode · halugraph AI"), `CreateSessionOptions.ai?`, and `aiModel?` of all four: the model it is started with (the user
+  may change it later with `/models`) — answers and refusals in §11.3. The line
+  (`halugraphAiLaunchCommand(shell, launcher, platform, model?)`, POSIX shells only) is `/tmp/halugraph-ai/opencode --prompt
+  "Read AGENTS.md and strictly follow it."`, always with the first prompt; where the two files offer several
+  models `/tmp/halugraph-ai/opencode --halugraph-model=gemini-4-carbon --prompt "…"`, also for the default. **The files are the workspace's**,
+  written again at every project start, so after a change of the site's models a project server that is already running may find others in them than
+  it knows, with another default. A launch therefore reads the models of `opencode.json` first (`halugraphAiStart`): what starts is the model the answer
+  names, or it is refused as one that is not offered (§11.3). Only where both have a single model does the launcher start whatever it has. **Continuing** after a stop:
+  `/tmp/halugraph-ai/opencode --continue`, which goes on with the default model unless `--halugraph-model=<model>` stands before
+  `--continue`; a plain `opencode --continue` uses the artist's own model (without one,
   OpenCode Zen's free trial model).
 * **The card** (`src/ui/launcher/`): halugraph AI is **offered** when the OpenCode entry has `halugraphAi`, `/me` has
   `ai` and the page is hosted. While OpenCode is selected and it is offered, a separate radiogroup **Model for
@@ -14861,6 +14884,29 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
   line. `autoChoice` (hosted, nothing remembered, offered) → OpenCode. The launch carries `ai`
   (`LaunchPending.ai`, `startAgent(agent, ai?)`; Try again and Restart keep it; the progress never shows
   `OPENCODE_TYPE_PROMPT` or `OPENCODE_MODEL_NOTE`). The card refreshes `/me` on mount, at most once a minute.
+* **Several Gemini models.** A project offers the models that are in both lists, `/me`'s `models` (else its `model`) and the workspace's
+  (`AgentCliInfo.halugraphAi.models`, else its `model`), in `/me`'s order (`aiModelsOffered`). Without a list on either side
+  everything reads and works as with one model. The admin overview's `models` never counts.
+  * *Two or more:* while halugraph AI is selected, a third radiogroup **Gemini model** stands below, with the same keys. A model's second
+    line, never cut, is its `note`, else "the default" for the site's default, and from a `costFactor` of 1.2 on "uses your budget about 2.7× as fast";
+    under the group: "You can switch any time inside OpenCode with /models." (*(brands)* "in its terminal" where the site does not offer
+    OpenCode.) The halugraph AI line and the note name the selected model, the note as "**halugraph AI** is Gemini 4 Carbon (your choice;
+    `/models` switches) on Google's Gemini API, …", with "the default" for the site's default.
+  * *A `blocked` model:* its line is "needs more budget than you have left today" or "needs more than is left of today's budget for
+    everyone", and Start is off while it is selected. `me.ai.problem` goes first, as with one model.
+  * *One in common:* no group; it is named and started. A request names a model (`aiModel`) only to a workspace that has a list.
+  * *None in common:* halugraph AI cannot start: "halugraph AI: restart your workspace to get its current models" with **Restart
+    workspace** (its dialog: "Restarting your workspace gives this project halugraph AI's current models.").
+  * *Remembered* per project at the same starts as the sub-choice, under a key of its own (`halugraph.launcher.aiModel.v1`, user scope, ≤ 50
+    pairs; older pages read the other key strictly). One that is not offered is ignored and the default is selected; once a page hears
+    that the site has a single model, the choices of all projects are forgotten, so none starts by itself when there are several again. Neither says anything. Try again and a terminal's **Restart** keep the model they were started with.
+  * *One click* starts the remembered model, else the default. A blocked one stops with "Gemini 4 Carbon needs more budget than you have
+    left today — choose Gemini Helium in the Agent panel."
+  * *Its automatic start* takes the remembered model if it is offered and not blocked, else the site's default under the same conditions,
+    else it does not start (`autoAiModel`): never a model that is neither chosen nor the default, which may be dearer.
+  * *The note* also says "Google may also keep parts of a session for up to 12 hours, so that repeated steps cost less.": since 2026-12-04
+    Google may keep cached prefixes of Gemini 4 models on encrypted disks that long (Gemini API changelog, read 2026-12-29). It is left out
+    only for a single model of Gemini 3 or older.
 * **One-click starts** (Welcome, the tutorial's "Do it for me", the status bar) use `opencodeQuickChoice`: not
   offered → a remembered halugraph AI is blocked ("halugraph AI is not available right now — choose in the Agent
   panel."), else Your own AI as before; offered → nothing remembered is blocked (`HALUGRAPH_AI_CHOOSE_FIRST`, "Choose
@@ -14875,7 +14921,8 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
     'halugraph', auto: true, cols, rows}` takes the one start before anything is awaited and gives it back only when no session
     started (also when its terminal could not be opened); else 409, code `auto-start-refused`. It is refused when an agent was launched in this run by hand or by itself (also one
     that was closed since), an agent is connected or was heard in this run, the project has an agent-files record (§13.15; one that cannot
-    be read counts), or the user chose something else. `auto` without `ai: 'halugraph'`, or not `true`, → 400. The session has
+    be read counts), or the user chose something else. `aiModel` is as in any launch: the page names the model the user chose, without
+    it the default starts, and one that this workspace does not offer (409) leaves the one start untaken. `auto` without `ai: 'halugraph'`, or not `true`, → 400. The session has
     `TerminalInfo.auto: true`.
   * *The user's choice* is `halugraph.autoStart` (`on` / `off`; nested projects as `halugraph.conversation`, §6.7) in the clone's git
     config, so it holds on every device: a launch by hand of anything but halugraph AI writes `off`, one of halugraph AI `on`, and
@@ -14892,8 +14939,11 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
     and "halugraph AI is starting" while it starts. Once that agent's terminal is in the state, it is an agent like any other: when it ended,
     the next message opens the launcher.
   * *The notice* (`AutoStartNotice.tsx`, test id `ai-auto-started`; the chat above the message box, the Agent panel's info column)
-    stands while that terminal runs: "halugraph AI started by itself.", `HALUGRAPH_AI_NOTE`, **Use my own AI**, **Open its terminal** and
-    **Hide** (in the Agent panel, whose info column scrolls, the buttons stand above the note). Hide remembers halugraph AI for the project, as Start does; the next notice is without the note. **Use my own AI** writes the choice, ends the terminal
+    stands while that terminal runs: "halugraph AI started by itself." (with several Gemini models "… started by itself with Gemini Helium.", from
+    `TerminalInfo.aiModel`), then, where there are several and also without the note, `autoStartModelLines`: why the model the user chose did not
+    start ("Gemini 4 Carbon, your choice, needs more budget than you have left today."), and each dearer one ("Switching to Gemini 4 Carbon
+    (`/models` in its terminal) uses your budget about 2.7× as fast.", against the one that runs), `HALUGRAPH_AI_NOTE`, **Use my own AI**, **Open its terminal** and
+    **Hide** (in the Agent panel, whose info column scrolls, the buttons stand above the note). Hide remembers halugraph AI for the project, as Start does, but no model; the next notice is without the note. **Use my own AI** writes the choice, ends the terminal
     and opens the launcher on Claude Code (else Codex, else OpenCode with Your own AI); requests the agent has not taken stay in the queue for the next one, and the text in
     the message box stays. It is also in the agent's menu below the chat and in the presence card while halugraph AI runs. On a site
     that offers nothing else (§13.18) it is **Stop it**. With a problem the "OpenCode stopped" notice stands instead.
@@ -14913,7 +14963,9 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
   toast shows once per notice; the notice sits in the Agent panel's info column below the presence card, also while the
   agent is connected; **Hide** dismisses that problem and that error (a newer one shows); **Hide** or **Use your own AI**
   in the panel also takes the toast away (its bell entry keeps no actions). The poll's first ask is a
-  minute after the terminal started; it stops when the terminal exits or closes.
+  minute after the terminal started; it stops when the terminal exits or closes. Where models are listed, two codes have another main
+  button, and **Use your own AI** is then outlined: `budget-request` with several models has **Open terminal**, because `/new` and `/models`,
+  which its text names, are typed there, and it also hides the notice (a later refusal shows again); `model` has **Restart workspace**.
 
 **Dashboard and admin** (`src/shared/cloudApi.ts`, additive):
 
@@ -14926,16 +14978,19 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
   malformed list, so that a bad list never hides the budget, and null for a malformed rest.
 * `AdminUserRow.ai?: {usedMicroUsd, budgetMicroUsd, requests, listening?}`; `AdminOverviewResponse.ai?: {service:
   running | unreachable, on, reason?, model, day, usedMicroUsd, budgetMicroUsd, requests, users, chargedAsReserved:
-  {requests, microUsd}, estimateBelowActual, upstreamProblem?: {at, text}}` — present when `cloud.yaml` has `ai:`.
+  {requests, microUsd}, estimateBelowActual, upstreamProblem?: {at, text}}` — present when `cloud.yaml` has `ai:`. Optional `models?: {model,
+  thinking, usedMicroUsd, requests}[]`, the use per model (at most 16, none twice; `adminAiOverviewOf` leaves out a malformed one alone).
 * **The dashboard's halugraph AI card**, next to Storage while `me.ai` is present: "Today: **$0.42** of $5.00 — resets
   at 00:00 UTC (in 5 h)" with a progress bar (or the problem's text), "Gemini 3.8 Flash for OpenCode, paid for by
   halugraph.com. Start it from a project's Agent panel: OpenCode → halugraph AI (not there? restart your workspace).
-  Everything OpenCode works with goes through halugraph.com to Google's Gemini API — see Privacy in the docs."
+  Everything OpenCode works with goes through halugraph.com to Google's Gemini API — see Privacy in the docs." With several `models`:
+  "Gemini Helium or Gemini 4 Carbon for OpenCode, …".
 * **The admin page:** the users' column "AI today" (`$0.42 / $5.00`, the requests, "not listening" for a running
   workspace the broker does not listen for, "—" without a budget; shown only with `overview.ai`); a card whose section
   title is "halugraph AI" (never an uppercased label), the UTC day as its subtitle and an On / Off chip: "Service
   running" or "Service does not answer (systemctl status halugraph-ai)" (then no totals: the gateway cannot know them);
-  "Off: <reason>" while the service runs but is off; the model; "Today (UTC): $3.10 of $15.00 · 212 requests · 4 users"
+  "Off: <reason>" while the service runs but is off; the model, or while the overview's `models` has two or more and the service runs
+  "By model today (UTC):" with a line for each, "Gemini 4 Carbon · thinking medium · $1.20 · 14 requests"; "Today (UTC): $3.10 of $15.00 · 212 requests · 4 users"
   with a bar; "Charged as reserved: 3 requests, $0.39"; "Input above the bound: 0" (above 0 a warning: report it); the
   last upstream problem with its time ("Google, <time>: <text>"); and "Per-user budgets: cloud.yaml
   `ai.daily_usd_per_user`, or the ACL's `ai_daily_usd` (0 = off for that user, `default` = the default)." No buttons in
@@ -14987,11 +15042,20 @@ older wsd sets its folder back to 0750 at its start (harmless without the broker
 `halugraph-ai.service` between wsd and the gateway where it is enabled, and notes an installed unit, drop-in or
 tmpfiles snippet that differs from the release's (§13.9).
 
+*From one model to two on a running site* (runbook "halugraph AI"): a copy of `cloud.yaml` with `models:`, the old model last, and its prices, `ai
+preflight --config <the copy>` by the owner, doctor on the copy, then the copy in place and a restart of `halugraph-ai` and the
+gateway. A release alone changes nothing: a single `model:` stays valid. A project that is already open keeps the files of its
+last start, so if its model is no longer listed, its next step is refused (`model`) until the workspace restarts; a new list that still names
+the old model avoids that, so the old one is taken out some days later. Back is the old file and the same two restarts, which refuses the sessions on
+the new models in the same way; the day's spending goes on, and a remembered choice is dropped without a message. **A rollback** to a release from before 0.1.0-f748f3d: one `model:` instead of `models:`, no
+`cache_write` (its rate goes into `input`), no `thinking` of `minimal` or `xhigh`, first; that release refuses them.
+
 **Not in this version:** desktop and local mode (halugraph.com only: the 409 says so); other agents than OpenCode; other
 models or APIs (embeddings, images, live, files, cached contents, batch); explicit caching; Google-side tools (Search,
 Maps, URL context, code execution, file search, MCP servers, computer use); per-part media resolution; sound and video
 through OpenCode's own tools (OpenCode 1.18.34 never sends them: Gemini sees text, pictures and PDFs only);
-admin buttons (such as resetting a budget); egress filtering of the broker's unit by address; a mention on the landing
+admin buttons (such as resetting a budget); a budget, an access rule or output limits per model; the use per user and model; thinking
+chosen by the user; caching switched off by configuration; egress filtering of the broker's unit by address; a mention on the landing
 page.
 
 ### 13.18 Brands *(M7, brands — implemented)*

@@ -115,19 +115,19 @@ dashboard shows the **halugraph AI** card right after Storage (`HalugraphAiCard`
 in `AccountCards.tsx`). It reads "Today: **$0.42** of $5.00 — resets at 00:00 UTC (in 5 h)." with a bar that shows the
 use (never the remainder, `aiUsedPercent`) and stops at 100 % (`aria-valuetext` "$0.42 of $5.00"; error colour with a
 problem, else warning from 80 %). Below it come the problem's text (`me.ai.problem`: used up, everyone's budget used up,
-off), the model and the site that pays, where to start it, and the restart hint. With a budget of 0 (the gateway could
+off), the model (with several in `me.ai.models` "Gemini Helium or Gemini 4 Carbon") and the site that pays, where to start it, and the restart hint. With a budget of 0 (the gateway could
 not ask the service) only the problem is shown, never "$0.00 of $0.00". The admin page (`AdminPage.tsx`,
 `ADMIN_AI_TEXT`) shows the **halugraph AI** card while the overview has `ai` (`admin-ai`, `data-service`, `data-on`). Its
 Section title is "halugraph AI" (never a `Figure` label, which upper-cases: `AdminPage.test.tsx` checks that no element
 holding it is upper-cased or capitalized, ancestors included). Its subtitle is the UTC day and an On / Off chip sits
 beside it. The card says "Service running" or "Service does not answer (`systemctl status halugraph-ai`)"; then
-"Off: <reason>" when the service runs but is off; the model; "Today (UTC): $3.10 of $15.00 · 212 requests · 4 users"
+"Off: <reason>" when the service runs but is off; the model, or with two or more in `ai.models` the use of each (`admin-ai-models`: it is use, not what users can choose); "Today (UTC): $3.10 of $15.00 · 212 requests · 4 users"
 with a bar; "Charged as reserved: …" (a tooltip explains it); "Input above the bound: N" (above 0 is a warning: report
 it); "Google, <time>: <text>"; and where per-user budgets are set. When the service does not answer, no totals are
 shown (the gateway sends 0 for what it cannot know). There are no buttons. The Users table gets an **AI today** column
 (`admin-user-ai`: "$0.42 / $5.00", the requests, "not listening" when a running workspace's row says
 `listening: false`; "—" without a budget), shown only while `overview.ai` is present. `api.ts` drops a malformed `ai`
-from `/me` (`isCloudAiInfo`) and from the overview's card or a row (`isAdminAiOverview`, `isAdminAiRow`) and keeps the
+from `/me` (`cloudAiInfoOf`) and from the overview's card or a row (`adminAiOverviewOf`, `isAdminAiRow`), or a malformed list of models alone, and keeps the
 rest of the answer. "halugraph AI" is always lower-case.
 
 *(auth: password)* With `me.auth === 'password'` there is no GitHub App: **New project from GitHub**, the push target

@@ -61,7 +61,7 @@
  * folder, the broker and `restartBroker()` (a restart of halugraph-ai.service on the same state); `close()` closes them
  * after the gateway. **Never a real Gemini key or call**: the harness refuses to start — before anything — when
  * `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` is set in its environment
- * (`geminiKeyEnvProblem`, src/cloud/dev.ts), with or without `ai`.
+ * (`geminiKeyEnvProblem`, src/cloud/dev.ts), with or without `ai`. `ai: harnessAiModels()`: two models, and a strict fake.
  *
  * Test-only (and `halugraph-cloud dev`): never imported by product code.
  */
@@ -232,7 +232,7 @@ export interface CloudHarnessOptions {
   downloadKeys?: readonly ReleaseKey[];
   /**
    * *(halugraph AI, spec §13.17)* halugraph AI on: `true` for the harness's defaults (`harnessAiConfig`), or what to
-   * change of them. The fake Gemini and the broker run in process (module header); absent: off, no `ai:`.
+   * change of them; `harnessAiModels()` for two models. The fake Gemini and the broker run in process (module header); absent: off, no `ai:`.
    */
   ai?: true | Partial<AiConfig>;
   /** Over what the workspaces inherit of this process's environment (only `WORKSPACE_ENV_PASSTHROUGH` and PATH arrive): the fake agents. */
@@ -274,6 +274,31 @@ export function harnessAiConfig(over: true | Partial<AiConfig> = true): AiConfig
     concurrencyTotal: 12,
   };
   return over === true ? base : { ...base, ...over };
+}
+
+/** The two models of `harnessAiModels`, the default first. */
+export const HARNESS_AI_MODELS = Object.freeze(['gemini-helium', 'gemini-4-carbon'] as const);
+
+/**
+ * *(halugraph AI, spec §13.17)* `harnessAiConfig` with a list of two models, Gemini Helium (the default) and Gemini 4 Carbon
+ * at their prices of 2026, from 2000-01-01. With a list the harness's fake Gemini serves each of them and is `strict`.
+ */
+export function harnessAiModels(over: true | Partial<AiConfig> = true): AiConfig {
+  const [helium, carbon] = HARNESS_AI_MODELS;
+  return {
+    ...harnessAiConfig(over),
+    model: helium,
+    thinking: 'medium',
+    models: [
+      { model: helium, thinking: 'medium' },
+      { model: carbon, thinking: 'medium', note: 'strongest reasoning' },
+    ],
+    prices: [
+      { model: carbon, from: '2000-01-01', inputPico: 4_000_000, outputPico: 20_000_000, cachedInputPico: 200_000, audioInputPico: 4_000_000 },
+      { model: helium, from: '2000-01-01', inputPico: 1_500_000, outputPico: 7_500_000, cachedInputPico: 75_000, audioInputPico: 1_500_000 },
+    ],
+    ...(over === true ? {} : over),
+  };
 }
 
 export interface HarnessResponse {
@@ -721,7 +746,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   // (halugraph AI, spec §13.17) the fake Gemini now; the broker once the configuration is known (below)
   const aiConfig: AiConfig | null = o.ai ? harnessAiConfig(o.ai) : null;
   const aiOverrides = (): Partial<CloudConfig> => (aiConfig ? { ai: aiConfig } : {});
-  const gemini: FakeGemini | null = aiConfig ? await startFakeGemini({ key: FAKE_GEMINI_KEY, model: aiConfig.model, ...(o.geminiReply ? { defaultReply: o.geminiReply } : {}) }) : null;
+  const gemini: FakeGemini | null = aiConfig ? await startFakeGemini({ key: FAKE_GEMINI_KEY, model: aiConfig.model, ...(aiConfig.models ? { models: aiConfig.models.map((m) => m.model), strict: true as const } : {}), ...(o.geminiReply ? { defaultReply: o.geminiReply } : {}) }) : null;
   const aiStateDir = path.join(dataDir, 'halugraph-ai');
   let aiBroker: { broker: AiBrokerProcess; usage: AiUsageStore } | null = null;
   const openAiBroker = async (cfg: CloudConfig): Promise<{ broker: AiBrokerProcess; usage: AiUsageStore }> => {

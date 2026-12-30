@@ -636,11 +636,20 @@ describe('restart', () => {
     expect(fakeApi.launchAgent).toHaveBeenCalledWith({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
   });
 
+  it('(halugraph AI) Restart keeps the Gemini model it was started with', async () => {
+    await renderWorkbench();
+    setState([info('t1', { kind: 'agent', agent: 'opencode', ai: 'halugraph', aiModel: 'gemini-4-carbon', running: false })]);
+    await act(async () => void (await restartTerminal('t1')));
+    expect(fakeApi.launchAgent).toHaveBeenCalledWith({ agent: 'opencode', ai: 'halugraph', aiModel: 'gemini-4-carbon', cols: 80, rows: 24 });
+  });
+
   it('(halugraph AI) launchAgentTerminal(agent, nextTo, onAnswer, ai) sends ai; without it the body is unchanged', async () => {
     await renderWorkbench();
     setState([]);
-    await act(async () => void (await launchAgentTerminal('opencode', undefined, undefined, 'halugraph')));
+    await act(async () => void (await launchAgentTerminal('opencode', undefined, undefined, {})));
     expect(fakeApi.launchAgent).toHaveBeenLastCalledWith({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+    await act(async () => void (await launchAgentTerminal('opencode', undefined, undefined, { model: 'gemini-4-carbon' })));
+    expect(fakeApi.launchAgent).toHaveBeenLastCalledWith({ agent: 'opencode', ai: 'halugraph', aiModel: 'gemini-4-carbon', cols: 80, rows: 24 });
     await act(async () => void (await launchAgentTerminal('opencode')));
     expect(fakeApi.launchAgent.mock.calls.at(-1)![0]).toEqual({ agent: 'opencode', cols: 80, rows: 24 });
   });

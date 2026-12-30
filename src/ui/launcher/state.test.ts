@@ -584,10 +584,10 @@ describe('(halugraph AI) starting OpenCode with halugraph AI, and the one-click 
   }
   afterEach(() => resetCloudMeForTests());
 
-  it("startAgent('opencode', 'halugraph'): the launch carries ai, the pending launch too (never firstPrompt false), and the sub-choice is remembered", async () => {
+  it("startAgent('opencode', {}): the launch carries ai, the pending launch too (never firstPrompt false), and the sub-choice is remembered", async () => {
     await hostedWith();
     const launch = fakeLaunch((req) => Promise.resolve({ terminal: term('t-new', { agent: req.agent, ai: 'halugraph' }), ai: 'halugraph' as const }));
-    const done = startAgent('opencode', 'halugraph');
+    const done = startAgent('opencode', {});
     // before the answer too: OpenCode has no model of its own here, but the launcher brings one
     expect(useLauncher.getState().pending).toMatchObject({ agent: 'opencode', ai: 'halugraph' });
     expect(useLauncher.getState().pending).not.toHaveProperty('firstPrompt');

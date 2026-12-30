@@ -124,7 +124,8 @@ then all of it must arrive intact. They are checked 5 runs in a row and under a 
   holds the fake, the state folder, the broker and `restartBroker()` (a restart of `halugraph-ai.service` on the same
   state); `close()` closes them after the gateway. The harness refuses to start — before anything, with or without
   `ai` — when `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` is set (`geminiKeyEnvProblem`,
-  `../dev.ts`).
+  `../dev.ts`). **`ai: harnessAiModels(over?)`** is the same with two models, Gemini Helium (the default) and Gemini 4 Carbon; with a
+  list the fake serves each of them and is `strict`.
 
 ## Running
 

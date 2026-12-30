@@ -919,7 +919,7 @@ export interface TerminalInfo {
   ai?: 'halugraph';
   /** *(auto start, spec §13.17)* true: halugraph AI started by itself when the project was opened (`AgentLaunchRequest.auto`). */
   auto?: true;
-  /** *(halugraph AI)* The Gemini model it was started with; the user may have changed it since (`/models` in OpenCode). */
+  /** *(halugraph AI)* The Gemini model it was started with; the user may have changed it since (`/models` in OpenCode). Absent where the site lists no models. */
   aiModel?: string;
 }
 

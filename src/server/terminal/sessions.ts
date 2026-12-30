@@ -121,6 +121,8 @@ export interface CreateSessionOptions {
   initialCommand?: string | ((shell: ResolvedShell) => string);
   /** *(halugraph AI, spec §11.6, §13.17)* OpenCode started with halugraph AI (`TerminalInfo.ai`; the launcher sets it). */
   ai?: 'halugraph';
+  /** *(halugraph AI)* The model it is started with (`TerminalInfo.aiModel`). */
+  aiModel?: string;
   /** *(auto start, spec §13.17)* It started by itself (`TerminalInfo.auto`). */
   auto?: true;
 }
@@ -668,6 +670,7 @@ export class TerminalManager extends EventEmitter {
     };
     if (opts.agent) info.agent = opts.agent;
     if (opts.ai === 'halugraph') info.ai = 'halugraph';
+    if (opts.aiModel !== undefined) info.aiModel = opts.aiModel;
     if (opts.auto) info.auto = true;
     const initialCommand = typeof opts.initialCommand === 'function' ? opts.initialCommand(shell) : opts.initialCommand;
     const session = new TerminalSession(id, shell, pty, info, {

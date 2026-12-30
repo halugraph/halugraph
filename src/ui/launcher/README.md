@@ -122,9 +122,16 @@ the app — no separate terminal window, no commands to copy.
   try/catch; `LAUNCHER_KEY` unchanged); `useAiChoice()` holds the page's pick per project; preselection:
   the remembered one if offered, else halugraph AI when OpenCode has no model of its own, else Your own AI; a
   remembered halugraph AI that is not offered says why (`halugraphAiUnavailable`). `autoChoice`: hosted, offered,
-  nothing remembered → OpenCode. The launch carries `ai` (`LaunchPending.ai`, `startAgent(agent, ai?)`; Try again and
+  nothing remembered → OpenCode. The launch carries `ai` (`LaunchPending.ai`, `startAgent(agent, ai?: {model?})`; Try again and
   `restartTerminal` keep it; the progress shows the note, never `OPENCODE_TYPE_PROMPT` / `OPENCODE_MODEL_NOTE`). The
   card refreshes `/me` on mount, at most once a minute.
+* *(halugraph AI)* **Several Gemini models** (`useAiModels()`, outside React `aiModelsNow()`): `aiModelsOffered` keeps what is in both `/me`'s list
+  and the workspace's (`listed: false` = neither has one, and every path is the old one). Two or more: the radiogroup **Gemini model**
+  (`launcher-ai-models`, radios with `data-model`; `SubChoice` draws both groups), lines from `aiModelLine`. None: `launcher-ai-models-restart`, Start
+  off. The choice goes `aiModelPicks` (this page) → `halugraph.launcher.aiModel.v1` at Start (`loadAiModel` / `saveAiModel`) → `startAgent('opencode', {model})` →
+  `aiStartOf`, which names a model only to a workspace with a list. `autoAiModel` decides for the automatic start: never a model that is neither chosen
+  nor the default. The start card with the costs does not show then, so its notice has `autoStartModelLines` (`ai-auto-started-models`): what a dearer
+  model costs, and why the chosen one did not start. `forgetAiModels` drops every choice once `/me` has a single model. The admin overview's `models` is something else (use per model). Tests: `aiModels.test.tsx`.
 * *(halugraph AI)* **One-click starts** (Welcome, the tutorial's **Do it for me**, the status bar) go through
   `opencodeQuickChoice({offered, remembered, problem})`: not offered → a remembered halugraph AI is blocked
   (`HALUGRAPH_AI_NOT_OFFERED`), else the artist's own AI; offered → nothing remembered is blocked
@@ -147,7 +154,7 @@ the app — no separate terminal window, no commands to copy.
   `me.ai.problem` or a `lastError` newer than that terminal's start and the last **Hide**. **Use your own AI** closes
   that terminal without asking, then starts OpenCode with its own AI; the notice then says "Compile again once your
   own AI is connected." until hidden. **Cancel compile** shows while a compile is queued or running
-  (`run.cancelCompile`). **Hide** or **Use your own AI** in the panel also takes the toast away (its bell entry keeps
+  (`run.cancelCompile`). With several models `budget-request` leads to **Open terminal** (it also hides the notice), and `model` to **Restart workspace** (`wayOn`). **Hide** or **Use your own AI** in the panel also takes the toast away (its bell entry keeps
   no actions).
 * *(halugraph AI)* Test ids: `launcher-ai-choice` (the radiogroup "Model for OpenCode", radios with `data-ai` =
   `halugraph` | `own`), `launcher-ai-problem`, `launcher-ai-restart`, `launcher-ai-unavailable`, `ai-stopped`. The site

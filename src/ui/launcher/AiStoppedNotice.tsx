@@ -17,6 +17,10 @@
  * *(brands, spec §13.18)* **Use your own AI** is only there when the site's list of AIs has `opencode`; with `claude` or `codex` but
  * not `opencode` the button is **Choose another AI** (it opens the launcher), and with the site's own AI alone there is none.
  *
+ * Where there are several Gemini models two reasons have another way on ({@link wayOn}): a step too dear for the model is settled in the
+ * terminal (`/models`, `/new`), so **Open terminal** is the main button and also hides the notice; for a model that is not offered
+ * any more it is **Restart workspace**.
+ *
  * Hosted pages only: a local page has no `me`, and no terminal runs with halugraph AI there.
  */
 import { useEffect } from 'react';
@@ -27,15 +31,17 @@ import { alpha } from '@mui/material/styles';
 import { create } from 'zustand';
 import type { CloudAiInfo } from '../../shared/cloudApi';
 import { ownAiOffered, type AgentOffer } from '../../shared/offeredAgents';
+import type { TerminalInfo } from '../../shared/types';
+import { RESTART_TITLE, restartWorkspace } from '../cloud/restart';
 import { useCloudMe } from '../cloud/usage';
 import { runCommand } from '../commands/registry';
 import { activeCompiles } from '../state/selectors';
 import { useStore } from '../state/store';
 import { notify, updateToast, useUi, type ToastAction } from '../state/ui';
 import { closeTerminal } from '../terminal/terminals';
-import { AI_STOPPED_TITLE, AI_SWITCHED_TEXT, aiStoppedOf, saveAiChoice, type AiStopped, type AiStoppedDismissed } from './model';
+import { AI_STOPPED_TITLE, AI_SWITCHED_TEXT, aiStoppedOf, saveAiChoice, type AiModelsOffered, type AiStopped, type AiStoppedDismissed } from './model';
 import { showConnect } from './connect';
-import { offerNow, openAgentTerminal, startAgent, useOffer } from './state';
+import { aiModelsNow, offerNow, openAgentTerminal, startAgent, useAiModels, useOffer } from './state';
 
 interface AiStoppedState {
   dismissed: AiStoppedDismissed;
@@ -66,6 +72,15 @@ export function useAiStoppedNotice(): AiStopped | null {
   const dismissed = useAiStopped((s) => s.dismissed);
   return aiStoppedOf(ai, terminals, dismissed);
 }
+
+/** What leads on: the terminal, a restart of the workspace, or (as everywhere without a list of models) another AI. */
+function wayOn(stopped: AiStopped, models: AiModelsOffered | null, terminal: TerminalInfo | undefined): 'terminal' | 'restart' | 'other' {
+  if (stopped.code === 'budget-request' && models !== null && models.models.length > 1) return 'terminal';
+  if (stopped.code === 'model' && (models?.listed || terminal?.aiModel !== undefined)) return 'restart';
+  return 'other';
+}
+const terminalOf = (terminals: readonly TerminalInfo[] | undefined, stopped: AiStopped) => terminals?.find((t) => t.id === stopped.terminalId);
+const restart = () => void restartWorkspace({ reason: 'ai-models' });
 
 /** The toast's id for a notice (once per notice). */
 const toastId = (stopped: AiStopped) => `ai-stopped:${stopped.key}`;
@@ -105,11 +120,20 @@ function cancelCompile(): void {
   void runCommand('run.cancelCompile');
 }
 
+/** **Open terminal**; where the text is about what to type there, the notice has done its work. */
+function openStopped(stopped: AiStopped, way: ReturnType<typeof wayOn>): void {
+  openAgentTerminal(stopped.terminalId);
+  if (way === 'terminal') dismiss(stopped, useCloudMe.getState().me?.ai);
+}
+
 /** Toast actions for a notice (Cancel compile only while a compile is queued or running). */
 function toastActions(stopped: AiStopped): ToastAction[] {
-  const compiling = activeCompiles(useStore.getState().server).length > 0;
+  const { server } = useStore.getState();
+  const compiling = activeCompiles(server).length > 0;
+  const way = wayOn(stopped, aiModelsNow(), terminalOf(server?.terminals, stopped));
   return [
-    { label: OPEN_TERMINAL, run: () => openAgentTerminal(stopped.terminalId) },
+    ...(way === 'restart' ? [{ label: RESTART_TITLE, run: restart }] : []),
+    { label: OPEN_TERMINAL, run: () => openStopped(stopped, way) },
     ...(compiling ? [{ label: CANCEL_COMPILE, run: cancelCompile }] : []),
     ...(ownListed(offerNow().shown) ? [{ label: USE_OWN_AI, run: () => void switchToOwnAi(stopped) }] : []),
     ...(otherListed(offerNow().shown) ? [{ label: CHOOSE_OTHER, run: showConnect }] : []),
@@ -144,9 +168,13 @@ export function AiStoppedNotice() {
   const compiling = useStore((s) => activeCompiles(s.server ?? null).length > 0);
   const offered = useOffer().shown;
   const own = ownListed(offered);
+  const models = useAiModels();
+  const terminals = useStore((s) => s.server?.terminals);
   const shown = stopped ?? switched;
   if (!shown) return null;
   const after = !stopped && switched !== null;
+  const way = wayOn(shown, models, terminalOf(terminals, shown));
+  const other = way === 'other' ? 'contained' : 'outlined';
   return (
     <Box
       data-testid="ai-stopped"
@@ -176,8 +204,13 @@ export function AiStoppedNotice() {
           </Typography>
         )}
         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+          {!after && way === 'restart' && (
+            <Button size="small" variant="contained" onClick={restart}>
+              {RESTART_TITLE}
+            </Button>
+          )}
           {!after && (
-            <Button size="small" variant="outlined" startIcon={<TerminalOutlined />} onClick={() => openAgentTerminal(shown.terminalId)}>
+            <Button size="small" variant={way === 'terminal' ? 'contained' : 'outlined'} startIcon={<TerminalOutlined />} onClick={() => openStopped(shown, way)}>
               {OPEN_TERMINAL}
             </Button>
           )}
@@ -187,12 +220,12 @@ export function AiStoppedNotice() {
             </Button>
           )}
           {!after && own && (
-            <Button size="small" variant="contained" onClick={() => void switchToOwnAi(shown)}>
+            <Button size="small" variant={other} onClick={() => void switchToOwnAi(shown)}>
               {USE_OWN_AI}
             </Button>
           )}
           {!after && otherListed(offered) && (
-            <Button size="small" variant="contained" onClick={showConnect}>
+            <Button size="small" variant={other} onClick={showConnect}>
               {CHOOSE_OTHER}
             </Button>
           )}

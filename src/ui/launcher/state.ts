@@ -24,7 +24,8 @@
  *   (`?refresh=1`).
  * - *(halugraph AI, spec §13.17 The launcher)* whether halugraph AI is offered (`halugraphAiOffered`: the
  *   capability on the OpenCode entry, the gateway's `me.ai`, a hosted page), the sub-choice picked in this page per
- *   project (`useAiChoice`; remembered in localStorage only at Start), `startAgent('opencode', 'halugraph')` (the launch
+ *   project (`useAiChoice`; remembered in localStorage only at Start), and so the Gemini model where there are several
+ *   (`useAiModels`), `startAgent('opencode', {model})` (the launch
  *   carries `ai`; `pending.ai`, never `firstPrompt: false`), and the one-click starts through `opencodeQuickChoice`
  *   (`opencodeOneClick`): halugraph AI only when it is the remembered choice and offered now.
  * - *(brands, spec §13.18)* the AIs the site offers when its brand has a list (`offerNow`: the gateway's meta on the page and
@@ -44,24 +45,29 @@ import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
 import { workbench } from '../state/workbench';
-import { launchAgentTerminal, useTerminalUi } from '../terminal/terminals';
+import { launchAgentTerminal, useTerminalUi, type HalugraphAiStart } from '../terminal/terminals';
 import { readTerminalToken } from '../terminal/token';
 import { useAutoStart } from './autoStartState';
 import {
   AI_CHOICES,
   agentTerminals,
+  aiModelBlocker,
+  aiModelsOffered,
   aiPreselection,
   autoChoice,
   cliStatus,
+  halugraphAiOf,
   halugraphAiOffered,
   halugraphAiSite,
   joinOffers,
   launchPhase,
+  HALUGRAPH_AI_MODELS_RESTART,
   listedAiChoices,
   listedAiPreselection,
   listedChoice,
   listedQuickChoice,
   loadAiChoice,
+  loadAiModel,
   loadChoice,
   nothingOfferedText,
   offeredChoices,
@@ -69,13 +75,17 @@ import {
   pageOffer,
   parseAgentFiles,
   parseAgentsAvailable,
+  pickAiModel,
   quickStartBlocker,
   restartOfferText,
   saveAiChoice,
+  saveAiModel,
   saveChoice,
   shownOffer,
   terminalsOf,
   type AiChoice,
+  type AiModelOption,
+  type AiModelsOffered,
   type LaunchPending,
   type LauncherChoice,
   type OpencodeQuickChoice,
@@ -107,9 +117,11 @@ interface LauncherState {
   dismissing: boolean;
   /** *(halugraph AI)* Sub-choices picked in this page, by project root (remembered in localStorage only at Start). */
   aiPicks: Record<string, AiChoice>;
+  /** *(halugraph AI)* The same for the Gemini model. */
+  aiModelPicks: Record<string, string>;
 }
 
-const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null, agentFiles: null, offered: null, autoStart: false, dismissing: false, aiPicks: {} };
+const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null, agentFiles: null, offered: null, autoStart: false, dismissing: false, aiPicks: {}, aiModelPicks: {} };
 
 export const useLauncher = create<LauncherState>()(() => ({ ...INITIAL }));
 
@@ -126,7 +138,7 @@ export function setLauncherFetchForTests(f: FetchLike | null): void {
 export function resetLauncherForTests(): void {
   stopWatching();
   inFlight = null;
-  useLauncher.setState({ ...INITIAL, picks: {}, aiPicks: {} }, true);
+  useLauncher.setState({ ...INITIAL, picks: {}, aiPicks: {}, aiModelPicks: {} }, true);
 }
 
 /** The per-launch terminal token the server put into index.html (spec §11 Security), if any. */
@@ -382,13 +394,57 @@ export function useAiChoice(): AiChoiceView {
   };
 }
 
+export interface AiModelsView extends AiModelsOffered {
+  /** The one shown as selected: picked in this page, else remembered, else the default; null: none that this workspace has. */
+  model: AiModelOption | null;
+  setModel(model: string): void;
+}
+
+/** *(halugraph AI)* The Gemini models of the current project; null without `me.ai`. */
+export function useAiModels(): AiModelsView | null {
+  const root = useStore((s) => s.server?.project.root);
+  const ai = useCloudMe((s) => s.me?.ai);
+  const agents = useLauncher((s) => s.agents);
+  const pick = useLauncher((s) => (root !== undefined && Object.hasOwn(s.aiModelPicks, root) ? s.aiModelPicks[root] : undefined));
+  const pending = useLauncher((s) => s.pending); // Start saves it
+  const remembered = useMemo(() => loadAiModel(root), [root, pending]);
+  if (!ai) return null;
+  const offered = aiModelsOffered(ai, halugraphAiOf(agents));
+  return {
+    ...offered,
+    model: pickAiModel(offered.models, pick, remembered),
+    setModel: (model) => {
+      if (root !== undefined) useLauncher.setState((s) => ({ aiModelPicks: { ...s.aiModelPicks, [root]: model } }));
+    },
+  };
+}
+
+/** The models now (outside React), and the one a click without the card starts: the remembered one, else the default. */
+export function aiModelsNow(): (AiModelsOffered & { model: AiModelOption | null }) | null {
+  const ai = useCloudMe.getState().me?.ai;
+  if (!ai) return null;
+  const offered = aiModelsOffered(ai, halugraphAiOf(useLauncher.getState().agents));
+  return { ...offered, model: pickAiModel(offered.models, loadAiModel(useStore.getState().server?.project.root)) };
+}
+
+/** `model` for the request: only a workspace that lists its models takes one. */
+export const aiStartOf = (model: string | undefined): HalugraphAiStart => (model !== undefined && halugraphAiOf(useLauncher.getState().agents)?.models ? { model } : {});
+
+/** Why halugraph AI cannot start with one click, if it is what would. */
+function aiProblemNow(): string | undefined {
+  const problem = useCloudMe.getState().me?.ai?.problem?.text;
+  const now = aiModelsNow();
+  if (problem !== undefined || !now) return problem;
+  return now.model === null ? HALUGRAPH_AI_MODELS_RESTART : (aiModelBlocker(now.model, now.models) ?? undefined);
+}
+
 /**
  * What one click does for OpenCode now: start it with halugraph AI or its own AI, or why not. Locally
  * (never offered, nothing remembered) always its own AI, as before.
  */
 export function opencodeOneClick(): OpencodeQuickChoice {
   const root = useStore.getState().server?.project.root;
-  const o = { offered: halugraphAiOfferedNow(), remembered: loadAiChoice(root), problem: useCloudMe.getState().me?.ai?.problem?.text };
+  const o = { offered: halugraphAiOfferedNow(), remembered: loadAiChoice(root), problem: aiProblemNow() };
   const { shown } = offerNow();
   return shown === null ? opencodeQuickChoice(o) : listedQuickChoice({ ...o, choices: listedAiChoices(shown) });
 }
@@ -410,7 +466,7 @@ export function startOpenCodeOneClick(): boolean {
     showAiBlocker(pick.blocked);
     return false;
   }
-  void startAgent('opencode', pick.start === 'halugraph' ? 'halugraph' : undefined);
+  void startAgent('opencode', pick.start === 'halugraph' ? { model: aiModelsNow()?.model?.model } : undefined);
   return true;
 }
 
@@ -425,6 +481,12 @@ function rememberChoice(root: string | undefined, choice: LauncherChoice): void 
   if (choice === 'manual' && hostedPageNow()) void api.setAutoStart({ allowed: false }).catch(() => undefined);
   saveChoice(root, choice);
   useLauncher.setState((s) => ({ picks: { ...s.picks, [root]: choice } }));
+}
+
+/** The chosen model, while the site offers several; with a single one an earlier choice is forgotten. An older workspace that has only one of several is no choice. */
+function rememberAiModel(root: string | undefined, model: string | undefined): void {
+  if ((useCloudMe.getState().me?.ai?.models?.length ?? 0) < 2) saveAiModel(root, null);
+  else if (model !== undefined && (aiModelsNow()?.models.length ?? 0) > 1) saveAiModel(root, model);
 }
 
 function stopWatching(): void {
@@ -458,24 +520,25 @@ function watchLaunch(): void {
  * `POST /api/agents/launch` + the tab). Remembers the choice; the launch is followed until hello.
  * Resolves once the request answered (the launch is then followed through the state). *(halugraph AI)* `ai`: OpenCode
  * with halugraph AI (the launcher brings the model: always the first prompt); while halugraph AI is offered, an
- * OpenCode start remembers the sub-choice (`halugraph` / `own`).
+ * OpenCode start remembers the sub-choice (`halugraph` / `own`), and one with halugraph AI its `model` while the site offers several.
  */
-export async function startAgent(agent: AgentCli, ai?: 'halugraph'): Promise<void> {
+export async function startAgent(agent: AgentCli, ai?: HalugraphAiStart): Promise<void> {
   if (refuseAfterSessionEnd()) return; // (M7) the cloud session ended: a launch would only fail
   const server = useStore.getState().server;
   if (!terminalsOf(server?.project).available) return;
-  const halugraph = agent === 'opencode' && ai === 'halugraph';
+  const halugraph = agent === 'opencode' && ai !== undefined;
   rememberChoice(server?.project.root, agent);
   if (agent === 'opencode' && (halugraph || halugraphAiOfferedNow())) saveAiChoice(server?.project.root, halugraph ? 'halugraph' : 'own');
   const noPrompt = !halugraph && useLauncher.getState().agents?.find((a) => a.id === agent)?.firstPrompt === false;
   const pending: LaunchPending = {
     agent,
-    ...(halugraph ? { ai: 'halugraph' as const } : {}),
+    ...(halugraph ? { ai: 'halugraph' as const, ...(ai.model !== undefined ? { aiModel: ai.model } : {}) } : {}),
     startedAt: Date.now(),
     knownIds: (server?.terminals ?? []).map((t) => t.id),
     wasConnected: !!server?.agent.connected,
     ...(noPrompt ? { firstPrompt: false as const } : {}),
   };
+  if (pending.ai) rememberAiModel(server?.project.root, pending.aiModel);
   useLauncher.setState({ pending });
   watchLaunch();
   // The terminal feature ignores a request while another terminal is still opening — silently. *(auto start)* So does this.
@@ -486,7 +549,7 @@ export async function startAgent(agent: AgentCli, ai?: 'halugraph'): Promise<voi
   let info: TerminalInfo | null = null;
   const got: { answer?: AgentLaunchResponse } = {};
   try {
-    info = await launchAgentTerminal(agent, undefined, (a) => (got.answer = a), halugraph ? 'halugraph' : undefined);
+    info = await launchAgentTerminal(agent, undefined, (a) => (got.answer = a), halugraph ? aiStartOf(ai.model) : undefined);
   } catch (e) {
     console.error('halugraph: agent launch failed', e); // launchAgentTerminal reports its own errors
   }

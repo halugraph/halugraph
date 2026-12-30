@@ -470,15 +470,22 @@ export function PublishedSitesCard({ publish, onUnpublish }: { publish: CloudPub
   );
 }
 
+/** "Gemini Helium or Gemini 4 Carbon". */
+function aiModelNames(models: string | readonly string[]): string {
+  const names = (typeof models === 'string' ? [models] : models).map(geminiDisplayName);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names.join('');
+}
+
 /** *(halugraph AI, spec §13.17 Dashboard and admin)* The halugraph AI card's sentences. */
 export const AI_CARD_TEXT = {
   barLabel: say('halugraph AI used today'),
   /** "$0.42 of $5.00" (the bar's value text). */
   ofBudget: (usedMicroUsd: number, budgetMicroUsd: number) => `${formatUsd(usedMicroUsd)} of ${formatUsd(budgetMicroUsd)}`,
-  about: (model: string, host: string) =>
+  /** `models`: what the user can choose from (`aiModelNames`). */
+  about: (models: string | readonly string[], host: string) =>
     !mayName('opencode')
-      ? `${geminiDisplayName(model)}, paid for by ${host}. Start it from a project's Agent panel (not there? restart your workspace). Everything it works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`
-      : say`${geminiDisplayName(model)} for OpenCode, paid for by ${host}. Start it from a project's Agent panel: OpenCode → halugraph AI (not there? restart your workspace). Everything OpenCode works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`,
+      ? `${aiModelNames(models)}, paid for by ${host}. Start it from a project's Agent panel (not there? restart your workspace). Everything it works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`
+      : say`${aiModelNames(models)} for OpenCode, paid for by ${host}. Start it from a project's Agent panel: OpenCode → halugraph AI (not there? restart your workspace). Everything OpenCode works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`,
 } as const;
 
 /** The day's use in percent of the budget (0 … 100; the use, never the remainder). */
@@ -526,7 +533,7 @@ export function HalugraphAiCard({ ai, host, now }: { ai: CloudAiInfo; host: stri
           </Alert>
         ) : null}
         <Typography color="text.secondary" sx={{ fontSize: 12.5 }}>
-          {AI_CARD_TEXT.about(ai.model, host)}
+          {AI_CARD_TEXT.about(ai.models?.map((m) => m.model) ?? ai.model, host)}
         </Typography>
       </Stack>
     </Section>

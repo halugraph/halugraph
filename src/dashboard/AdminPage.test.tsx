@@ -527,6 +527,19 @@ describe('(halugraph AI) AdminPage — the halugraph AI card and the AI today co
     expect(within(card).queryByRole('alert')).toBeNull();
   });
 
+  it('the use per model: a line for each of several, and with one the card as before', async () => {
+    const one = { model: 'gemini-3.8-flash', thinking: 'medium' as const, usedMicroUsd: 3_100_000, requests: 212 };
+    const first = renderAdmin(aiFake(overviewAi({ models: [one] })));
+    const card = await aiCard();
+    expect(card).toHaveTextContent('Model: gemini-3.8-flash (Gemini 3.8 Flash)');
+    expect(within(card).queryByTestId('admin-ai-models')).toBeNull();
+    (first as unknown as { unmount(): void }).unmount();
+    renderAdmin(aiFake(overviewAi({ model: 'gemini-helium', models: [{ ...one, model: 'gemini-helium', usedMicroUsd: 1_900_000, requests: 198 }, { ...one, model: 'gemini-4-carbon', usedMicroUsd: 1_200_000, requests: 14 }] })));
+    const lines = within(await aiCard()).getByTestId('admin-ai-models');
+    expect(within(lines).getAllByRole('listitem').map((l) => l.textContent)).toEqual(['Gemini Helium · thinking medium · $1.90 · 198 requests', 'Gemini 4 Carbon · thinking medium · $1.20 · 14 requests']);
+    expect(await aiCard()).not.toHaveTextContent('Model:');
+  });
+
   it('one request: "1 request · 1 user"', async () => {
     renderAdmin(aiFake(overviewAi({ requests: 1, users: 1, chargedAsReserved: { requests: 1, microUsd: 123_072 } })));
     const card = await aiCard();
