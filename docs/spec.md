@@ -7654,7 +7654,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     --cgroup-parent halugraph-ws.slice
     --network hlg-net-<n> --dns 1.1.1.1 --dns 9.9.9.9 --hostname workspace
     --read-only
-    --tmpfs /tmp:rw,nosuid,nodev,size=<tmp_gb>g,mode=1777
+    --tmpfs /tmp:rw,nosuid,nodev,exec,size=<tmp_gb>g,mode=1777   # exec: Docker's default is noexec, and OpenCode runs from /tmp
     --tmpfs /run:rw,nosuid,nodev,noexec,size=16m,mode=0755
     --mount type=bind,src=/srv/halugraph/mnt/<n>,dst=/home/artist
     --mount type=bind,src=/run/halugraph-wsd/ws/<n>,dst=/run/halugraph,readonly   # workspace.key, passwd, group

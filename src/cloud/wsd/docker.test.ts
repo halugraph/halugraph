@@ -98,7 +98,7 @@ describe('workspace container (spec §13.4)', () => {
         NetworkMode: 'hlg-net-7',
         Dns: ['1.1.1.1', '9.9.9.9'],
         ReadonlyRootfs: true,
-        Tmpfs: { '/tmp': 'rw,nosuid,nodev,size=2147483648,mode=1777', '/run': 'rw,nosuid,nodev,noexec,size=16m,mode=0755' },
+        Tmpfs: { '/tmp': 'rw,nosuid,nodev,exec,size=2147483648,mode=1777', '/run': 'rw,nosuid,nodev,noexec,size=16m,mode=0755' },
         Mounts: [
           { Type: 'bind', Source: '/srv/halugraph/mnt/7', Target: '/home/artist', ReadOnly: false, BindOptions: { Propagation: 'rprivate' } },
           { Type: 'bind', Source: '/run/halugraph-wsd/ws/7', Target: '/run/halugraph', ReadOnly: true, BindOptions: { Propagation: 'rprivate' } },
