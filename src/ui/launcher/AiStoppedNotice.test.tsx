@@ -1,5 +1,5 @@
 /**
- * *(halugraph AI, spec §13.17 The launcher)* "OpenCode stopped": while OpenCode runs with halugraph AI, a refusal
+ * *(halugraph AI, spec §13.17 The launcher)* "Agent stopped": while OpenCode runs with halugraph AI, a refusal
  * that stops it (`me.ai.lastError` newer than the terminal's start, or `me.ai.problem`) shows a toast and a notice in the
  * Agent panel with Open terminal, Cancel compile (while a compile is queued or running) and Use your own AI.
  */
@@ -140,13 +140,13 @@ describe('the toast (useAiStoppedWatch)', () => {
 });
 
 describe('the notice in the Agent panel (AiStoppedNotice)', () => {
-  it('says "OpenCode stopped: <text>" with Open terminal and Use your own AI; Cancel compile only while a compile is queued or running', async () => {
+  it('says "Agent stopped: <text>" with Open terminal and Use your own AI; Cancel compile only while a compile is queued or running', async () => {
     const user = userEvent.setup();
     server();
     me(lastError('2026-10-11T10:05:00.000Z'));
     renderNotice();
     const notice = screen.getByTestId('ai-stopped');
-    expect(notice).toHaveTextContent(`OpenCode stopped: ${REQUEST_TEXT}`);
+    expect(notice).toHaveTextContent(`Agent stopped: ${REQUEST_TEXT}`);
     expect(within(notice).queryByRole('button', { name: 'Cancel compile' })).toBeNull();
     const seen = captureOpenTerminal();
     await user.click(within(notice).getByRole('button', { name: 'Open terminal' }));

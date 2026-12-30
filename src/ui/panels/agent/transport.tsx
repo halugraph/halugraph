@@ -13,7 +13,7 @@ import HubOutlined from '@mui/icons-material/HubOutlined';
 import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import type { AgentPresence } from '../../../shared/types';
 import { presenceOf } from '../../state/selectors';
-import { BRAND, say } from '../../brand';
+import { say } from '../../brand';
 
 export type AgentTransport = NonNullable<AgentPresence['transport']>;
 
@@ -30,21 +30,16 @@ export function shownTransport(agent: AgentPresence | null | undefined): AgentTr
   return t === 'mcp' || t === 'cli' ? t : null;
 }
 
-function nameOf(name: string | undefined): string {
-  return name?.trim() || 'The agent';
-}
-
-/** "Claude Code is connected via MCP." (a blank name reads "The agent"). */
-export function transportSentence(transport: AgentTransport, name: string | undefined): string {
-  return `${nameOf(name)} is connected ${TRANSPORT_TEXT[transport]}.`;
+/** "The agent is connected via MCP." */
+export function transportSentence(transport: AgentTransport): string {
+  return `The agent is connected ${TRANSPORT_TEXT[transport]}.`;
 }
 
 /** The tooltip: what the transport means for the artist, in plain words. */
-export function transportExplanation(transport: AgentTransport, name: string | undefined): string {
-  const who = nameOf(name);
+export function transportExplanation(transport: AgentTransport): string {
   return transport === 'mcp'
-    ? say`${who} is connected via MCP, the tool connection built into ${BRAND.agents === null ? 'Claude Code, Codex and OpenCode' : 'the agent'}: it uses halugraph's tools directly — waiting for your compiles, asking you questions, looking at your reference pictures.`
-    : say`${who} is connected via the command-line client: it runs tools/cmd/halugraph-client in its terminal to talk to halugraph. That works just the same — MCP is only a more direct way to the same tools.`;
+    ? say`The agent is connected via MCP, the tool connection built into it: it uses halugraph's tools directly — waiting for your compiles, asking you questions, looking at your reference pictures.`
+    : say`The agent is connected via the command-line client: it runs tools/cmd/halugraph-client in its terminal to talk to halugraph. That works just the same — MCP is only a more direct way to the same tools.`;
 }
 
 const ICON = { mcp: HubOutlined, cli: TerminalOutlined } as const;
@@ -62,7 +57,7 @@ export function TransportNote({ agent, className }: { agent: AgentPresence | nul
   const words = `Connected ${TRANSPORT_TEXT[transport]}`;
   const cut = words.lastIndexOf(' ', words.lastIndexOf(' ') - 1);
   return (
-    <Tooltip title={transportExplanation(transport, agent?.name)} describeChild enterDelay={300}>
+    <Tooltip title={transportExplanation(transport)} describeChild enterDelay={300}>
       <Box
         component="span"
         tabIndex={0}

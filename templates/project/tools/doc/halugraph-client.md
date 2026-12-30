@@ -212,7 +212,7 @@ Older entries are in `agents/conversation/`. halugraph writes that folder: never
 
 | flag | meaning |
 |---|---|
-| `--name N` | your name as shown in the UI: `"Claude Code"`, `Codex` or `OpenCode` — the name also picks how the `instructions` tell you to wait (Codex: `wait --timeout 280`) |
+| `--name N` | which program you are: `"Claude Code"`, `Codex` or `OpenCode` — the name picks how the `instructions` tell you to wait (Codex: `wait --timeout 280`) |
 
 ```bash
 tools/cmd/halugraph-client hello --name "Claude Code"

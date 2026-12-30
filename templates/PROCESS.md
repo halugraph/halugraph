@@ -128,15 +128,15 @@ verified them, codex-cli 0.159.2): a scratch `CODEX_HOME/config.toml` with a `[m
 pointing at a tiny local Responses-API server that scripts `exec_command` calls, the seeded project marked
 `trust_level = "trusted"`, then `codex exec --skip-git-repo-check "…"` in the project. Seen then: the header
 says `sandbox: workspace-write` (config.toml loaded), `hello` and `notify` succeed and the Agent panel shows
-*Codex* connected; with the rules file removed the client reports the Codex sandbox (exit 2); untrusted, the
+*Agent is ready* or *Agent is working*; with the rules file removed the client reports the Codex sandbox (exit 2); untrusted, the
 header says `sandbox: read-only` and the client is blocked. `templates/codex.test.ts` runs
 `codex execpolicy check` on the rules when `HALUGRAPH_TEST_CODEX=<path to codex>` is set.
 
 **OpenCode.** With a signed-in provider (`opencode auth login`, or an API key — not OpenCode Zen's free
 model, unless that is what you mean to test), start it from halugraph's **Start agent** → OpenCode (the launch
 line carries `--prompt` once halugraph sees a model; without one it starts plain `opencode` and the progress shows
-the prompt to type). Check that it calls `halugraph_hello {"name": "OpenCode"}` and the Agent panel shows
-*OpenCode* connected **via MCP**, that it keeps the `wait_for_event` loop, that one compile runs through with no
+the prompt to type). Check that it calls `halugraph_hello` (`{}`: the manual asks for no name) and the Agent panel shows
+*Agent is ready* and **Connected via MCP**, that `agent.name` in `GET /api/state` is `OpenCode`, that it keeps the `wait_for_event` loop, that one compile runs through with no
 permission question for the procedure's commands and edits (anything else asks in its tab), and that
 `opencode mcp list` in the project says `✓ halugraph connected`. Note what the agent misunderstood.
 

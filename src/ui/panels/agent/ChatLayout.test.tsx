@@ -195,7 +195,7 @@ describe('an agent without a terminal of halugraph', () => {
     setServer({ agent: { connected: false, waiting: false, name: 'Codex', lastSeen: at(0) }, log: [log('u', 1, { source: 'user' })] });
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(0)) + 100_000);
     render(tree);
-    expect(screen.getByTestId('agent-line')).toHaveTextContent('Nothing heard from Codex for a while.');
+    expect(screen.getByTestId('agent-line')).toHaveTextContent('Nothing heard from the agent for a while.');
     await userEvent.click(screen.getByRole('button', { name: 'Start it again' }));
     expect(screen.getByTestId('agent-launcher')).toBeInTheDocument();
   });

@@ -1069,7 +1069,7 @@ describe('agent bridge routes', () => {
     expect(res.body.instructions).toContain('tools/cmd/halugraph-client wait');
     expect(res.body.pendingEvents).toBe(0);
     expect(h.bridge.presence()).toMatchObject({ connected: true, name: 'Claude ✨' });
-    expect(h.bridge.getState().log.some((l) => l.text.includes('Claude ✨'))).toBe(true);
+    expect(h.bridge.getState().log.at(-1)?.text).toBe('Agent connected');
     expect((await agent(h, '/api/agent/hello', { name: 5 })).status).toBe(400);
   });
 

@@ -123,6 +123,7 @@ import {
 } from '../shared/api';
 import { CONVERSATION_DIR, CONVERSATION_LIMITS, type ConversationEntry } from '../shared/conversation';
 import { isValidEntityName } from '../shared/names';
+import { OFFERED_AI_NAMES } from '../shared/offeredAgents';
 import { resolveProjectGraph } from '../shared/resolve';
 import { NO_AGENT_TITLE } from '../shared/types';
 import { MAX_VIA_NAME, VIA_HEADER, parseVia } from '../shared/assistants';
@@ -552,7 +553,8 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
   return {
     async hello(name, transport, consumer) {
       bridge.hello(name, transport, consumer);
-      bridge.log({ source: 'server', text: `Agent connected${name?.trim() ? `: ${name.trim()}` : ''}${transport === 'mcp' ? ' (MCP)' : ''}` });
+      const agentName = bridge.presence().name; // now: another agent may wait, and rename the presence, during the await below
+      bridge.log({ source: 'server', text: `Agent connected${transport === 'mcp' ? ' (MCP)' : ''}` });
       const conversation = ((await ctx.conversation?.fresh()) ?? []).map(helloEntry);
       const project = ctx.info();
       const instructions = helloInstructions({
@@ -560,7 +562,7 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
         pendingEvents: bridge.pendingEvents,
         openDialogs: bridge.openDialogs().length,
         openTasks: bridge.tasks().filter(isOpenTask),
-        agentName: bridge.presence().name,
+        agentName,
         dialect: transport === 'mcp' ? 'mcp' : 'cli',
         conversation: conversation.length > 0,
         manualKnowsGraphs: projectAgentFacts(ctx.root).manualKnowsGraphs,
@@ -761,6 +763,23 @@ function viaOf(req: Request, body: Record<string, unknown>): Via | undefined {
 function agentTerminal(ctx: Pick<AppContext, 'terminals'>, req: Request): { terminal?: string } {
   const id = req.get(AGENT_TERMINAL_HEADER);
   return id && ctx.terminals?.access.manager.get(id)?.running ? { terminal: id } : {};
+}
+
+/**
+ * The name of a command-line agent that says `hello` as `given`. In a halugraph agent terminal the program it was opened
+ * with goes first, because a model may copy a wrong name from an example. Its shell stays usable after that program ended, so
+ * a later `hello` there with another name than the terminal's first one (`firstNames`: terminal id → name) is another
+ * program, and is believed. A plain shell, or an agent outside halugraph's terminals: `given`.
+ */
+function commandLineAgentName(ctx: Pick<AppContext, 'terminals'>, req: Request, given: string | undefined, firstNames: Map<string, string>): string | undefined {
+  const { terminal } = agentTerminal(ctx, req);
+  const agent = terminal === undefined ? undefined : ctx.terminals?.access.manager.get(terminal)?.info().agent;
+  if (terminal === undefined || agent === undefined) return given;
+  const program = OFFERED_AI_NAMES[agent];
+  const said = given?.trim() || program;
+  const first = firstNames.get(terminal) ?? said;
+  firstNames.set(terminal, first);
+  return said === first ? program : said;
 }
 
 /** *(tracked prompts)* The agent reads over this request (its socket / pipe, or its client's header); absent: the UI. */
@@ -1106,9 +1125,10 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   // ---- agent bridge (§6) ------------------------------------------------------
 
+  const firstNames = new Map<string, string>();
   api.post('/agent/hello', async (req, res) => {
-    const body = bodyOf(req);
-    res.json(await ops.hello(optionalString(body, 'name'), 'cli'));
+    const given = optionalString(bodyOf(req), 'name');
+    res.json(await ops.hello(commandLineAgentName(ctx, req, given, firstNames), 'cli'));
   });
 
   api.post('/agent/wait', async (req, res) => {

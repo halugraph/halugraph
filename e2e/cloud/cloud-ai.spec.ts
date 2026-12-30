@@ -19,7 +19,7 @@
  *  7. The admin (alice) sees the **halugraph AI** card (its title not upper-cased) and the "AI today" column.
  *  4. Mid-compile: the fake Gemini's reply to the compile's first step leaves exactly less than one step's bound of
  *     the budget → the second step is refused `budget-request` (a `lastError`, no `problem`) → within the `/me` poll
- *     (shortened through the UI's test hook) the toast and the Agent panel's notice "OpenCode stopped: …" with
+ *     (shortened through the UI's test hook) the toast and the Agent panel's notice "Agent stopped: …" with
  *     **Open terminal**, **Cancel compile** (cancels it: the fake gets the `cancel` event) and **Use your own AI** (closes
  *     the halugraph AI terminal and starts OpenCode without `OPENCODE_CONFIG`).
  *  5. bob, whose ACL budget (`ai_daily_usd: 0.1`) is below one request's smallest reservation: the card shows the used-up
@@ -51,7 +51,7 @@ const PROMPT = 'Read AGENTS.md and strictly follow it.';
 const TOASTS = '[aria-label="Notifications"] [role="status"], [aria-label="Notifications"] [role="alert"]';
 /** The launcher's texts (src/ui/launcher/model.ts pins them; the spec states them as the artist reads them). */
 const CHOOSE_FIRST = 'Choose halugraph AI or your own AI for OpenCode in the Agent panel first.';
-const STOPPED = 'OpenCode stopped';
+const STOPPED = 'Agent stopped';
 const COMPILE_AGAIN = 'Compile again once your own AI is connected';
 const BUDGET_REQUEST_TEXT = AI_REFUSALS['budget-request'].text;
 /** The UI's `/me` poll while a halugraph AI terminal runs is 60 s (`AI_ME_POLL_MS`); the test hook shortens it. */
@@ -154,7 +154,7 @@ async function startHalugraphAi(page: Page, cloud: Cloud, launcher: Locator): Pr
   await startOpenCode(launcher).click();
   const term = await newestAiTerminal(page);
   await expect(screenOf(page, term.id)).toContainText(`fake opencode: halugraph AI said: ${cloud.ai!.defaultText}`, SLOW);
-  await expect(page.getByTestId('status-agent')).toContainText('Fake OpenCode', SLOW);
+  await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
   return term;
 }
 
@@ -208,7 +208,7 @@ test('halugraph AI from the Agent panel: the choice, the blocker, a start, the c
   expect(first.title).toBe('OpenCode · halugraph AI');
   await expect(page.locator('.dv-tab').filter({ hasText: 'OpenCode · halugraph AI' })).toHaveCount(1, SLOW);
   await expect(screenOf(page, first.id)).toContainText(`fake opencode: halugraph AI said: ${ai.defaultText}`, SLOW);
-  await expect(page.getByTestId('status-agent')).toContainText('Fake OpenCode', SLOW);
+  await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
   const launches = cloud.fakeAgentLaunches();
   expect(launches).toHaveLength(1);
   expect(launches[0]).toMatchObject({ agent: 'opencode', args: ['--model', `halugraph/${MODEL}`, '--prompt', PROMPT] });

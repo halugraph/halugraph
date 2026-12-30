@@ -64,16 +64,15 @@ function buildWords(b: Build | null, now: number): string {
   }
 }
 function agentWords(a: Doing['agent']): string {
-  const name = a.name ?? 'The agent';
   switch (a.state) {
     case 'none':
       return 'No agent is working there.';
     case 'waiting':
-      return `${name} is waiting for you.`;
+      return 'The agent is waiting for you.';
     case 'working':
-      return `${name} is working.`;
+      return 'The agent is working.';
     case 'quiet':
-      return `${name} has shown no sign for ${count(a.quietMinutes ?? 5, 'minute')}. It may be waiting for you in its terminal.`;
+      return `The agent has shown no sign for ${count(a.quietMinutes ?? 5, 'minute')}. It may be waiting for you in its terminal.`;
   }
 }
 const replyWords = (d: Doing): Sentence | undefined =>

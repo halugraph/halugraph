@@ -116,7 +116,7 @@ pinch never moves the buttons away; the graph and pictures still zoom. **Allow z
 On the right: **Save** (with a dot when something is unsaved, and a ring when
 changes are in your files but not committed yet, such as the agent's), **Compile** (spins while a compile
 runs), the **agent chip** (green when the agent is connected — click it for the Agent panel; hover it
-to see how it is connected: *Claude Code is connected via MCP. It is waiting for work.* —
+to see how it is connected: *The agent is connected via MCP. It is waiting for work.* —
 [more](agent.md#connected-via-mcp)), the **theme** toggle and the **bell** with every notification you
 received.
 
@@ -288,7 +288,7 @@ when no agent is connected: the request waits in its queue.
 
 The agent's side of the conversation:
 
-* **who is there** — *No agent connected*, *… is working* or *… is ready*, when it was last seen, how
+* **who is there** — *No agent connected*, *Agent is working* or *Agent is ready*, when it was last seen, how
   it is connected (*Connected via MCP* or *Connected via the command-line client* — hover it for what
   that means), and *N requests waiting* while your compiles and messages queue up;
 * its **status lines** with progress bars;

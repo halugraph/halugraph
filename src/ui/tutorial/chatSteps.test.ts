@@ -59,7 +59,7 @@ describe('while the AI works', () => {
     expect(card('chat-talk', { ...working, compiles: [makeCompile('2', { state: 'failed' })] }).title).toBe('This build failed');
   });
   it('the AI is gone: only when its terminal is, too — it may wait there for a permission', () => {
-    expect(card('chat-talk', { log: [said] })).toMatchObject({ title: 'The AI is not connected any more', launcher: true });
+    expect(card('chat-talk', { log: [said] })).toMatchObject({ title: 'The agent is not connected any more', launcher: true });
     const heard = { connected: false, waiting: false, name: 'Claude Code', lastSeen: '2026-12-29T12:05:00.000Z' };
     expect(card('chat-talk', { log: [said], agent: heard, terminals: [terminal] })).toMatchObject({ title: 'Your message is with the AI', launcher: false });
     expect(card('chat-talk', { log: [said], terminals: [{ ...terminal, running: false }] }).launcher).toBe(true);
@@ -94,7 +94,7 @@ describe('while the AI works', () => {
   it('an agent started by hand that went quiet is not called gone', () => {
     const agent = { connected: false, waiting: false, name: 'Codex', lastSeen: '2026-12-29T12:05:00.000Z' };
     expect(card('chat-talk', { log: [said], agent })).toEqual({
-      title: 'Nothing heard from Codex for a while',
+      title: 'Nothing heard from the agent for a while',
       body: 'If it still runs in your own terminal, look there; otherwise start it again.',
       launcher: false,
       ideas: [],
@@ -113,7 +113,7 @@ describe('while the AI works', () => {
     expect(card('chat-talk', { ...working, log: [said, more], compiles: [failed] }).title).toBe('Your message is with the AI');
   });
   it('after a restart of halugraph', () => {
-    expect(card('chat-talk', { agent: here }).title).toBe('The AI is connected');
+    expect(card('chat-talk', { agent: here }).title).toBe('Agent connected');
   });
 });
 

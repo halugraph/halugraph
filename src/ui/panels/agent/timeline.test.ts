@@ -119,7 +119,7 @@ describe('buildTimeline — compile cards (compile updates, spec §6.4 / §7.5)'
 
     it('no agent at request → "Agent connected" line → updates: the card stays last', () => {
       const items = buildTimeline(
-        [srv('r', 1, C1, `Compile ${C1} of synth requested`), srv('hello', 30, undefined, 'Agent connected: Claude'), upd('u1', 31, C1), upd('u2', 40, C1)],
+        [srv('r', 1, C1, `Compile ${C1} of synth requested`), srv('hello', 30, undefined, 'Agent connected'), upd('u1', 31, C1), upd('u2', 40, C1)],
         [note('noagent', 1, { source: 'server', level: 'warning', message: 'No agent connected' })],
         [],
         [rec(C1, 'running', { startedAt: at(31) })],

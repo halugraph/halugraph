@@ -64,8 +64,8 @@ async function showPanel(page: Page, id: 'agent' | 'compiles' | 'preview' | 'pro
 async function agentWaiting(page: Page) {
   await showPanel(page, 'agent');
   const presence = page.locator('[data-tour="agent"]').getByTestId('agent-presence');
-  await expect(presence).toContainText(AGENT_NAME, SLOW);
   await expect(presence).toHaveAttribute('data-presence', 'waiting', SLOW);
+  await expect(presence).toContainText('Agent is ready');
   await expect(presence).toHaveAttribute('data-transport', 'mcp');
 }
 

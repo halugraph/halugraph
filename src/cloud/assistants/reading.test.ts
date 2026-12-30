@@ -42,7 +42,7 @@ describe.skipIf(skip)('what an assistant can hear', () => {
   it('running: what matters first, and the same as data', async () => {
     p.state.brief = quietBrief({ messages: [mine('done')], replies: [reply()], build: { state: 'succeeded', finishedAt: at(5) }, unsaved: true });
     const r = await status();
-    expect(r.speech).toBe('garden: The agent has finished with your last message. Claude Code is waiting for you. The last build worked, 5 minutes ago. It says: The jump is higher. The changes are not saved yet.');
+    expect(r.speech).toBe('garden: The agent has finished with your last message. The agent is waiting for you. The last build worked, 5 minutes ago. It says: The jump is higher. The changes are not saved yet.');
     expect(r.data).toMatchObject({
       project: 'garden',
       workspace: 'running',
@@ -66,22 +66,22 @@ describe.skipIf(skip)('what an assistant can hear', () => {
 
   it('the states in words', async () => {
     const says = async (over: Record<string, unknown>) => ((p.state.brief = quietBrief(over)), (await status()).speech);
-    expect(await says({ agent: { state: 'working', name: 'Codex' }, messages: [mine('working')], build: { state: 'running', progress: 0.52 } })).toBe('garden: Codex is working. It is building, about 50 percent done.');
+    expect(await says({ agent: { state: 'working', name: 'Codex' }, messages: [mine('working')], build: { state: 'running', progress: 0.52 } })).toBe('garden: The agent is working. It is building, about 50 percent done.');
     expect(await says({ agent: { state: 'none' }, messages: [mine('queued')] })).toBe('garden: Your last message is still waiting for an agent. No agent is working there.');
     expect(await says({ agent: { state: 'quiet', quietMinutes: 9 } })).toBe('garden: The agent has shown no sign for 9 minutes. It may be waiting for you in its terminal.');
     expect(await says({ messages: [mine('needs-you')], questions: [question()] })).toBe('garden: It asks: Double jump too? The choices are Yes or No.');
     expect(await says({ questions: [question({ pageOnly: true, text: 'Delete the level?' })], moreQuestions: 1 })).toBe('garden: It asks: Delete the level? Please answer this one in the project window. 1 more question is open.');
     expect(await says({ questions: [question({ choices: [], takesText: true, text: 'Which colour?' })] })).toContain('It wants an answer in words.');
-    expect(await says({ messages: [mine('lost')], build: { state: 'failed' }, problems: 2 })).toBe('garden: Your last message was lost when the agent stopped. Send it again. The last build failed. Claude Code is waiting for you. There are 2 problems in the project.');
+    expect(await says({ messages: [mine('lost')], build: { state: 'failed' }, problems: 2 })).toBe('garden: Your last message was lost when the agent stopped. Send it again. The last build failed. The agent is waiting for you. There are 2 problems in the project.');
     p.state.brief = quietBrief({ changed: false });
-    expect((await status({ project: 'garden', since: '0a1b2c3d.4', wait_seconds: 1 })).speech).toBe('garden: Nothing new since then. Claude Code is waiting for you.');
+    expect((await status({ project: 'garden', since: '0a1b2c3d.4', wait_seconds: 1 })).speech).toBe('garden: Nothing new since then. The agent is waiting for you.');
     expect(p.state.asked.at(-1)).toBe('GET /brief?since=0a1b2c3d.4&wait=1');
   });
 
   it('what did not work comes first, and nothing sounds as if it was done', async () => {
     const bad = { messages: [mine('done')], replies: [reply({ level: 'error', text: 'I could not make the jump higher.' })], build: { state: 'failed', finishedAt: at(1) }, problems: 2 };
     p.state.brief = quietBrief(bad);
-    expect((await status()).speech).toBe('garden: It reports a problem: I could not make the jump higher. The last build failed, a moment ago. Claude Code is waiting for you. There are 2 problems in the project.');
+    expect((await status()).speech).toBe('garden: It reports a problem: I could not make the jump higher. The last build failed, a moment ago. The agent is waiting for you. There are 2 problems in the project.');
     p.state.brief = quietBrief({ ...bad, replies: [] });
     expect((await status()).speech).toMatch(/^garden: The last build failed/);
     p.state.brief = quietBrief(bad);
@@ -95,7 +95,7 @@ describe.skipIf(skip)('what an assistant can hear', () => {
     p.state.brief = quietBrief({ agent: { state: 'none' }, messages: [mine('working')], questions: [question()] });
     expect((await status()).speech).toBe('garden: It asks: Double jump too? The choices are Yes or No. No agent is working there right now, so your answer would wait until one starts.');
     p.state.brief = quietBrief({ agent: { state: 'quiet', name: 'Codex', quietMinutes: 7 }, questions: [question()] });
-    expect((await status()).speech).toContain('Codex has shown no sign for 7 minutes.');
+    expect((await status()).speech).toContain('The agent has shown no sign for 7 minutes.');
   });
 
   it('a question stays news until it is answered', async () => {

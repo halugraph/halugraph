@@ -1,5 +1,5 @@
 /**
- * Agent panel side column: presence (connected / waiting / none, name, last seen, queued requests,
+ * Agent panel side column: presence (connected / waiting / none, last seen, queued requests,
  * *(M6)* how it is connected — via MCP or the command-line client, `transport.tsx`), how to connect, the
  * agent's statuses with progress, and questions postponed with "Later" (*(Agent says)* and messages to read).
  * *(background tasks, spec §6.6)* A ready agent with open tasks reads *Ready to talk — 2 tasks running in the background.*
@@ -14,7 +14,7 @@ import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import type { AgentPresence, AgentTask, DialogEntry, StatusEntry } from '../../../shared/types';
 import { timeAgo } from '../../components/time';
 import { AgentTerminalButton } from '../../launcher/AgentLauncher';
-import { dialogKind, presenceOf, tasksLine, waitingDialogs } from '../../state/selectors';
+import { dialogKind, presenceOf, presenceTitle, tasksLine, waitingDialogs } from '../../state/selectors';
 import { useUi } from '../../state/ui';
 import { monoFont } from '../../theme';
 import { switchFromAuto, useAutoNoticeShown, useHalugraphAiTerminal, useOwnAiOffer } from '../../launcher/AutoStartNotice';
@@ -29,11 +29,10 @@ function SectionTitle({ children, id }: { children: string; id?: string }) {
   );
 }
 
-/** Presence header: colored dot + who + what it is doing + last seen + queued requests. */
+/** Presence header: colored dot + what the agent is doing + last seen + queued requests. */
 export function PresenceCard({ agent, pendingEvents, openTasks = [], now, starting = false, onToggleHelp, helpOpen }: { agent: AgentPresence | null | undefined; pendingEvents: number; openTasks?: readonly AgentTask[]; now: number; /** *(auto start)* halugraph AI is on its way. */ starting?: boolean; onToggleHelp?: () => void; helpOpen?: boolean }) {
   const kind = presenceOf(agent);
-  const name = agent?.name?.trim() || 'Agent';
-  const title = kind === 'none' ? (starting ? `${BRAND.aiName} is starting` : 'No agent connected') : kind === 'waiting' ? `${name} is ready` : `${name} is working`;
+  const title = kind === 'none' && starting ? `${BRAND.aiName} is starting` : presenceTitle(agent);
   const sub =
     kind === 'none'
       ? starting

@@ -394,14 +394,14 @@ describe('AgentLauncher — OpenCode', () => {
     expect(progress).toHaveTextContent('Before the first start:');
   });
 
-  it('connected: "OpenCode is connected"', async () => {
+  it('connected: "Agent connected", not the program', async () => {
     serve([cli('opencode', { firstPrompt: false })]);
     await refreshAndStart('opencode');
     setServer({ terminals: [term('t1', { agent: 'opencode' })], agent: { connected: true, waiting: true, name: 'OpenCode' } });
     renderLauncher();
     const progress = screen.getByTestId('launcher-progress');
     expect(progress).toHaveAttribute('data-phase', 'connected');
-    expect(progress).toHaveTextContent('OpenCode is connected');
+    expect(progress).toHaveTextContent('Agent connected');
     expect(within(progress).queryByTestId('launcher-type-prompt')).toBeNull();
   });
 
@@ -437,7 +437,7 @@ describe('AgentLauncher — launching', () => {
 
     act(() => setServer({ terminals: [term('t1')], agent: { connected: true, waiting: true, name: 'claude' } }));
     expect(progress).toHaveAttribute('data-phase', 'connected');
-    expect(progress).toHaveTextContent('Claude Code is connected');
+    expect(progress).toHaveTextContent('Agent connected');
   });
 
   it('slow hello: points at the terminal (a first-run question may be waiting)', async () => {
@@ -564,7 +564,7 @@ describe('AgentLauncher — connected / unavailable', () => {
     serve([cli('claude')]);
     setServer({ agent: { connected: true, waiting: true, name: 'Claude' } });
     renderLauncher();
-    expect(screen.getByTestId('launcher-connected-warning')).toHaveTextContent('Claude is already connected');
+    expect(screen.getByTestId('launcher-connected-warning')).toHaveTextContent('An agent is already connected. A second');
     expect(await screen.findByRole('button', { name: 'Start another Claude Code' })).toBeEnabled();
   });
 

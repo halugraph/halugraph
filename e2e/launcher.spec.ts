@@ -105,10 +105,10 @@ test.describe('with fake claude / codex CLIs on the server PATH', () => {
 
     // hello + wait → connected; the progress says so, the status bar has no "Start agent" any more
     await expect(progress).toHaveAttribute('data-phase', 'connected', SLOW);
-    await expect(progress).toContainText('Claude Code is connected');
+    await expect(progress).toContainText('Agent connected');
     await showPanel(page, 'agent');
     await expect(agent.getByTestId('agent-presence')).toHaveAttribute('data-presence', 'waiting', SLOW);
-    await expect(agent.getByTestId('agent-presence')).toContainText('Fake Claude Code is ready');
+    await expect(agent.getByTestId('agent-presence')).toContainText('Agent is ready');
     await expect(page.getByTestId('status-start-agent')).toHaveCount(0);
     // the launch fades out; the presence card links to the agent's terminal
     await expect(agent.getByTestId('agent-launcher')).toHaveCount(0, { timeout: 15_000 });
@@ -126,7 +126,7 @@ test.describe('with fake claude / codex CLIs on the server PATH', () => {
     await expect(codex).toContainText('Ready · 0.159.2', SLOW);
     await codex.click();
     await expect(page.getByTestId('status-start-agent')).toContainText(/Starting Codex…/);
-    await expect(page.getByTestId('status-agent')).toContainText('Fake Codex', SLOW);
+    await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
     await expect(page.getByTestId('status-start-agent')).toHaveCount(0);
     expect(hlg.fakeAgents!.launches().map((l) => l.agent)).toEqual(['codex']);
   });
@@ -144,7 +144,7 @@ test.describe('with fake CLIs: failures and the Preview', () => {
     await expect(launcher.getByRole('radio', { name: /Claude Code/ })).toHaveAttribute('data-status', 'ready', SLOW);
     await launcher.getByRole('button', { name: 'Start Claude Code' }).click();
     await expect.poll(() => hlg.fakeAgents!.launches().map((l) => l.agent), SLOW).toEqual(['claude']);
-    await expect(page.getByTestId('status-agent')).toContainText('Fake Claude Code', SLOW);
+    await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
     await showPanel(page, 'preview');
     await expect(preview.getByTestId('agent-launcher')).toHaveCount(0, { timeout: 15_000 });
   });
@@ -349,9 +349,9 @@ test.describe('(OpenCode) with the fake opencode on the server PATH, no model se
     await page.keyboard.press('Enter');
     await expect(screenOf(page, id)).toContainText(`fake opencode: prompt typed: ${PROMPT}`, SLOW);
     await expect(progress).toHaveAttribute('data-phase', 'connected', SLOW);
-    await expect(progress).toContainText('OpenCode is connected');
+    await expect(progress).toContainText('Agent connected');
     await showPanel(page, 'agent');
-    await expect(agentPanel.getByTestId('agent-presence')).toContainText('Fake OpenCode is ready', SLOW);
+    await expect(agentPanel.getByTestId('agent-presence')).toContainText('Agent is ready', SLOW);
     await expect(page.getByTestId('status-start-agent')).toHaveCount(0);
     expect(hlg.fakeAgents!.launches()).toHaveLength(1);
   });
@@ -376,7 +376,7 @@ test.describe('(OpenCode) with the fake opencode on the server PATH, no model se
 test.describe('(OpenCode) with the fake opencode and a model set up', () => {
   test.use({ fakeAgents: {} });
 
-  test('an auth.json in the world: the status bar starts `opencode --prompt "…"` → connected as Fake OpenCode', async ({ page, hlg }) => {
+  test('an auth.json in the world: the status bar starts `opencode --prompt "…"` → connected', async ({ page, hlg }) => {
     // what `opencode auth login` leaves (the world's XDG data folder; the launcher's model check reads it)
     const auth = opencodeAuthPath(dirname(hlg.root));
     mkdirSync(dirname(auth), { recursive: true });
@@ -399,7 +399,7 @@ test.describe('(OpenCode) with the fake opencode and a model set up', () => {
     await expect(item).toContainText('Ready · 1.18.34', SLOW);
     await item.click();
     await expect(page.getByTestId('status-start-agent')).toContainText(/Starting OpenCode…/);
-    await expect(page.getByTestId('status-agent')).toContainText('Fake OpenCode', SLOW);
+    await expect(page.getByTestId('status-agent')).toContainText('Agent waiting', SLOW);
     // `--prompt` and the prompt as two arguments: the fake would refuse a bare prompt (refused: true)
     expect(hlg.fakeAgents!.launches()).toEqual([{ agent: 'opencode', args: ['--prompt', PROMPT], cwd: hlg.root }]);
     const id = await agentTerminal(page, 'opencode');

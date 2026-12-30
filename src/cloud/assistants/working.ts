@@ -134,9 +134,9 @@ const waitsWords = (c: ToolContext, p: ProjectRecord, it: string, terminal: bool
 const quietWords = (b: Brief): string => `It has shown no sign for ${count(b.agent.quietMinutes, 'minute')}, so it may be waiting for you in its terminal.`;
 
 function sentWords(c: ToolContext, p: ProjectRecord, b: Brief, terminal: boolean): Said[] {
-  const { state, name = 'the agent' } = b.agent;
+  const { state } = b.agent;
   return [
-    state === 'none' ? waitsWords(c, p, 'Your message', terminal) : `Sent to ${name} in ${p.slug}. ${state === 'quiet' ? quietWords(b) : b.questions.length > 0 ? 'It has a question for you first.' : 'Ask me in a moment how it goes.'}`,
+    state === 'none' ? waitsWords(c, p, 'Your message', terminal) : `Sent to the agent in ${p.slug}. ${state === 'quiet' ? quietWords(b) : b.questions.length > 0 ? 'It has a question for you first.' : 'Ask me in a moment how it goes.'}`,
     b.pageOpen && 'What you have not saved in the open window yet is not part of it.',
   ];
 }

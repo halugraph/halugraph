@@ -11,7 +11,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { ConversationEntry } from '../shared/conversation';
-import type { AgentEvent, ConversationState, ProjectInfo } from '../shared/types';
+import type { AgentCli, AgentEvent, ConversationState, ProjectInfo } from '../shared/types';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { AgentBridge } from './bridge';
 import { ConversationStore } from './conversation';
@@ -137,8 +137,9 @@ async function setup(opts: { conversation?: boolean; real?: (root: string, git: 
   });
   const conversation = opts.conversation === false ? {} : { conversation: (real ?? fake) as ConversationAccess };
   const ops = createAgentOps({ root, store, compiles, bridge, info, ...conversation });
-  const terminals: { id: string; running: boolean }[] = [];
-  const app = createApp({ terminals: { access: { token: 'x', manager: { list: () => terminals, get: (id: string) => terminals.find((t) => t.id === id) } } } as never, root, store, git, compiles, bridge, info, ops, uiDir: null, onShutdown: () => undefined, security: { host: '127.0.0.1', port: () => port }, ...conversation });
+  const terminals: { id: string; running: boolean; agent?: AgentCli }[] = [];
+  const session = (t?: (typeof terminals)[number]) => t && { ...t, info: () => t };
+  const app = createApp({ terminals: { access: { token: 'x', manager: { list: () => terminals, get: (id: string) => session(terminals.find((t) => t.id === id)) } } } as never, root, store, git, compiles, bridge, info, ops, uiDir: null, onShutdown: () => undefined, security: { host: '127.0.0.1', port: () => port }, ...conversation });
   const tcp = http.createServer(app);
   await new Promise<void>((r) => tcp.listen(0, '127.0.0.1', r));
   port = (tcp.address() as { port: number }).port;
@@ -164,6 +165,38 @@ async function ok(p: Promise<Reply>): Promise<any> {
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   return res.body;
 }
+
+describe('the name of an agent on the command-line client (spec §6.4)', () => {
+  it.each([
+    ['in its agent terminal: the program, not what it says', { id: 't1', running: true, agent: 'opencode' as const }, 't1', 'OpenCode'],
+    ['in a plain shell of halugraph: what it says', { id: 't1', running: true }, 't1', 'Claude Code'],
+    ['from a terminal that ended: what it says', { id: 't1', running: false, agent: 'opencode' as const }, 't1', 'Claude Code'],
+    ['outside halugraph, while an agent terminal runs: what it says', { id: 't1', running: true, agent: 'opencode' as const }, undefined, 'Claude Code'],
+  ])('%s', async (_what, terminal, from, name) => {
+    const h = await setup();
+    h.terminals.push(terminal);
+    const hello = await ok(h.agent('POST', '/api/agent/hello', { name: 'Claude Code' }, from === undefined ? {} : { 'x-halugraph-terminal': from }));
+    expect(h.bridge.presence().name).toBe(name);
+    expect(hello.instructions).toContain(name === 'OpenCode' ? '(bash tool timeout 600000 ms)' : '(Bash tool timeout 600000 ms)');
+  });
+
+  it('in an agent terminal used again after its program ended: another name than the first is another program', async () => {
+    const h = await setup();
+    h.terminals.push({ id: 't1', running: true, agent: 'opencode' }, { id: 't2', running: true, agent: 'claude' });
+    const hello = async (id: string, name?: string) => {
+      const { instructions } = await ok(h.agent('POST', '/api/agent/hello', name === undefined ? {} : { name }, { 'x-halugraph-terminal': id }));
+      return { name: h.bridge.presence().name, instructions };
+    };
+    expect((await hello('t1', 'Claude Code')).name).toBe('OpenCode'); // copied from an example
+    expect((await hello('t1', 'Claude Code')).name).toBe('OpenCode'); // … and again after a restart of its loop
+    expect((await hello('t2', 'Claude Code')).name).toBe('Claude Code');
+    const codex = await hello('t2', 'Codex');
+    expect(codex.name).toBe('Codex');
+    expect(codex.instructions).toContain('wait --timeout 280');
+    expect((await hello('t2', 'Claude Code')).name).toBe('Claude Code');
+    expect((await hello('t1')).name).toBe('OpenCode');
+  });
+});
 
 /** The agent's calls of one transport. */
 interface Agent {

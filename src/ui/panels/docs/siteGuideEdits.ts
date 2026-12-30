@@ -159,7 +159,6 @@ export const FOR_LIST: GuideEdits = {
   'terminal-and-agents': [
     [/^It offers four choices:\n\n(?:\|.*\n)+/m, (o) => choices(o!)],
     [/\*Start Claude Code\*, \*Connect to halugraph\*/, (o) => `*Start ${firstRow(o!)}*, *Connect to halugraph*`],
-    [/The card turns green\s+\(\*Claude Code is connected\*\)/, 'The card turns green'],
     [/\*Still waiting for Claude Code to connect\./, (o) => `*Still waiting for ${firstRow(o!)} to connect.`],
     [/\*Claude Code is starting in its terminal tab…\* \(or \*Codex is …\*, \*OpenCode is …\*\)/, (o) => `*${firstRow(o!)} is starting in its terminal tab…*`],
     [/^claude "Read AGENTS\.md and strictly follow it\."\ncodex .*\nopencode .*$/m, (o) => START_LINE(o!)],
@@ -204,7 +203,7 @@ export const NO_OPENCODE: GuideEdits = {
     [/^\* \*\*OpenCode\*\* with your own AI needs a model provider of yours[\s\S]*?(?=^All of this works)/m, '\n'],
     [/choose \*\*OpenCode\*\*, then \*\*halugraph AI\*\* under \*\*Model for OpenCode\*\*, then \*\*Start\*\*/, 'choose **halugraph AI**, then **Start**'],
     [/ The other choice, \*\*Your own AI\*\*, is\s+OpenCode with a model provider of yours, as above\./, ''],
-    [/( and halugraph shows a notice \("OpenCode stopped: …"\)) with \*\*Use your own AI\*\*\./, '$1.'],
+    [/( and halugraph shows a notice \("Agent stopped: …"\)) with \*\*Use your own AI\*\*\./, '$1.'],
     [/: cancel it \(the notice's \*\*Cancel compile\*\*\), start your own AI, and compile again — or\s+continue the session with your own AI through `opencode --continue`\./, ', cancel it (the notice\'s **Cancel compile**).'],
     [/\n {2}A plain `opencode --continue` uses your own AI\./, ''],
   ],

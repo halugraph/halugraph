@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### The agent
+
+- **halugraph says "Agent connected", not the name of a program** (asked for: 'it says "Claude code connected" even tho i'm using halugraph ai. i
+  think it should just say "Agent connected" or something like that, not the backend'). Spec §7.1, §7.5, §7.8, §11.6, §13.19, docs/user *agent*,
+  *editor*. The chip, the status bar, the Agent panel, Welcome, the chat, the launcher once connected, tooltips, the log line and what a connected
+  assistant hears; the notice "Agent stopped" (was "OpenCode stopped"). Names stay where you choose or start a program, and on its terminal tab. New: `presenceTitle`, `AGENT_CONNECTED`, `NOTHING_HEARD`.
+- **A wrong name no longer gives an agent the wrong instructions.** Models copied "Claude Code" from the manual's first example. halugraph now goes by the
+  MCP client, or by the agent terminal a command came from, and only then by the name in `hello`. Spec §6.4 *The name*, §6.5. New projects' manual says `hello` without
+  a name over MCP. Existing projects keep their manual; there a copied name still counts for an agent on the command-line client in a terminal of your own.
+
+### Release signing
+
+- **`sign-release` turns the echo off before it asks for the passphrase**, not just after: an answer typed or pasted at once could show on the screen.
+
 ### The terminal
 
 - **A button shows and hides the terminal** (asked for: "the terminal also needs to have a visible hide button, like graph and preview

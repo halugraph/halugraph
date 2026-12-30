@@ -8,7 +8,7 @@
  * after its agent said hello. The presence card links to the agent's terminal tab when there is one.
  * *(M6)* It also says, subtly, how the agent is connected — "via MCP" or "via the command-line client"
  * (`AgentPresence.transport`, `agent/transport.tsx`), with a plain-words tooltip.
- * *(halugraph AI, spec §13.17)* Always below the presence card: "OpenCode stopped" (`launcher/AiStoppedNotice.tsx`) when
+ * *(halugraph AI, spec §13.17)* Always below the presence card: "Agent stopped" (`launcher/AiStoppedNotice.tsx`) when
  * halugraph AI refused a request OpenCode does not retry — also while the agent stays connected through its MCP pipe.
  *
  * *(compile updates, spec §7.5)* A compile's log lines (the agent's updates and the server's lines about it)

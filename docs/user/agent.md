@@ -30,11 +30,12 @@ tell it as graphs, answers questions about your patch, makes node types when you
    to talk to halugraph — through **halugraph's MCP tools**, which Claude Code, Codex and OpenCode find in
    their tool list by themselves ([Connected via MCP](#connected-via-mcp)), or else through the small
    command-line tool `tools/cmd/halugraph-client` — and what it may touch.
-3. The agent says hello with its name, reads its memory (`agents/memory.md`), sets its status to
+3. The agent says hello, reads its memory (`agents/memory.md`), sets its status to
    *Ready* and starts **the wait loop**. On the command-line tool, Codex introduces itself with
    `tools/cmd/halugraph-client hello --name Codex` and OpenCode with
    `tools/cmd/halugraph-client hello --name OpenCode` (`AGENTS.md` tells them to); the name tells halugraph
-   how to explain the waiting to this agent. Over MCP halugraph knows the agent from its connection.
+   how to explain the waiting to this agent. Over MCP, and in a terminal tab
+   that halugraph started for an agent, halugraph knows the program by itself.
 
 **On Windows** Claude Code runs the procedures' commands in **Git Bash** — its *Bash tool*, which
 needs Git for Windows. `AGENTS.md` tells it to use that tool rather than its PowerShell tool, where
@@ -151,9 +152,9 @@ The **agent chip** in the menu bar and the dot at the left of the status bar tel
 
 | state | meaning |
 |---|---|
-| ● **waiting** (green) — *Claude Code is ready* (or *Codex is ready*) in the Agent panel | connected and idle — ready for work |
-| ● **connected** (blue) — *Claude Code is working* | connected and working on something (see its status) |
-| ○ **no agent** | no agent is connected (see below) |
+| ● **Agent waiting** (green) — *Agent is ready* in the Agent panel | connected and idle — ready for work |
+| ● **Agent connected** (blue) — *Agent is working* | connected and working on something (see its status) |
+| ○ **No agent** | no agent is connected (see below) |
 
 Only an agent that introduced itself counts: its first `hello` (or, after a restart of halugraph, its
 first wait). How long it stays shown depends on how it is connected: an agent connected via MCP counts
@@ -161,8 +162,10 @@ as long as it runs and disappears at once when it quits; an agent on the command
 90 seconds after its last request. Running `halugraph-client ping` or `graphs` yourself in a terminal,
 or `claude mcp list`, does not make an agent appear.
 
-Hover the chip for a sentence such as *Claude Code is connected via MCP. It is waiting for work.* —
+Hover the chip for a sentence such as *The agent is connected via MCP. It is waiting for work.* —
 how the agent is connected is described [below](#connected-via-mcp).
+
+halugraph always says *agent* here, whichever program it is. Its terminal tab has the program's name.
 
 With no agent, halugraph still works: you can patch, save and even press Compile — the compile waits
 in the queue until an agent connects. The Agent panel then shows the **Start the compiler agent** card,
@@ -194,8 +197,8 @@ folder; **Start agent** always starts it there. (In OpenCode the tools are named
 `/` menu halugraph adds `/halugraph:compile` and `/halugraph:review`.)
 
 **What you see.** While the agent is connected, the Agent panel and the Welcome page say
-*Connected via MCP* under its name (hover it for what that means), the status bar shows a small
-**MCP** tag after the agent, and the agent chip's tooltip reads *Claude Code is connected via MCP. It
+*Connected via MCP* under its state (hover it for what that means), the status bar shows a small
+**MCP** tag after the agent, and the agent chip's tooltip reads *The agent is connected via MCP. It
 is waiting for work.* In the agent's terminal you see calls of halugraph's tools, such as
 `wait_for_event`, instead of `tools/cmd/halugraph-client` commands. When you quit the agent, it
 disappears from halugraph at once.
@@ -230,7 +233,7 @@ While it works, the agent keeps you informed without flooding you:
 
 Everything between you and the agent in one place:
 
-* **who is there** — connected or not, its name, when it was last seen, and **"N requests waiting"**
+* **who is there** — connected or not, when it was last seen, and **"N requests waiting"**
   when your compiles and messages queue up while it is busy (or not connected yet);
 * its **statuses** with progress bars;
 * **open questions** — the ones you postponed with *Later*; click **Answer** to bring one back;

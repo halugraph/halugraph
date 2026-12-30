@@ -479,7 +479,7 @@ describe('the automatic start', () => {
   });
 });
 
-describe('"OpenCode stopped"', () => {
+describe('"Agent stopped"', () => {
   const stopped = (code: string, text: string, ai: CloudAiInfo = TWO): CloudAiInfo => ({ ...ai, lastError: { code, text, at: '2026-12-30T10:05:00.000Z' } });
   const buttons = () => within(screen.getByTestId('ai-stopped')).getAllByRole('button').map((b) => `${b.textContent}${b.className.includes('MuiButton-contained') ? '*' : ''}`);
   const Watch = () => (useAiStoppedWatch(), null);

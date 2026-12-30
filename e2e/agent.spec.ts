@@ -65,7 +65,7 @@ test('presence, statuses and notifications from the client show in the panel', a
   const agent = page.locator('[data-tour="agent"]');
 
   expect((await hlg.client(['hello', '--name', 'Fake agent'])).code).toBe(0);
-  await expect(agent.getByTestId('agent-presence')).toContainText('Fake agent');
+  await expect(agent.getByTestId('agent-presence')).toContainText('Agent is working');
   await expect(agent.getByTestId('agent-connect-card')).toHaveCount(0);
 
   expect((await hlg.client(['status', 'plan', 'Planning the modules', '--progress', '0.25'])).code).toBe(0);
@@ -86,7 +86,7 @@ test('presence, statuses and notifications from the client show in the panel', a
   // blocked in wait → "ready"
   const waiting = hlg.client(['wait', '--timeout', '6'], { timeoutMs: 30_000 });
   await expect(agent.getByTestId('agent-presence')).toHaveAttribute('data-presence', 'waiting');
-  await expect(agent.getByTestId('agent-presence')).toContainText('Fake agent is ready');
+  await expect(agent.getByTestId('agent-presence')).toContainText('Agent is ready');
   await waiting;
 });
 
@@ -113,13 +113,13 @@ test('client commands before hello do not show an agent; hello → working, wait
 
   // a real agent says hello → working; its requests queue
   expect((await hlg.client(['hello', '--name', 'Claude'])).code).toBe(0);
-  await expect(welcome.getByTestId('welcome-agent')).toContainText('Claude is working');
+  await expect(welcome.getByTestId('welcome-agent')).toContainText('Agent is working');
   await expect(welcome.getByTestId('welcome-agent')).toContainText('Your requests wait in its queue.');
   await expect(welcome.getByTestId('agent-launcher')).toHaveCount(0);
 
   // blocked in wait → ready
   const waiting = hlg.client(['wait', '--timeout', '6'], { timeoutMs: 30_000 });
-  await expect(welcome.getByTestId('welcome-agent')).toContainText('Claude is ready');
+  await expect(welcome.getByTestId('welcome-agent')).toContainText('Agent is ready');
   await showPanel(page, 'agent');
   await expect(agent.getByTestId('agent-presence')).toHaveAttribute('data-presence', 'waiting');
   await waiting;

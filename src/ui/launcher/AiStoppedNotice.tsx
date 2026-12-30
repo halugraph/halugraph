@@ -1,5 +1,5 @@
 /**
- * *(halugraph AI, spec §13.17 The launcher)* "OpenCode stopped": halugraph AI refused a request that OpenCode does
+ * *(halugraph AI, spec §13.17 The launcher)* "Agent stopped": halugraph AI refused a request that OpenCode does
  * not retry (a budget used up, Google's daily limit, …) and OpenCode stopped — while its MCP pipe keeps the agent
  * "connected", so nothing else in the editor would say so.
  *
@@ -8,7 +8,7 @@
  *   `me.ai.lastError` newer than that terminal's start and than the last dismissal (model.ts `aiStoppedOf`), a warning
  *   toast says so once (its id is the notice's key) with **Open terminal**, **Cancel compile** (while a compile is queued
  *   or running) and **Use your own AI**.
- * - The notice (`<AiStoppedNotice />`, the Agent panel): "OpenCode stopped: <text>" with the same actions and **Hide**
+ * - The notice (`<AiStoppedNotice />`, the Agent panel): "Agent stopped: <text>" with the same actions and **Hide**
  *   (dismissed: that problem and that error stay away; a newer one shows). **Use your own AI** closes the halugraph AI
  *   terminal (no question: the button says it) and starts OpenCode with its own AI (`startAgent('opencode')`, which
  *   remembers `own`); the notice then says "Compile again once your own AI is connected" until hidden. Either of them

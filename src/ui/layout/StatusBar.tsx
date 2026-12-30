@@ -12,7 +12,7 @@
  *
  * *(M6, spec §6.5)* The agent item says how the agent is connected (`AgentPresence.transport`): a tiny
  * "MCP" tag for an agent connected via MCP (the command-line client, the classic way, gets none) and, for
- * both, a sentence in its tooltip ("Claude Code is connected via MCP.") — `panels/agent/transport.tsx`.
+ * both, a sentence in its tooltip ("The agent is connected via MCP.") — `panels/agent/transport.tsx`.
  *
  * *(M7, spec §13.6, §13.8)* `↑N` next to the git head: saved commits not pushed yet (click = Push), and the push /
  * pull running now. In the cloud: the connection items speak of "your workspace", and once the session ended
@@ -209,7 +209,7 @@ export function agentItemTooltip(agent: AgentPresence | null | undefined, pendin
   const transport = shownTransport(agent);
   const queued = pending > 0 ? `${pending} event${pending === 1 ? '' : 's'} queued for the agent` : '';
   if (!transport) return queued || 'Agent panel';
-  return `${transportSentence(transport, agent?.name)}${queued ? ` ${queued}.` : ''} Click for the Agent panel.`;
+  return `${transportSentence(transport)}${queued ? ` ${queued}.` : ''} Click for the Agent panel.`;
 }
 
 /** The tiny "MCP" tag after the presence label: the bar's own text colour (also on the busy accent bar). */

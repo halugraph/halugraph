@@ -150,12 +150,12 @@ describe('StatusBar', () => {
       renderBar();
       const item = screen.getByTestId('status-agent');
       expect(item).toHaveAttribute('data-transport', 'mcp');
-      expect(item).toHaveTextContent('Claude Code waiting');
+      expect(item).toHaveTextContent('Agent waiting');
       expect(within(item).getByTestId('status-agent-transport')).toHaveTextContent(/^MCP$/);
       // the item stays a button named by what it shows — the tag is part of it, not a second control
       expect(within(item).queryByRole('button')).toBeNull();
       const tip = await hoverTip(item);
-      expect(tip).toHaveTextContent('Claude Code is connected via MCP.');
+      expect(tip).toHaveTextContent('The agent is connected via MCP.');
       expect(tip).toHaveTextContent('Agent panel');
     });
 
@@ -164,17 +164,17 @@ describe('StatusBar', () => {
       renderBar();
       const item = screen.getByTestId('status-agent');
       expect(item).toHaveAttribute('data-transport', 'cli');
-      expect(item).toHaveTextContent(/^●Codex connected$/);
+      expect(item).toHaveTextContent(/^●Agent connected$/);
       expect(screen.queryByTestId('status-agent-transport')).toBeNull();
       const tip = await hoverTip(item);
-      expect(tip).toHaveTextContent('Codex is connected via the command-line client.');
+      expect(tip).toHaveTextContent('The agent is connected via the command-line client.');
     });
 
     it('queued events and the transport share the tooltip', async () => {
       useStore.setState({ server: makeServerState({ pendingEvents: 2, agent: { connected: true, waiting: false, name: 'Claude Code', transport: 'mcp' } }) });
       renderBar();
       const tip = await hoverTip(screen.getByTestId('status-agent'));
-      expect(tip).toHaveTextContent('Claude Code is connected via MCP. 2 events queued for the agent.');
+      expect(tip).toHaveTextContent('The agent is connected via MCP. 2 events queued for the agent.');
     });
 
     it.each([

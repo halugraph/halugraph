@@ -196,7 +196,7 @@ describe('MenuBar', () => {
     act(() => useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: true } }) }));
     expect(screen.getByTestId('agent-chip')).toHaveTextContent('Agent waiting');
     act(() => useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: false, name: 'claude' } }) }));
-    expect(screen.getByTestId('agent-chip')).toHaveTextContent('claude connected');
+    expect(screen.getByTestId('agent-chip')).toHaveTextContent(/^Agent connected$/);
     await user.click(screen.getByTestId('agent-chip'));
     expect(showPanel).toHaveBeenCalledWith('agent');
   });
@@ -205,8 +205,8 @@ describe('MenuBar', () => {
   // bar's agent item (panels/agent/transport.tsx); the chip's label stays as it was
   it.each<[string, AgentPresence | undefined, string]>([
     ['no agent', undefined, 'No agent connected — open the Agent panel to see how to start one'],
-    ['waiting over MCP', { connected: true, waiting: true, name: 'Claude Code', transport: 'mcp' }, 'Claude Code is connected via MCP. It is waiting for work.'],
-    ['working over MCP', { connected: true, waiting: false, name: 'Codex', transport: 'mcp' }, 'Codex is connected via MCP. It is working; new requests wait in its queue.'],
+    ['waiting over MCP', { connected: true, waiting: true, name: 'Claude Code', transport: 'mcp' }, 'The agent is connected via MCP. It is waiting for work.'],
+    ['working over MCP', { connected: true, waiting: false, name: 'Codex', transport: 'mcp' }, 'The agent is connected via MCP. It is working; new requests wait in its queue.'],
     ['waiting over the client, unnamed', { connected: true, waiting: true, transport: 'cli' }, 'The agent is connected via the command-line client. It is waiting for work.'],
     ['working over the client, blank name', { connected: true, waiting: false, name: '  ', transport: 'cli' }, 'The agent is connected via the command-line client. It is working; new requests wait in its queue.'],
     // a dropped agent keeps its last transport on the server: no word about it
@@ -224,10 +224,10 @@ describe('MenuBar', () => {
     useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: true, name: 'Claude Code', transport: 'mcp' } }) });
     renderBar();
     const chip = screen.getByTestId('agent-chip');
-    expect(chip).toHaveTextContent(/^Claude Code waiting$/);
+    expect(chip).toHaveTextContent(/^Agent waiting$/);
     expect(chip).toHaveAttribute('data-transport', 'mcp');
     await user.hover(chip);
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Claude Code is connected via MCP. It is waiting for work.');
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('The agent is connected via MCP. It is waiting for work.');
     // the agent left: the chip forgets the transport (the server keeps the last one)
     act(() => useStore.setState({ server: makeServerState({ agent: { connected: false, waiting: false, name: 'Claude Code', transport: 'mcp' } }) }));
     expect(chip).toHaveTextContent('No agent');

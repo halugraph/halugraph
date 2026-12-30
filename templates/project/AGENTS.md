@@ -26,7 +26,8 @@ This file is the loop and its rules. The rest of the manual, for when you need i
 
 ## 1. Startup — do this now
 
-halugraph's MCP tools in your tool list (`mcp__halugraph__…`, `halugraph_…`)? Then do all of this with them (§13).
+halugraph's MCP tools in your tool list (`mcp__halugraph__…`, `halugraph_…`)? Then do all of this with them (§13),
+`hello` without a name.
 
 - [ ] `tools/cmd/halugraph-client hello --name "Claude Code"` (Codex: `--name Codex`; OpenCode: `--name OpenCode`) — registers you; prints the project and how to wait.
 - [ ] Read `agents/memory.md` (your long-term memory: project understanding, user preferences, decisions, lessons).
@@ -254,8 +255,8 @@ them to restart Codex here and trust it; no `ping --wait`. More: `process/agent-
 If your tool list has halugraph's MCP tools (Claude Code: `mcp__halugraph__…`; Codex: `mcp__halugraph`;
 OpenCode: `halugraph_…`), use them instead of the client — same events and rules, no shell timeouts:
 
-- `hello`, then THE LOOP with `wait_for_event`: it returns `{"type": "timeout"}` before your tool limit —
-  call it again at once. Never two `wait_for_event` calls at the same time.
+- `hello` without a name (halugraph knows your client), then THE LOOP with `wait_for_event`: it returns
+  `{"type": "timeout"}` before your tool limit — call it again at once. Never two `wait_for_event` calls at the same time.
 - Each client command but `ping` is a tool, its options the arguments (`status agent "Ready" --state idle` →
   `set_status {"key": "agent", "text": "Ready", "state": "idle"}`); shell pipelines keep the client. All
   tools: `tools/doc/halugraph-mcp.md`.

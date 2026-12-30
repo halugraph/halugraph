@@ -44,20 +44,19 @@ describe('wording', () => {
     expect(TRANSPORT_TEXT).toEqual({ mcp: 'via MCP', cli: 'via the command-line client' });
   });
 
-  it('a sentence per transport, with the agent name', () => {
-    expect(transportSentence('mcp', 'Claude Code')).toBe('Claude Code is connected via MCP.');
-    expect(transportSentence('cli', 'Codex')).toBe('Codex is connected via the command-line client.');
+  it('a sentence per transport, never a name', () => {
+    expect(transportSentence('mcp')).toBe('The agent is connected via MCP.');
+    expect(transportSentence('cli')).toBe('The agent is connected via the command-line client.');
   });
 
   it('explains both in plain words for artists (no protocol jargon beyond the name MCP)', () => {
-    const mcp = transportExplanation('mcp', 'Claude Code');
-    const cli = transportExplanation('cli', 'Codex');
-    expect(mcp).toMatch(/^Claude Code is connected via MCP/);
-    expect(cli).toMatch(/^Codex is connected via the command-line client/);
+    const mcp = transportExplanation('mcp');
+    const cli = transportExplanation('cli');
+    expect(mcp).toMatch(/^The agent is connected via MCP/);
+    expect(cli).toMatch(/^The agent is connected via the command-line client/);
     // what it means for the artist, not how it works
     expect(mcp).toMatch(/built into/i);
-    // (OpenCode) the three agents halugraph sets up MCP for
-    expect(mcp).toContain('built into Claude Code, Codex and OpenCode');
+    expect(mcp).not.toMatch(/Claude|Codex|OpenCode/);
     expect(mcp).toMatch(/reference pictures/);
     expect(cli).toContain('tools/cmd/halugraph-client');
     expect(cli).toMatch(/works just the same/i);
@@ -65,16 +64,6 @@ describe('wording', () => {
       expect(text).not.toMatch(/JSON|RPC|stdio|socket|protocol|HTTP/i);
       expect(text.length).toBeLessThan(260); // a tooltip, not a manual
     }
-  });
-
-  it('a blank or missing name reads "The agent"', () => {
-    expect(transportSentence('mcp', '')).toBe('The agent is connected via MCP.');
-    expect(transportSentence('mcp', '   ')).toBe('The agent is connected via MCP.');
-    expect(transportExplanation('cli', undefined)).toMatch(/^The agent is connected via the command-line client/);
-  });
-
-  it('keeps unicode names intact', () => {
-    expect(transportSentence('mcp', 'Fake MCP agent ✨')).toBe('Fake MCP agent ✨ is connected via MCP.');
   });
 });
 
@@ -108,8 +97,8 @@ describe('TransportNote', () => {
     expect(note).toHaveFocus(); // (MUI opens it on :focus-visible, which jsdom does not report — hover below)
     await user.hover(note);
     const tip = await screen.findByRole('tooltip', {}, { timeout: 2000 });
-    expect(tip).toHaveTextContent(transportExplanation('mcp', 'Codex'));
-    expect(note).toHaveAccessibleDescription(transportExplanation('mcp', 'Codex'));
+    expect(tip).toHaveTextContent(transportExplanation('mcp'));
+    expect(note).toHaveAccessibleDescription(transportExplanation('mcp'));
     expect(note).toHaveAccessibleName('Connected via MCP');
     await act(async () => {
       await user.unhover(note);

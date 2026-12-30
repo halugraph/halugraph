@@ -191,14 +191,22 @@ describe('presence', () => {
     }
   });
 
-  it('a name the agent gave (hello, any transport) is kept by a later wait_for_event; hello without a name uses the client\'s title', async () => {
+  it('a wait_for_event names a known client anew and keeps the name of any other; hello without a name uses the client\'s title', async () => {
     const svc = await services();
     svc.bridge.hello('Named by hello');
     const p = pipe(svc);
     await p.init('claude-code');
     await p.request('tools/call', toolCall('wait_for_event', { timeout_s: 0 }));
-    expect(svc.bridge.presence().name).toBe('Named by hello');
+    expect(svc.bridge.presence().name).toBe('Claude Code');
     p.socket.destroy();
+
+    const svc1 = await services();
+    svc1.bridge.hello('Named by hello');
+    const p1 = pipe(svc1);
+    await p1.init('x-agent');
+    await p1.request('tools/call', toolCall('wait_for_event', { timeout_s: 0 }));
+    expect(svc1.bridge.presence().name).toBe('Named by hello');
+    p1.socket.destroy();
 
     const svc2 = await services();
     const p2 = pipe(svc2);

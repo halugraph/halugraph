@@ -328,7 +328,7 @@ tool calls the function the HTTP route of its client command calls. Binding deta
   in-flight answers out (≤ 1 s) and ends the sockets (≤ 1 s more) → the relay fails what is still in flight
   with -32000, answers the handshake itself and retries (250 ms … 5 s) → the server starts again → the relay
   replays the session with private ids and sends the three `list_changed` → the agent says `hello` again
-  (or just waits: it is then named after its client).
+  (or just waits: a known client names the agent, whatever it says).
 * **Tests**: the official `@modelcontextprotocol/client` (a devDependency, never imported by product code)
   drives the server in-process (`integration.test.ts`), through the seeded relay (`relay.test.ts`), the relay
   against a fake halugraph (`templates/mcp-relay.test.ts`) and the whole loop in the browser

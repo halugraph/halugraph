@@ -168,7 +168,7 @@ it('in the full editor it goes on at the end of the panel, without a second laun
 it('an agent started by hand that went quiet: the launcher is behind a button, below the card', async () => {
   open({ log: [said], agent: { connected: false, waiting: false, name: 'Codex', lastSeen: '2026-12-29T12:00:00.000Z' } });
   goTo('chat-talk');
-  expect(card()).toHaveTextContent('Nothing heard from Codex for a while');
+  expect(card()).toHaveTextContent('Nothing heard from the agent for a while');
   expect(screen.queryByTestId('agent-launcher')).toBeNull();
   await press('Start it again');
   expect(screen.getAllByTestId('agent-launcher')).toHaveLength(1);

@@ -151,7 +151,7 @@ opencode --prompt "Read AGENTS.md and strictly follow it."
 ```
 
 The agent reads `AGENTS.md`, its manual in your project, and says hello. The card turns green
-(*Claude Code is connected*), and the agent waits for work: press **Compile** (`F5`) or write to it in
+(*Agent connected*), and the agent waits for work: press **Compile** (`F5`) or write to it in
 the Agent panel. The **first time** in a project, Claude Code and Codex ask you a question in their tab
 before they can connect; see [The first time: trust the folder](#the-first-time-trust-the-folder).
 

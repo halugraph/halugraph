@@ -136,7 +136,7 @@ describe('docs/user on MCP (M6)', () => {
     );
     expect(text).toContain(tips[0]);
     for (const p of DOC_PAGES) {
-      for (const m of plain(p.markdown).matchAll(/Claude Code is connected via [^.]*\.\s+It [^.]*\./g)) expect(tips, `${p.id}: ${m[0]}`).toContain(m[0]);
+      for (const m of plain(p.markdown).matchAll(/[Tt]he agent is connected via [^.]*\.\s+It [^.]*\./g)) expect(tips, `${p.id}: ${m[0]}`).toContain(m[0]);
     }
     // the status bar's tag
     expect(source('src/ui/layout/StatusBar.tsx')).toMatch(/>\s*MCP\s*<\/Box>/);
@@ -145,7 +145,7 @@ describe('docs/user on MCP (M6)', () => {
 
   it('editor.md: the menu bar chip and the status bar say how the agent is connected', () => {
     const editor = md('editor').markdown;
-    expect(plain(editor)).toContain(transportSentence('mcp', 'Claude Code'));
+    expect(plain(editor)).toContain(transportSentence('mcp'));
     expect(section(editor, /^Status bar$/)).toContain('**MCP** tag');
   });
 

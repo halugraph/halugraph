@@ -283,7 +283,7 @@ The status bar says *Waiting for agent…* or the progress does not move.
   or change asks for a build too. Say "do not build yet", or show the **Graph**: then it builds only when you ask.
 * **The agent "has been quiet for a while"** (simple view) — it may be asking for a permission in its terminal. Click
   **Open its terminal** and look.
-* **"Nothing heard from … for a while"** (simple view) — the agent does not run in a terminal of halugraph. If you started it in
+* **"Nothing heard from the agent for a while"** (simple view) — the agent does not run in a terminal of halugraph. If you started it in
   your own, look there: it may be asking for a permission. Otherwise press **Start it again**.
 * **"No AI has answered your last message"** — halugraph was stopped before an AI took it. Press **Send again**.
 * **The first compile** installs the build tools with npm and takes longer (and needs the internet).

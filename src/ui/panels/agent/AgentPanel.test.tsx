@@ -76,13 +76,13 @@ describe('AgentPanel — presence', () => {
     expect(screen.getByTestId('agent-connect-card')).toBeInTheDocument();
   });
 
-  it('waiting agent: ready, with name and last seen; no connect card', () => {
+  it('waiting agent: ready, with last seen and never the name; no connect card', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(0)) + 120_000);
     setServer({ agent: { connected: true, waiting: true, name: 'Fake agent ✨', lastSeen: at(0) } });
     renderPanel();
     const p = screen.getByTestId('agent-presence');
-    expect(p).toHaveTextContent('Fake agent ✨');
-    expect(p).toHaveTextContent(/ready/i);
+    expect(p).toHaveTextContent('Agent is ready');
+    expect(p).not.toHaveTextContent('Fake agent');
     expect(p).toHaveTextContent('2 min ago');
     expect(screen.queryByTestId('agent-connect-card')).toBeNull();
     expect(p).toHaveAttribute('data-presence', 'waiting');
@@ -165,7 +165,7 @@ describe('AgentPanel — presence', () => {
     setServer({ agent: { connected: true, waiting: true, name: 'Claude Code' } });
     renderPanel('light');
     expect(screen.queryByTestId('agent-transport')).toBeNull();
-    expect(screen.getByTestId('agent-presence')).toHaveTextContent('Claude Code is ready');
+    expect(screen.getByTestId('agent-presence')).toHaveTextContent('Agent is ready');
   });
 
   it('(M6) follows the presence live: MCP → dropped → back over the client', () => {
@@ -239,7 +239,7 @@ describe('AgentPanel — launcher (M5)', () => {
     renderPanel();
     expect(screen.queryByTestId('agent-launcher')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'How to connect' }));
-    expect(screen.getByTestId('launcher-connected-warning')).toHaveTextContent('Claude is already connected');
+    expect(screen.getByTestId('launcher-connected-warning')).toHaveTextContent('An agent is already connected');
   });
 
   it('*(auto start)* asked for while the agent that ended still counts as connected: the launcher shows, and goes once the new one is there', async () => {
@@ -558,11 +558,11 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
     setServer({ log: [requested], compiles: [makeCompile(ID, { graph: 'synth', state: 'queued', requestedAt: at(1) })] });
     const user = userEvent.setup();
     renderPanel();
-    act(() => setServer({ log: [requested, srv('hello', 20, 'Agent connected: Claude'), upd('u1', 21)], compiles: [running({ startedAt: at(21) })] }));
+    act(() => setServer({ log: [requested, srv('hello', 20, 'Agent connected'), upd('u1', 21)], compiles: [running({ startedAt: at(21) })] }));
     expect(children().map((el) => el.dataset.testid)).toEqual(['timeline-server', 'timeline-compile']);
     act(() =>
       setServer({
-        log: [requested, srv('hello', 20, 'Agent connected: Claude'), upd('u1', 21), log('m', 22, { source: 'user', text: 'make it red' }), upd('u2', 23)],
+        log: [requested, srv('hello', 20, 'Agent connected'), upd('u1', 21), log('m', 22, { source: 'user', text: 'make it red' }), upd('u2', 23)],
         compiles: [running({ startedAt: at(21) })],
       }),
     );
@@ -1042,7 +1042,7 @@ describe('AgentPanel — halugraph AI stopped OpenCode (spec §13.17)', () => {
     expect(screen.queryByTestId('agent-launcher')).toBeNull();
     const info = screen.getByTestId('agent-presence').parentElement as HTMLElement;
     const notice = within(info).getByTestId('ai-stopped');
-    expect(notice).toHaveTextContent(`OpenCode stopped: ${TEXT}`);
+    expect(notice).toHaveTextContent(`Agent stopped: ${TEXT}`);
     expect(within(notice).getByRole('button', { name: 'Use your own AI' })).toBeInTheDocument();
   });
 });

@@ -16,6 +16,7 @@ import { STACKED_BELOW, dockWidth } from '../layout/placement';
 import { showScreen } from '../layout/phone/shell';
 import { AGENT_LABEL, agentPlace, agentTerminals } from '../launcher/model';
 import { usePreviewUi } from '../panels/preview/previewState';
+import { AGENT_CONNECTED, NOTHING_HEARD } from '../state/selectors';
 import { notify } from '../state/ui';
 import { arrangementOf, isPhone, useView } from '../state/view';
 import type { StepContext, StepEnv, StepEvents, StoreView, TutorialStep } from './engine';
@@ -163,17 +164,17 @@ export const CHAT_STEPS: readonly ChatStep[] = [
       if (starting) return starting;
       if (!connected(server) && !launching && agentPlace(server?.agent, server?.terminals) === 'own')
         return {
-          title: `Nothing heard from ${server?.agent.name?.trim() || 'the AI'} for a while`,
+          title: NOTHING_HEARD,
           body: 'If it still runs in your own terminal, look there; otherwise start it again.',
           connect: 'Start it again',
         };
       if (!connected(server) && (launching || !reachable(server)))
-        return { title: 'The AI is not connected any more', body: 'Start it again to go on. Requests it has not picked up wait in the queue.', launcher: true };
+        return { title: 'The agent is not connected any more', body: 'Start it again to go on. Requests it has not picked up wait in the queue.', launcher: true };
       const last = server?.compiles[0];
       if (last?.state === 'failed' && !server?.log.some((l) => l.source === 'user' && last.finishedAt !== undefined && l.createdAt > last.finishedAt))
         return { title: 'This build failed', body: 'The compile card above says why. Ask the AI to fix it, or press **Compile** to try again.' };
       if (!userSpoke(server))
-        return { title: 'The AI is connected', body: `Tell it what to make. If ${BRAND.name} was restarted, a message that was still waiting is gone. Then send it again.` };
+        return { title: AGENT_CONNECTED, body: `Tell it what to make. If ${BRAND.name} was restarted, a message that was still waiting is gone. Then send it again.` };
       return chat && agentTerminals(server?.terminals).some((t) => t.running)
         ? {
             body: 'What it writes appears here. If it asks something here, answer in the chat. If it needs a permission, it asks in its terminal: the line below the message box opens that. When it starts to build, a compile card shows the progress. You can keep writing meanwhile.',

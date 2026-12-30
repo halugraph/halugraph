@@ -215,7 +215,7 @@ describe('the project’s view (chat first)', () => {
     expect(screen.getByTestId('view-announcer')).toHaveTextContent('Simple view');
   });
 
-  it('the toasts that need no status bar: an update that is ready, OpenCode stopped by halugraph AI', async () => {
+  it('the toasts that need no status bar: an update that is ready, the agent stopped by halugraph AI', async () => {
     resetUpdateNoticeForTests();
     resetAiStoppedForTests();
     saveView(ROOT, { view: 'simple', shown: [] }, 1);

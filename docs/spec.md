@@ -374,7 +374,7 @@ halugraph knows has §1–§12.
 | 10. Per-event checklist | d40f3a4 | the checklist |
 | 11. Windows | d40f3a4 | the Bash tool (Git Bash), the `.cmd`, exit code 127 |
 | 12. Codex | d40f3a4 | `hello --name Codex`; `wait --timeout 280`; keep polling the running session; the untrusted sandbox |
-| 13. MCP tools | 66ee004 (M6) | each agent's tool names; `hello` and `wait_for_event`; never two waits; the mapping; §9 |
+| 13. MCP tools | 66ee004 (M6) | each agent's tool names; `hello` without a name and `wait_for_event`; never two waits; the mapping; §9 |
 
 **The files of the manual.** Every one but `AGENTS.md` is under `process/`. That folder is in §7's ownership row
 ("halugraph template; read and follow"), in §13.15's agent-file list and in the template's docs checks.
@@ -1990,10 +1990,10 @@ fix every error until it prints nothing — the same command as compile.md Step 
 pendingEvents}`, where the instructions summarize the loop and anything already pending; *(tracked prompts)* and
 `conversation` with one more line, when entries are stored (§6.7).
 
-*(M5)* **How to wait depends on the agent** (`instructions.ts` `agentFamily`): the `hello` name decides —
+*(M5)* **How to wait depends on the agent** (`instructions.ts` `agentFamily`): the stored name decides (§6.4 *The name*) —
 whole words, any case: `claude` → Claude Code, `codex` → Codex, *(OpenCode)* `opencode` → OpenCode; none or
-more than one → unknown. A blank name keeps the previous one; the bridge remembers the name of the last
-`hello` for the `timeout` event. Claude Code is told step 2 =
+more than one → unknown. A blank name keeps the previous one; the bridge remembers each agent's last name
+for its `timeout` events. Claude Code is told step 2 =
 `tools/cmd/halugraph-client wait   (Bash tool timeout 600000 ms)`; *(OpenCode)* OpenCode
 `tools/cmd/halugraph-client wait   (bash tool timeout 600000 ms)` (its tool is called `bash`; the timeout
 event: “… (bash tool timeout 600000 ms)”); Codex `wait --timeout 280`, and when it comes back as “Process
@@ -2269,6 +2269,20 @@ their position; `state` defaults to `busy`, `progress` clamped to 0..1); the new
 500 log entries are kept. Nothing of the bridge (queue, dialogs, statuses, log) survives a server restart;
 *(tracked prompts)* the conversation does when the user stores it, as a record outside the bridge (§6.7).
 
+**The name** (`AgentPresence.name`) says which program the agent is. It is for diagnosis (the state, the brief §13.19) and picks the
+instructions for waiting (§6.2). The UI never shows it (§7.1). A model may copy a wrong name from an example, so the program's own word
+goes first:
+
+1. MCP: a `clientInfo.name` of a known CLI (§6.5 *Naming*), over the name in `hello`; also for a `wait_for_event`.
+2. The client: the CLI of the running agent terminal that `x-halugraph-terminal` names (§6.1), over `--name`. That terminal's shell
+   stays usable after the CLI ended, so a `hello` with another name than the first one from that terminal is another program and is
+   believed. (Not told apart: a second program that gives the same name as the first, or says the terminal's first `hello`.) A plain
+   shell, an agent outside halugraph's terminals and a client too old to send the header give no such word.
+3. Else the name in `hello`; else, over MCP, the client's `title` or `name`.
+
+With two agents at once the stored name is that of the one that said `hello` or waited last, like `transport`. Each consumer (§5.6)
+keeps its own name for its `timeout` events, so one agent never gets the other's way to wait.
+
 *(Graphs by default)* `LogEntry.changeId` ties the server's line about a graph change to its record (§5.5).
 
 *(Compile updates)* `LogEntry.compileId` ties a log line to a compile. The bridge keeps the compile the agent
@@ -2517,7 +2531,7 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
 
 | tool | does (like the client command) |
 |---|---|
-| `hello {name?}` | `hello` — project info + the loop instructions (in the MCP dialect, below); marks the agent connected with `transport:"mcp"`. Without a name the agent is named after its client (Presence, below). *(Tracked prompts)* With `conversation?`, the newest stored entries (§6.7) |
+| `hello {name?}` | `hello` — project info + the loop instructions (in the MCP dialect, below); marks the agent connected with `transport:"mcp"`. A known client names the agent itself; `name` counts only for others (Presence, below). *(Tracked prompts)* With `conversation?`, the newest stored entries (§6.7) |
 | `wait_for_event {timeout_s?}` | `wait` — blocks for the next event (below) |
 | `list_events` | `events` |
 | `ask_user {question, title?, choices?, input?, kind?, timeout_s?}` | `ask` (answered / cancelled / pending); no choices → a text field and “Submit” (`input:false` → a single “OK”), choices → buttons (+ a text field with `input:true`); default title “Question from the agent”; blocks like `wait_for_event`. *(Agent says)* `kind` `"ask"` (default) or `"say"` (= `--say`: no choices → a single “OK”, a text field only with `input:true`, default title “Message from the agent”) |
@@ -2631,7 +2645,7 @@ falls back to its client text). The compile text and the `hello` answer also car
 tools/cmd/halugraph-client command, call the matching halugraph tool instead (tools/doc/halugraph-mcp.md
 lists them).” The client texts are byte-for-byte unchanged (checked against a dump of the M5 output). A test
 proves every tool an MCP text names exists and accepts the arguments shown. The server log reads “Agent
-connected: <name> (MCP)”.
+connected (MCP)”, without the name (“Agent connected” for the client).
 
 **Resources and prompts.**
 
@@ -2682,12 +2696,11 @@ connected: <name> (MCP)”.
   quit: it is disconnected **at once**, not after the §6.4 90 s window (measured in the e2e: 0.1 s on Linux,
   0.4–0.9 s on Windows). Its next request (a tool call, `hello`, `wait`) connects it again. After a CLI
   `hello` / `wait` the 90 s window applies, as for any CLI agent.
-* Naming: `hello {name}` names the agent as over HTTP. `hello` without a name, and a `wait_for_event` while
-  the agent has no name yet (an agent resuming without `hello`, e.g. its relay reconnecting after a crash),
-  name it after its client (`clientInfo` from `initialize`): `claude-code` → “Claude Code”,
-  `codex-mcp-client` → “Codex”, *(OpenCode)* `opencode` → “OpenCode” (OpenCode sends no `title`; the panel
-  would otherwise say “opencode”), otherwise `clientInfo.title`, otherwise `clientInfo.name` (at most 100
-  characters). A wait never renames an agent that has a name.
+* Naming: the client's `clientInfo.name` (`initialize`) names a known CLI, whatever `hello {name}` says, and a `wait_for_event`
+  does too (an agent resuming without `hello`, e.g. its relay reconnecting after a crash): `claude-code` → “Claude Code”,
+  `codex-mcp-client` → “Codex”, *(OpenCode)* `opencode` → “OpenCode” (it sends no `title`). Any other
+  client: the name in `hello`, otherwise `clientInfo.title`, otherwise `clientInfo.name` (at most 100 characters); a wait of such a
+  client never renames an agent that has a name. The template's texts call `hello` without a name.
 
 **Project template.**
 
@@ -3096,7 +3109,7 @@ connected: <name> (MCP)”.
   `mcp-compile-loop.spec.ts` runs the loop once more as OpenCode (`startMcpAgent({client: 'opencode'})`:
   `clientInfo.name` `opencode`, the relay environment read from the seeded `opencode.json`, a late cancel
   after every result, the placeholder prompt fetch at start and between two waits, `hello` without a name):
-  connected *via MCP* as "OpenCode" (named from its `clientInfo`), the compile finishes, each message arrives
+  connected *via MCP*, stored as "OpenCode" (from its `clientInfo`), the compile finishes, each message arrives
   exactly once. `mcp-fake-agent.spec.ts` pins the fake's `--late-cancel` (never for a call still running),
   `--placeholder-prompts` and `--no-hello-name`.
 * Everything above runs on Linux and real Windows (named pipe, Windows Node, the Windows process table);
@@ -3696,7 +3709,7 @@ show while any status is `busy` or a compile is queued/running. They never block
   `part-preview`, `aria-pressed`) once available (§7.2) or shown; *(terminal button)* **Terminal** (`part-terminal`, the same
   look and tooltips) once there is a session (§11.1 *Hide*); **Save** once a graph is available or something is
   unsaved; **Compile** when the main graph has an App node, and a real node or a compile exists; the status bar's
-  connection items; **Full editor** (`view-full`). There is no status bar: `App` mounts the watches for *OpenCode stopped*
+  connection items; **Full editor** (`view-full`). There is no status bar: `App` mounts the watches for *Agent stopped*
   and *update ready*.
   * The words of these buttons go below 800 px, the word of Save below 480 px; the names stay.
   * What is wrong with the connection is in the bar; below 1024 px, and the long line after Stop halugraph always, on a line
@@ -3868,16 +3881,30 @@ spinner — the open tasks without a compile (the `compile` status shows the oth
 there is no spinner. The tooltip lists the titles, a blocked one with `(needs an answer)`, and the accessible name says how many need one; a click opens the Agent panel. `isBusy` (the busy indicator above)
 counts running tasks. Nothing is shown without such a task, or without `ServerState.tasks` (an older server).
 
+**The connected agent is called "agent"** (asked for: "it should just say "Agent connected" or something like that, not the
+backend"). Every text about it says so and never names the program, also with halugraph AI: chip, status bar, Agent panel, Welcome,
+the chat's line and guide, the launcher once connected, tooltips, log line, and what a user's own assistant is told (§13.19). One
+wording per state, from `state/selectors.ts` (`presenceLabel`, `presenceTitle`, `AGENT_CONNECTED`, `NOTHING_HEARD`):
+
+| state | label (chip, status bar) | title (Agent panel, Welcome, chat line) |
+|---|---|---|
+| waiting for work | Agent waiting | Agent is ready |
+| working | Agent connected | Agent is working |
+| none | No agent | No agent connected (Agent panel; Welcome shows the start card, the chat line *No AI connected yet*, §7.5) |
+
+A program's name stays where the user chooses or operates the program: the start card, *Start Claude Code*, installing, versions,
+signing in, a start in progress or failed, terminal tabs, and texts about what happens in such a terminal.
+
 *(M6)* **How the agent is connected** (`AgentPresence.transport`, §6.4) is shown only while an agent is
 connected; an absent value (an older server) or one outside `mcp` / `cli` shows nothing and keeps the M5
 wording (`src/ui/panels/agent/transport.tsx`: `shownTransport`, `transportSentence`, `transportExplanation`,
 `<TransportNote/>`):
 
 * menu bar **agent chip**: the label is unchanged; its tooltip becomes the transport sentence plus the
-  state — “Claude Code is connected via MCP. It is waiting for work.” or “… It is working; new requests
+  state — “The agent is connected via MCP. It is waiting for work.” or “… It is working; new requests
   wait in its queue.” (“via the command-line client” for `cli`) — and the chip carries `data-transport`;
 * status bar **agent item**: a tiny “MCP” tag after the presence for an MCP agent (none for the client) and
-  the tooltip “<name> is connected via MCP. [N events queued for the agent.] Click for the Agent panel.”;
+  the tooltip “The agent is connected via MCP. [N events queued for the agent.] Click for the Agent panel.”;
   the item carries `data-transport`;
 * Agent panel and Welcome: see §7.5.
 
@@ -4461,7 +4488,7 @@ per-node upload rows with cancel.
   *(M6)* The presence card of a connected agent has a subtle line **Connected via MCP** / **Connected via
   the command-line client** (an icon, a dotted underline; focusable, `role="note"`, test id
   `agent-transport` with `data-transport`) whose tooltip explains it in plain words (MCP: the tool
-  connection built into Claude Code, Codex and OpenCode, used directly; the client:
+  connection built into the agent, used directly; the client:
   `tools/cmd/halugraph-client` in its terminal — “That works just the same”). Hidden in the panel's
   narrow-and-short layout; nothing without a connected agent (§7.1).
   *(Compile updates)* Every compile with log lines (§6.4) is one **compile card** in the timeline (test id
@@ -4582,12 +4609,12 @@ per-node upload rows with cancel.
     is never hidden). Warnings and errors always show. A status with state `error` stands above the box, in the list
     *Errors*.
   * **The line below the box** (`agent-line`, `data-state`): `lost` *Not connected to halugraph* · `launching` *Starting
-    <agent>…* · `failed` · `quiet` · `none` *No AI connected yet*, with **Choose one** · `waiting` *<agent> is ready*, or the
-    sentence about background tasks · `working` *<agent> is working: <newest busy status>*. Then *N requests waiting*, and a
+    <agent>…* · `failed` · `quiet` · `none` *No AI connected yet*, with **Choose one** · `waiting` *Agent is ready*, or the
+    sentence about background tasks · `working` *Agent is working: <newest busy status>*. Then *N requests waiting*, and a
     menu with **Open its terminal** and **How to connect**. `quiet`: an agent with a running terminal that neither waits for
-    events nor sent anything for 60 s, also once it counts as not connected, and has no question open here: *<agent> has been
+    events nor sent anything for 60 s, also once it counts as not connected, and has no question open here: *The agent has been
     quiet for a while. It may be asking something in its terminal.*, with **Open its terminal**. The same state for an agent
-    that runs in no terminal of halugraph, once it counts as not connected and 60 s passed: *Nothing heard from <agent> for a
+    that runs in no terminal of halugraph, once it counts as not connected and 60 s passed: *Nothing heard from the agent for a
     while. If it still runs in your own terminal, look there; otherwise start it again.*, with **Start it again** (the launcher).
     `launching` also without a launch of this page, for a running terminal whose agent has not been heard since it was opened:
     *<agent> is starting. It may be asking something in its terminal.*, with **Open its terminal**.
@@ -4962,7 +4989,7 @@ shortcuts).
   writes) · `chat-compile` (on: a compile requested) · `chat-preview` · `chat-panels` (**Open the full editor**, **Stay in the simple
   view**). A step of the first three that is already met is skipped, also by Back.
 * **What the first cards say depends on the agent.** Its terminal runs and it has not said hello: *<agent> is starting*, with the
-  launcher behind **Choose another AI**. Started by hand and not heard any more: *Nothing heard from <agent> for a while*, never that
+  launcher behind **Choose another AI**. Started by hand and not heard any more: *Nothing heard from the agent for a while*, never that
   it is gone, with the launcher behind **Start it again**. The card names the line below the box only while an agent's terminal
   runs. After a failed build, a message newer than its end is with the AI again. `chat-compile` with no agent connected and none in a
   terminal: *No AI is connected, so a build would wait. Choose one first.*, with the launcher; a compile request does not go on
@@ -6142,7 +6169,8 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   With `firstPrompt: false` (no model set up) the `starting` progress reads `OPENCODE_TYPE_PROMPT` (“OpenCode
   started without the first prompt. Set up a model in it (type /connect), then type:”) with the prompt and a
   copy button, and the 25 s hint repeats it.
-* **Already connected**: a warning (a second agent would compete for the same work) and *Start another …*.
+* **Connected**: the progress says *Agent connected*.
+* **Already connected**: a warning (*An agent is already connected.* A second agent would compete for the same work) and *Start another …*.
   A running agent terminal without a connected agent (e.g. after a reload) is offered with **Open its
   terminal**; the one-click paths (status bar, Do it for me) show that tab instead of starting a second
   agent. The Agent panel's presence card and Welcome's connected box have **Open its terminal** (only for a
@@ -6217,7 +6245,7 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   (`sandbox_mode = "workspace-write"`, `approval_policy = "on-request"`, `network_access = false`, `[features]
   omit_skill_descriptions = false` — *Skills*, below; its comments explain the trust question and the fallback). `_codex/` maps to `.codex/` (§2.1). Both load only
   after the user trusts the folder in Codex's first-run question. Measured: trusted → `sandbox:
-  workspace-write`, `hello` / `notify` succeed, the Agent panel shows Codex connected; trusted without the
+  workspace-write`, `hello` / `notify` succeed, the Agent panel shows the agent connected; trusted without the
   rules file → the client is blocked; untrusted → `sandbox: read-only`. Without trust, the documented
   fallback is `codex -s workspace-write -c sandbox_workspace_write.network_access=true "…"` (opens the
   network to every command — never the default). All of this measured again with 0.180.0 (2026-12-30): the same.
@@ -14946,7 +14974,7 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
     **Hide** (in the Agent panel, whose info column scrolls, the buttons stand above the note). Hide remembers halugraph AI for the project, as Start does, but no model; the next notice is without the note. **Use my own AI** writes the choice, ends the terminal
     and opens the launcher on Claude Code (else Codex, else OpenCode with Your own AI); requests the agent has not taken stay in the queue for the next one, and the text in
     the message box stays. It is also in the agent's menu below the chat and in the presence card while halugraph AI runs. On a site
-    that offers nothing else (§13.18) it is **Stop it**. With a problem the "OpenCode stopped" notice stands instead.
+    that offers nothing else (§13.18) it is **Stop it**. With a problem the "Agent stopped" notice stands instead.
   * *What it costs.* One start is about five model requests (hello, the memory files, the status, the first wait; counted from the manual's
     steps, not measured), plus OpenCode's own for a session title. After that a waiting agent would cost one request whenever
     `wait_for_event` times out (540 s): while nobody has used the session, the wait is held instead (§6.5). It does not keep the
@@ -14957,7 +14985,7 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
 * **When halugraph AI stops OpenCode** (a 403 ends the turn; OpenCode stays, so its MCP pipe keeps the agent
   connected): while a terminal with `ai: 'halugraph'` runs, the UI asks `/me` every 60 s (`AI_ME_POLL_MS`). When
   `me.ai.problem` appears, or a `lastError` newer than the terminal's start and the last dismissal, it shows a toast and
-  a notice in the Agent panel, "OpenCode stopped: <text>", with **Open terminal**, **Cancel compile** (while a compile is
+  a notice in the Agent panel, "Agent stopped: <text>", with **Open terminal**, **Cancel compile** (while a compile is
   queued or running) and **Use your own AI** (closes the halugraph AI terminal without asking, then starts OpenCode
   with the artist's own model; the notice then says "Compile again once your own AI is connected." until **Hide**). The
   toast shows once per notice; the notice sits in the Agent panel's info column below the presence card, also while the
