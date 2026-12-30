@@ -15,8 +15,8 @@
 > Published sites on `halugraph.cc` (§13.13), project archives (§13.15) and the network caps are live since
 > **0.1.0-3f75389** (2026-10-03). Featured works (§13.16) are live since **0.1.0-ff92939** (2026-10-09); nothing
 > is pinned yet, so `https://halugraph.cc/` still redirects. *(halugraph AI)* halugraph AI (§13.17: Gemini for
-> OpenCode in the workspaces, paid for by the site, through its own service) is implemented and tested on a
-> development machine against a fake Gemini; its first deployment is pending. The opt-in Docker / loop / network suites are still
+> OpenCode in the workspaces, paid for by the site, through its own service) is on at halugraph.com;
+> development and tests use a fake Gemini. The opt-in Docker / loop / network suites are still
 > to come (§13.11), and §13.12's facts are not recorded yet. Some tables and texts are **parsed by tests** (§2.3,
 > §3.4, §4, §4.3, §6.1, §6.2, §6.5 — see §9.1): keep their shape.
 > *(installers)* Desktop packages (§14: a Windows installer, a one-line install for Linux and macOS, a desktop
@@ -66,7 +66,7 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
   .claude/skills/hlg-*/SKILL.md  # (plugins) halugraph's own skills for the agent: eight, Claude Code and OpenCode
                               #   read them here (§2.1, §8)
   .codex/config.toml          # (M5) Codex: workspace-write sandbox, on-request approvals, network off (§11.7);
-                              #   (M6) [mcp_servers.halugraph] (§6.5)
+                              #   (M6) [mcp_servers.halugraph] (§6.5); skills with their descriptions (§11.7)
   .codex/rules/halugraph.rules  # (M5) Codex: run tools/cmd/halugraph-client outside its sandbox (§11.7)
   .codex/skills/hlg-*/SKILL.md  # (plugins) the same skills, byte for byte, where Codex reads them (§11.7)
   opencode.json               # (OpenCode) OpenCode: halugraph's MCP server, the shell, permissions like
@@ -182,7 +182,7 @@ so a project created on Windows has an executable client when cloned on Linux / 
   `codex execpolicy check` is not denied; a `Read` of example-skills' files ("… denied by your permission
   settings") and a `cat` of them ("Permission to use Bash with command cat … has been denied") are refused too. An
   untrusted `-p` session ignores the project's allow rules (its deny rules still hold), so the procedures' commands
-  run without a question once the folder is trusted.
+  run without a question once the folder is trusted. Re-measured with 2.1.358 (2026-12-30): the same 33 refusals.
   **What they do not do:** they are a guard rail for the usual spellings, not a sandbox — a command that hides
   the install (an environment prefix, a script run with `node`) is not caught. §8 is the rule; `check.mjs` (§8)
   and the `compile/done` scan (§5) check the result. They are `Bash` and `Read` rules only: PowerShell allows only
@@ -228,8 +228,11 @@ so a project created on Windows has an executable client when cloned on Linux / 
       (`frontend-design:frontend-design` and the twelve `example-skills:…`) and the eight `hlg-` skills in its first
       request; without the variable, none of the plugin skills;
     * in the session in which Claude Code clones a missing marketplace (a computer that never had it): from that
-      session's second turn;
+      session's second turn (2.1.287; not measured again since 2.1.349, whose release notes say that an interactive
+      session no longer loads plugins that are not installed from such a project);
     * after the user's own `claude plugin install <id>` (any scope).
+
+    Re-measured with 2.1.358 (2026-12-30): the first case, `-p` and interactive, with the marketplaces on the computer.
 
     Outside halugraph's terminals, without an install, the plugins do not load; nothing else changes. Setting the
     variable in the project's `.claude/settings.json` `env` does not work (applied too late; measured). Plugins
@@ -240,7 +243,8 @@ so a project created on Windows has an executable client when cloned on Linux / 
     marketplaces into it before the seed (§13.4 *What sessions do*): `frontend-design` and eleven of the twelve
     example skills — `doc-coauthoring`, which carries no licence, is not in the image —, at the catalogue's commits,
     from the first request of a new workspace's first session (measured in `-p` sessions with 2.1.287 and 2.1.294,
-    the older home offline with 2.1.287 on an earlier seed; the interactive first session is a fact to measure on
+    the older home offline with 2.1.287 on an earlier seed; with 2.1.358, the image's, also in an interactive session in
+    a halugraph terminal, on x64 and offline; the interactive first session is still a fact to measure on
     ornio, §13.12).
   * **The criteria for a default plugin.** Skills only: no hooks, no MCP or LSP server (an MCP tool outside the
     allow list would stop a compile at a question in a tab the artist does not watch), no commands or agents, no
@@ -265,7 +269,8 @@ so a project created on Windows has an executable client when cloned on Linux / 
   **two byte-identical copies**: `_claude/skills/` → `.claude/skills/` (read by Claude Code and OpenCode) and
   `_codex/skills/` → `.codex/skills/` (read by Codex). No folder reaches all three agents (measured: Claude Code
   reads only `.claude/skills/`; Codex 0.160.0 reads `.codex/skills/` and `.agents/skills/`, never `.claude/`;
-  OpenCode 1.18.34 reads `.claude/skills/` and `.agents/skills/`, never `.codex/`), and symbolic links are not an
+  OpenCode 1.18.34 reads `.claude/skills/` and `.agents/skills/`, never `.codex/`; the same with 2.1.358, 0.180.0 and
+  1.19.6), and symbolic links are not an
   option on Windows checkouts and archives. With these two folders each agent lists each skill exactly once,
   and both folders are agent folders (§13.15, AGENTS.md §7). The rules of a skill file:
   * frontmatter of exactly two keys, `name` (= its folder name, `hlg-` + lowercase words joined by `-`) and a
@@ -397,7 +402,8 @@ re-read line says "Re-read `AGENTS.md` (and your notes)".
 
   A compaction inside a running session is documented but not measured. Re-measured with 2.1.294 on 2026-10-08
   (`manual-load.test.ts`, in a bwrap network namespace): the same four requests, each with `AGENTS.md` and only
-  Claude Code's notes.
+  Claude Code's notes. Re-measured with 2.1.358 on 2026-12-30: the same, on loopback; the main request also in a
+  network namespace. 2.1.358 loads no `CLAUDE.md` from a folder that lies in a Claude Code session's scratchpad.
 * **OpenCode** adds the files listed in `instructions` to the system prompt of every request, after `AGENTS.md`,
   and ignores a missing file. Measured: the main request, the `general` subagent's request, and the request after
   the subagent returned.
@@ -2534,8 +2540,9 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
   speaking. The project template therefore sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` (below), and AGENTS.md §2
   (*(manual split)*; §13 in older projects) says what to do if a call still comes back "moved to the background"
   (end the turn; treat the task notification as the event) — one rule for every wait that comes back unfinished.
-  Codex cuts a tool call after `tool_timeout_sec` (default 300 s), sends no cancel, and does not send progress
-  tokens. *(OpenCode)* OpenCode cuts a call after its per-server `timeout` (`opencode.json` `mcp.halugraph.timeout`,
+  Codex cuts a tool call after `tool_timeout_sec` (default 300 s, also in 0.180.0). It sends a `progressToken`; whether
+  progress extends that time was not measured, so the caps do not count on it. 0.160.0 and older send no cancel then, 0.180.0
+  sends `notifications/cancelled` (both measured). *(OpenCode)* OpenCode cuts a call after its per-server `timeout` (`opencode.json` `mcp.halugraph.timeout`,
   milliseconds), else `experimental.mcp_timeout`, else the MCP SDK's 60 s; it always sends a `progressToken`, and
   every progress notification restarts that timer (no overall maximum: a 545 s call with progress every 15 s
   completed under the 60 s default, measured). On its timeout it sends `notifications/cancelled` (so the wait is
@@ -2584,8 +2591,8 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
 * **Superseded calls — a connection blocks in one call at a time.** Every `wait_for_event` (a `timeout_s: 0`
   poll too: it takes the queued event) and every `ask_user` / `show_dialog` / `dialog_wait` that waits
   supersedes the call still blocked on the **same connection**, whatever its tool. An agent makes its calls
-  one after another, so that call was given up: Codex drops a call at its `tool_timeout_sec` without
-  `notifications/cancelled`, and before this rule (found by the docs check, 2026-10-01, with a raw relay on
+  one after another, so that call was given up: Codex (0.160.0 and older) drops a call at its `tool_timeout_sec`
+  without `notifications/cancelled`, and before this rule (found by the docs check, 2026-10-01, with a raw relay on
   Linux and Windows) the abandoned call stayed the oldest live waiter and took the next event or dialog
   answer, which the agent never saw. The old call is withdrawn exactly like a cancel — an event that
   resolved into it at that moment goes back to the front of the queue, an answer that did becomes the
@@ -2601,7 +2608,7 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
   Inherent micro-window: when a held event, a newer event and the superseding call land in one synchronous
   run, the newer event is handed out first — each still exactly once, only their order swapped (a cancel at
   that moment has the same window).
-* Known gap (Codex): the cap is only as good as the limit the relay reports. When `.codex/config.toml`'s
+* Known gap (Codex 0.160.0 and older; 0.180.0 cancels the call, so its event goes back to the queue): the cap is only as good as the limit the relay reports. When `.codex/config.toml`'s
   `tool_timeout_sec` is below the cap derived from its `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` (the two numbers no
   longer match), Codex gives up on a blocking call that halugraph still holds, without a cancel. Its next
   call supersedes it (above), but an event or answer that arrives **between** Codex giving up and that next
@@ -2720,7 +2727,8 @@ connected: <name> (MCP)”.
     table to the relay).
 
   Codex runs MCP servers outside its sandbox, so the relay needs no rules exception (the CLI client still
-  does).
+  does). Codex 0.180.0 sends `server/discover` before `initialize`; halugraph and the relay answer -32601 and it goes
+  on with `initialize` (measured).
 * *(OpenCode)* `opencode.json` (seeded verbatim from `templates/project/opencode.json`; `templates/opencode.test.ts`
   requires the seeded file to equal this literal, key order included — OpenCode applies the **last** matching
   permission rule, and per-agent rules after the project's):
@@ -3094,7 +3102,8 @@ connected: <name> (MCP)”.
 * Everything above runs on Linux and real Windows (named pipe, Windows Node, the Windows process table);
   the opt-in CLI checks ran with Claude Code 2.1.286 / Codex 0.159.3 on Linux and Claude Code 2.1.76 /
   Codex 0.159.3 on Windows; *(OpenCode)* `HALUGRAPH_TEST_OPENCODE` with OpenCode 1.18.34 on Linux and
-  1.18.34 on Windows 11 (npm's `opencode.cmd`; 42 of 42).
+  1.18.34 on Windows 11 (npm's `opencode.cmd`; 42 of 42). On 2026-12-30 again on Linux with Claude Code 2.1.358,
+  Codex 0.180.0 and OpenCode 1.19.6; not on Windows.
 * Not automated yet: a real-model smoke test with Claude Code, Codex and *(OpenCode)* OpenCode (M8) — whether
   the agents keep the `wait_for_event` loop going and follow the "moved to the background" rule.
 
@@ -5768,8 +5777,8 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   PowerShell, §10).
   *(plugins)* That variable makes Claude Code load the project's enabled plugins when it starts, without a
   separate install (§2.1; it waits for the copy from a marketplace already on the computer, and does not wait for
-  a missing marketplace, measured offline and online with 2.1.287; re-measured offline with 2.1.294, `-p` and
-  interactive). It changes nothing for Codex, OpenCode or a shell (`terminalEnv`, a test on both platforms).
+  a missing marketplace, measured offline and online with 2.1.287; re-measured offline with 2.1.294 and 2.1.358, `-p`
+  and interactive). It changes nothing for Codex, OpenCode or a shell (`terminalEnv`, a test on both platforms).
 * **Ids** are `t<n>-<6 hex>` (`TerminalInfo.id` is opaque), never reused across server starts, so a stale
   tab cannot reattach to another session after a restart. The pid is read lazily (node-pty 1.2-beta reports
   0 right after spawn).
@@ -6002,7 +6011,7 @@ error 193, *not a valid Win32 application*, *cannot execute the specified progra
 for 193 in versions that map it; not observed). The same texts came from a real `npm i -g --ignore-scripts
 opencode-ai@1.18.34` (Windows PowerShell through `opencode.cmd` prints cmd.exe's text; Git Bash through npm's sh
 shim runs the placeholder as a script and prints its text — neither is the probe's way). `OPENCODE_CHECKED_VERSIONS` lists the versions the opt-in suite (§6.5) passed with
-(1.18.34 now); a version below its oldest entry is current but gets the hint `opencodeOlderHint(v)` — OpenCode
+(now 1.18.34, on Linux and Windows, and 1.19.6, on Linux only so far); a version below its oldest entry is current but gets the hint `opencodeOlderHint(v)` — OpenCode
 ignores settings it does not know, so an old one may silently lack halugraph's tools or permissions; the
 version alone never blocks. A newer version than any checked one gets no hint (the recurring opt-in run, §6.5,
 watches). *(review)* **A preview build** — OpenCode versions them `0.0.0-<channel>-<YYYYMMDDHHMM>`
@@ -6135,10 +6144,13 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   *running* agent terminal).
 * **Trust questions** (answered once, in the terminal tab; the notes under Start, in the progress and in
   tutorial step 10 say so and that it is safe — it is the artist's own project): Claude Code asks
-  *Accessing workspace … Quick safety check* — choose **Yes, I trust this folder** *with the arrow keys*
-  (which answer comes first depends on the version, seen in a halugraph terminal: Claude Code 2.1.285 on
-  Linux lists *No, exit* first and selected — Enter alone quits —, 2.1.76 on Windows lists *1. Yes, I trust
-  this folder* first and selected; so the notes always say to select Yes with the arrow keys); Codex asks *Trust this folder?* — **1. Trust and continue** (this loads `.codex/`). An agent CLI
+  *Trust this folder?* (2.1.358; older versions: *Accessing workspace … Quick safety check*) — choose **Yes, I trust
+  this folder** *with the arrow keys*
+  (which answer comes first depends on the version, seen in a halugraph terminal: Claude Code 2.1.285 and 2.1.358 on
+  Linux list *No, exit* first and selected — Enter alone quits —, 2.1.76 on Windows lists *1. Yes, I trust
+  this folder* first and selected; so the notes always say to select Yes with the arrow keys). 2.1.358 no longer lists
+  what the project's settings allow, so for an imported project halugraph's own note (§13.15 *Agent files*) is the only
+  place that names those files; Codex asks *Trust this folder?* — **1. Trust and continue** (this loads `.codex/`). An agent CLI
   that exits while its login shell stays (*No, exit*) is invisible to the UI; the 25 s hint covers it.
   *(OpenCode)* OpenCode asks nothing: it loads `opencode.json` and starts its MCP server at once. Its note
   (same slot: under Start, in the progress and in tutorial step 10) is about the **model** instead:
@@ -6197,13 +6209,13 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   and the `.cmd` / backslash forms, each with inline match / not_match examples — `codex execpolicy check`
   accepts them and enforces the examples, `templates/codex.test.ts` with `HALUGRAPH_TEST_CODEX`), so Codex
   runs exactly the client outside the sandbox without asking, and `.codex/config.toml`
-  (`sandbox_mode = "workspace-write"`, `approval_policy = "on-request"`, `network_access = false`; its
-  comments explain the trust question and the fallback). `_codex/` maps to `.codex/` (§2.1). Both load only
+  (`sandbox_mode = "workspace-write"`, `approval_policy = "on-request"`, `network_access = false`, `[features]
+  omit_skill_descriptions = false` — *Skills*, below; its comments explain the trust question and the fallback). `_codex/` maps to `.codex/` (§2.1). Both load only
   after the user trusts the folder in Codex's first-run question. Measured: trusted → `sandbox:
   workspace-write`, `hello` / `notify` succeed, the Agent panel shows Codex connected; trusted without the
   rules file → the client is blocked; untrusted → `sandbox: read-only`. Without trust, the documented
   fallback is `codex -s workspace-write -c sandbox_workspace_write.network_access=true "…"` (opens the
-  network to every command — never the default).
+  network to every command — never the default). All of this measured again with 0.180.0 (2026-12-30): the same.
 * **The client inside the sandbox** (`CODEX_SANDBOX_NETWORK_DISABLED=1`, which Codex sets): every
   "halugraph not running" conclusion becomes exit **2** `cannot reach halugraph from inside the Codex
   sandbox (<reason>)` with a trust-the-folder hint, and `ping --wait` stops at once (it used to say
@@ -6225,6 +6237,16 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   Codex has no `enabledPlugins`; Claude Code's plugins never reach it, and §8's rules apply to any skill it has
   (its built-in `imagegen` among them). A project cannot turn off a Codex skill (`[[skills.config]]` works only in
   the user's `config.toml`).
+  **0.180.0 leaves the descriptions out** (measured; 0.160.0 does not): its feature `omit_skill_descriptions`, on by
+  default, lists a skill by name and file only, so the model does not see when to use it. The template's
+  `.codex/config.toml` turns it off, which works once the folder is trusted; in an untrusted folder the names alone are
+  listed. Codex 0.159.3 and 0.160.0 load the file with that key without an error. On halugraph.com the image's
+  `/etc/codex/config.toml` (§13.4) does the same for projects made earlier; on a computer such a project keeps its file,
+  and the user can add the two lines.
+* **The background daemon.** `codex` starts one (0.160.0 and 0.180.0, measured): a copy of itself in
+  `~/.codex/packages/` (over 400 MB), which runs the session and outlives the terminal with halugraph's relay. A home
+  first used with 0.160.0 kept that copy under 0.180.0. The workspace image turns it off (§13.4); a user's own computer
+  keeps Codex's default.
 
 ### 11.8 Measured platform facts
 
@@ -6356,7 +6378,9 @@ Windows Playwright run from the steward's pass the same day):
 
 Verified with `opencode-ai` 1.18.34 on Linux (the source at its tag, the real binary against a stub MCP server
 and a fake OpenAI-compatible model, its TUI in a PTY, `opencode debug config` / `debug agent` for the permission
-rules) and on Windows 11 (the *Windows* bullet below); no real model, no account. OpenCode is
+rules) and on Windows 11 (the *Windows* bullet below); no real model, no account. Checked again with 1.19.6 on Linux
+(2026-12-30): the opt-in suites pass, and the matcher, the permission module, the shell tool and the retry rule are
+unchanged in its source. OpenCode is
 <https://opencode.ai> (repository `anomalyco/opencode`, formerly `sst/opencode`; npm `opencode-ai`; one native
 executable per platform, installed by the package's install script). It is not the archived Go `opencode` (`opencode-ai/opencode`, continued as Charm's Crush), whose
 `--version` prints `0.0.x` (§11.6: outdated).
@@ -6369,7 +6393,8 @@ executable per platform, installed by the package's install script). It is not t
   It never reads `.mcp.json`, `.claude/settings.json` (so no `enabledPlugins` — Claude Code's plugins never reach
   it, §2.1 — and its deny rules only as far as `opencode.json` repeats them: the `Bash` ones, §6.5) or
   `.codex/`. *(plugins)* It does read skills from `.claude/skills/` and `.agents/skills/` up to the worktree,
-  `.opencode/skill(s)/`, `~/.claude/skills/` and its `skills.paths` key (measured with 1.18.34): it lists the
+  `.opencode/skill(s)/`, `~/.claude/skills/` and its `skills.paths` key (measured with 1.18.34; the template's skills
+  again with 1.19.6): it lists the
   template's skills from `.claude/skills/`, once each, and loads one with its
   `skill` tool, which `opencode.json`'s defaults allow (`permission.skill` could hide skills; the template sets
   none). `OPENCODE_DISABLE_CLAUDE_CODE=1` or `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1` in the user's environment hides
@@ -7005,7 +7030,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `users {list,revoke,rebind,retire}`, `users {passwd,delete}` and `cdkeys {create,list,revoke}` (§13.3 Sign-up with a CD-Key), `workspaces {list,stop,stop-all}`, `volume {check,shrink}`,
   `audit verify`, `dev` (§13.11), *(installers)* `downloads --check <dir> [--release <R>]` (§13.9), *(brands)*
   `brand check <dir> [--strict] [--json]` (§13.18), *(halugraph AI)*
-  `ai-broker` (the broker, §13.17) and `ai usage [--day <YYYY-MM-DD>] [--json]` (read-only, root). Every subcommand
+  `ai-broker` (the broker, §13.17), `ai usage [--day <YYYY-MM-DD>] [--json]` (read-only, root)
+  and `ai preflight --key-file <file>` (asks Google whether the configured models work, §13.17). Every subcommand
   takes `--config <cloud.yaml>` (default `/etc/halugraph/cloud.yaml`; *(halugraph AI)* `ai-broker`'s default is its
   credential copy, `$CREDENTIALS_DIRECTORY/cloud.yaml`) except `workspace`, `project-server`, *(installers)*
   `downloads` and *(brands)* `brand`.
@@ -7129,10 +7155,14 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 
   | verb | request | answer |
   |---|---|---|
-  | `hello` | `{}` | `{protocol: 1, version, state: {on: true} \| {on: false, reason}, model, day}` |
+  | `hello` | `{}` | `{protocol: 1, version, state: {on: true} \| {on: false, reason}, model, models?: string[], day}` |
   | `sync` | `{workspaces: [{userId, login, seq, aiKey, budgetMicroUsd}] (≤ 10 000), ackEvents?}` | `{events: AiEvent[] (≤ 500, seq > ackEvents), listening: [{userId, ok, why?}]}` |
-  | `user` | `{userId, budgetMicroUsd}` | `{usedMicroUsd, reservedMicroUsd, requests, problem?: {code: budget-user \| budget-total \| off, text}, lastError?: {code, text, at}}` |
-  | `overview` | `{}` | `{state, model, day, totalBudgetMicroUsd, usedMicroUsd, reservedMicroUsd, requests, users, chargedAsReserved: {requests, microUsd}, estimateBelowActual, upstreamProblem?: {at, text}, rows: [{userId, usedMicroUsd, requests, listening}]}` |
+  | `user` | `{userId, budgetMicroUsd}` | `{usedMicroUsd, reservedMicroUsd, requests, problem?: {code: budget-user \| budget-total \| off, text}, blocked?: [{model, by: user \| total}], lastError?: {code, text, at}}` |
+  | `overview` | `{}` | `{state, model, models?: [{model, thinking, microUsd, requests}] (≤ 16), day, totalBudgetMicroUsd, usedMicroUsd, reservedMicroUsd, requests, users, chargedAsReserved: {requests, microUsd}, estimateBelowActual, upstreamProblem?: {at, text}, rows: [{userId, usedMicroUsd, requests, listening}]}` |
+
+  `model` is the day's default model. `hello.models` are the ones offered today, `model` first (1 to 4, none twice; absent when none is).
+  `overview.models` has the use of each model today: the offered ones, then others that were used. `user.blocked` names the offered models whose
+  smallest reservation no longer fits, while a cheaper one may still work. An older broker sends none of the three.
 
   Every field is checked on both sides (`parseControlRequest`, `parseControlAnswer`): safe integers ≥ 0, `aiKey` 43
   base64url characters, `login` per `LOGIN_RE`, texts ≤ 500 characters without control characters, arrays bounded,
@@ -7724,7 +7754,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     `deploy/workspace/versions.env`): Ubuntu 24.04 by digest, Node 22 from nodejs.org (checksum-verified),
     git, python3 + venv, build-essential, ripgrep, `claude`, `codex` and *(OpenCode)* `opencode` (npm
     `opencode-ai`, `OPENCODE_VERSION`; its install script must run — it picks the platform's native binary, about
-    185 MB on arm64 — and the build checks `opencode --version` prints exactly the pin, run with a throw-away
+    213 MB on arm64 — and the build checks `opencode --version` prints exactly the pin, run with a throw-away
     `HOME`; the pin must be one of `OPENCODE_CHECKED_VERSIONS`, a test — so a pin bump needs a passing opt-in run
     first) at pinned versions, Playwright
     (`@playwright/test` at `PLAYWRIGHT_VERSION`, globally, with Chromium, Firefox and WebKit and their system
@@ -7737,7 +7767,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     the build fails when one is missing; Chromium gets `--no-sandbox`, because a workspace has no user namespaces
     and the container is the sandbox; nothing is linked into `~/.cache/ms-playwright`, nothing is written into
     the home; the smoke container of `release.sh` runs `chromium --version` and `firefox --version`), *(plugins)*
-    Claude Code's plugin seed `/opt/claude-plugins` with its own `ENV` (below), halugraph's
+    Claude Code's plugin seed `/opt/claude-plugins` with its own `ENV` (below), Codex's system settings
+    `/etc/codex/config.toml` (below), halugraph's
     `bin/` + `dist/` + `templates/project/` at `/opt/halugraph` (`halugraph init` finds the template above
     `dist/server`); `ENV DISABLE_AUTOUPDATER=1 OPENCODE_DISABLE_AUTOUPDATE=1
     NPM_CONFIG_PREFIX=/home/artist/.local PATH=/home/artist/.local/bin:…`, so `npm i -g` works into the user's
@@ -7746,6 +7777,13 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     itself anyway — its install-method check finds no `opencode-ai` under the user's npm prefix and gives up —,
     but an OpenCode a user installs with `npm i -g` into `~/.local` would.) Built natively on the host (arm64 on
     ornio), never pulled from a registry.
+  * **Codex's system settings** (`deploy/workspace/codex-config.toml` → `/etc/codex/config.toml`; the user's and a
+    trusted project's own settings win over them): `[features]` with `daemon_auto_start = false` and
+    `omit_skill_descriptions = false`. Without the first, a home that had run 0.160.0 did not get the image's 0.180.0:
+    its sessions ran on the copy in `~/.codex/packages/`. With it, on the same home, the image's own
+    Codex ran, and nothing of it was left after the terminal closed (measured on x64, offline). The old copy stays in
+    the home, unused. The second is §11.7 *Skills*. An opt-in test asks the real Codex at every pin bump whether it still
+    knows both names (`HALUGRAPH_TEST_CODEX`, `workspaceImage.test.ts`).
   * The first start seeds an empty home (*(plugins)* one that holds nothing but ext4's `lost+found`, as every new
     volume's root does, counts as empty): `/etc/skel` and `~/.gitconfig` with `user.name` (GitHub name or login) and
     `user.email`: `<id>+<login>@users.noreply.github.com` for a GitHub user, `<login>@<public host>` for a password user
@@ -7934,7 +7972,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
       theme-factory's `theme-showcase.pdf` with its embedded fonts and web-artifacts-builder's
       `scripts/shadcn-components.tar.gz`, shadcn/ui's component sources (MIT upstream) without the MIT notice — is left
       out for that reason (above).
-    * **What sessions do** (measured with 2.1.287 — the image's Claude Code — and 2.1.294, in a project `halugraph
+    * **What sessions do** (measured with 2.1.287 and 2.1.294, in a project `halugraph
       init` made, offline in an empty network namespace unless said otherwise, the model a local stub, the seed
       read-only, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` like every measured session — a workspace does not
       set it):
@@ -7945,7 +7983,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
         skills and two `builtin` plugins of its own besides. Afterwards `~/.claude/plugins` holds only
         `known_marketplaces.json`, equal to the skeleton's as JSON, and an empty `installed_plugins.json` (no `cache/`,
         no `marketplaces/`; the home is about 171 KB). Claude Code never writes into the seed and runs no git in it.
-        2.1.294 does the same on its own seed and on the 2.1.287-built one.
+        2.1.294 does the same on its own seed and on the 2.1.287-built one. 2.1.358, the image's Claude Code since
+        2026-12-30, builds the same marketplaces and copies (its `installed_plugins.json` has one more key per plugin,
+        `entryDeclarations`) and loads the same 20 skills, also in an interactive session in a halugraph terminal.
       * **An empty home** (no skeleton): with the variable, the same — after a first pass that skips both plugins
         ("marketplace not registered") it registers the seed and reloads, writing exactly the skeleton's registry;
         without the variable, `init.plugins` names both but neither the `init` event nor the first request has a
@@ -7962,7 +8002,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
         `known_marketplaces.json` then equals the skeleton's as JSON (the seed's folders, `"autoUpdate": false`), and
         its earlier clones and copies (49 MB) stay where they are, unused. In the first such session with the variable,
         Claude Code loads the home's copies first and then reloads from the seed; nothing of that first pass reaches the
-        `init` event or a request. A home whose official marketplace came from Claude Code's own download, online, was
+        `init` event or a request. 2.1.358 loads the same 20 in an older home made this way and in one that 2.1.287 had
+        used with the seed. A home whose official marketplace came from Claude Code's own download, online, was
         not measured (§13.12).
       * **Online** (GitHub reachable; one session with 2.1.287 on an earlier seed, with
         `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` as above, which a workspace does not set — §13.12): the same;
@@ -10318,7 +10359,7 @@ in `deploy/ornio/`.
   must receive nothing, slow streams, cuts after N events, hangs). `createAiBroker` refuses a non-loopback origin
   unless `remoteUpstream: true`, which only `runAiBroker` sets (its tests stop at its argument checks); a suite-wide
   spy fails on any `https.request` to a non-loopback host; the harness and `halugraph-cloud dev` refuse to start with
-  `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` set. OpenCode 1.18.34's retry and overflow
+  `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` set. OpenCode 1.19.6's retry and overflow
   patterns are fixtures of `src/shared/halugraphAi.test.ts` (for every refusal: retried ⇔ `AI_REFUSALS[code].retried`;
   an overflow only for the 413). The scanner's grammar, allow-list and four adversarial shapes under tight `cpuMs`
   budgets (`scan.test.ts`); the store's one-step reservation (16 requests, room for exactly 2), damage, restarts
@@ -10522,7 +10563,7 @@ Filled in on ornio as they are measured (none is recorded here yet); `doctor --j
 | *(halugraph AI)* the 429 bodies of the daily request quota and of the Tier 1 spend limits | §13.17 Mapping Google's answers (`classifyGoogleError`) | — |
 | *(halugraph AI)* whether every normal end of a Gemini stream carries a `finishReason` (one without is charged as reserved) | §13.17 Settling | — |
 | *(halugraph AI)* the texts of Google's other 400s: how often one matches a phrase OpenCode retries ("try again later", "rate limit", "resource exhausted") or an overflow phrase ("too large", "too many tokens") — such a text is answered with the fixed "Gemini: the request was not accepted." (Google's stays in the user's `lastError`) | §13.17 Mapping Google's answers | — |
-| *(halugraph AI)* the real OpenCode 1.18.34 through the generated launcher (`HALUGRAPH_TEST_OPENCODE`, `src/cloud/integration/aiOpencode.test.ts`, against the fake Gemini only): Content-Length or chunked, the fail-closed cases, the 413 compaction | §13.17 The files; Errors (`too-big`) | — |
+| *(halugraph AI)* the real OpenCode (1.18.34 and 1.19.6) through the generated launcher (`HALUGRAPH_TEST_OPENCODE`, `src/cloud/integration/aiOpencode.test.ts`, against the fake Gemini only): Content-Length or chunked, the fail-closed cases, the 413 compaction | §13.17 The files; Errors (`too-big`) | — |
 
 ### 13.13 Published sites *(M7, publishing — implemented; live since 0.1.0-3f75389, 2026-10-03)*
 
@@ -14122,7 +14163,7 @@ also block `http.host eq "<d>"` at the edge.
 * telling an owner when a work is pinned, unpinned or awaiting review, other than the dashboard and the project page;
 * a featured page on `www.<d>` (it keeps its 302) or on halugraph.com.
 
-### 13.17 halugraph AI *(M7, halugraph AI — implemented; first deployment pending)*
+### 13.17 halugraph AI *(M7, halugraph AI — implemented; on at halugraph.com)*
 
 **halugraph AI** is OpenCode with Google's Gemini, paid for by the site, inside a cloud workspace. The name is always
 "halugraph AI", with a lower-case "halugraph", also at the start of a sentence. Each workspace gets a key that is
@@ -14138,8 +14179,8 @@ day resets at 00:00 UTC; hosted OpenCode only; a fake Gemini only in tests (§13
 workspace's next start.
 
 * **Code:** the shared rules `src/shared/halugraphAi.ts` (texts, refusals, Google's error shape, the meter in integers,
-  UTC days, `isCloudAiInfo`); `src/cloud/aiKey.ts`, `src/cloud/aiAccess.ts`; the broker in `src/cloud/ai/`
-  (`protocol.ts`, `scan.ts`, `usage.ts`, `upstream.ts`, `broker.ts`, `control.ts`, `server.ts`, `usageCli.ts`); the
+  UTC days, `isCloudAiInfo`, `cloudAiInfoOf`); `src/cloud/aiKey.ts`, `src/cloud/aiAccess.ts`; the broker in `src/cloud/ai/`
+  (`protocol.ts`, `scan.ts`, `usage.ts`, `upstream.ts`, `broker.ts`, `control.ts`, `server.ts`, `usageCli.ts`, `preflightCli.ts`); the
   gateway's client `src/cloud/gateway/aiClient.ts`; the workspace's `src/cloud/workspace/aiForward.ts` and
   `aiOpencode.ts`; wsd's `ai/` in `src/cloud/wsd/core.ts`; the launcher in `src/server/terminal/agents.ts` and
   `src/ui/launcher/`; the cards in `src/dashboard/`; the fake `src/cloud/testing/fakeGemini.ts`; types in
@@ -14199,12 +14240,13 @@ container hlg-ws-<n> (uid uid_base+n, CapDrop ALL, read-only root)              
 | `access` | `everyone` \| `acl` | `everyone` | `acl`: only ACL entries with `ai_daily_usd` above 0 or `default` (unlike `publishing.access`, whose default is `acl`) |
 | `daily_usd_per_user` | number 0 … 1000, ≤ 2 decimals | 5 | 0 = off for everyone, whatever the ACL says; an entry's `ai_daily_usd` overrides it |
 | `daily_usd_total` | number 0.01 … 100000, ≤ 2 decimals | 15 | read by the broker from its own copy (a gateway cannot raise it); ornio: 8 |
+| `models` | list of 1 to 4 `{model, thinking?, note?}`, none twice | none: the one `model` | what a user can choose from, the default first; not together with `model`. `thinking` defaults to `ai.thinking`; `note`: 1 to 80 characters without control characters, shown where a user chooses |
 | `model` | `AI_MODEL_RE` = `^gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*$`, ≤ 64 characters | `gemini-3.8-flash` | never a path, a query or `models/` |
-| `thinking` | `low` \| `medium` \| `high` | `medium` | set on every request (3.8 Flash refuses `minimal`) |
+| `thinking` | `minimal` \| `low` \| `medium` \| `high` \| `xhigh` | `medium` | set on every request. Not every model takes every level (3.8 Flash and Gemini 4 Carbon: `low`, `medium`, `high`): doctor warns |
 | `upstream_ip` | `ipv6` \| `ipv4` | `ipv6` | how the broker reaches Google; `ipv6`: the key restricted to ornio's IPv6 address, which no workspace can use (workspaces leave through ornio's IPv4 address) |
-| `prices` | list of at most 40 `{model, from, input, output, cached_input, input_audio?}` | none → off (absent, `[]` or empty) | USD per 1M tokens, 0 < x ≤ 1000, ≤ 6 decimals; `from` a real date `YYYY-MM-DD`, quoted or not, strictly increasing per model; `input_audio` defaults to `input`. The price of a day is the last entry of the configured model whose `from` ≤ that day (`priceFor`) |
+| `prices` | list of at most 40 `{model, from, input, output, cached_input, input_audio?, cache_write?}` | none → off (absent, `[]` or empty) | USD per 1M tokens, 0 < x ≤ 1000, ≤ 6 decimals; `from` a real date `YYYY-MM-DD`, quoted or not, strictly increasing per model; `input_audio` defaults to `input`; `cache_write` (from 2027-01-12: 1.25 times `input`) absent = no surcharge (Metering, below). The price of a day is a model's last entry whose `from` ≤ that day (`priceFor`) |
 | `max_output_tokens` | whole 1024 … 65536 | 32000 | the clamp of every request; OpenCode's output limit |
-| `context_tokens` | whole 32768 … 2097152 | 1048576 | OpenCode's context; caps the bound |
+| `context_tokens` | whole 32768 … 2097152 | 1048576 | OpenCode's context: when it compacts. It does not lower the bound: Google takes, and bills, up to the model's own context (1 048 576 tokens) |
 | `max_request_mb` | whole MiB 1 … 100 | 50 | one request's body; also a user's body bytes in flight |
 | `concurrency_per_user` | whole 1 … 16 | 4 | requests in flight per user |
 | `concurrency_total` | whole 1 … 64 | 12 | requests in flight in all |
@@ -14220,6 +14262,19 @@ pricing page, https://ai.google.dev/gemini-api/docs/pricing, Gemini 3.8 Flash, p
 2026-10-09 UTC", read 2026-10-11): input (text, image, video, audio) $0.75, output (thinking included) $3.75, cached
 input $0.075 per 1M tokens through 2026-12-31.
 
+**Several models.** With `models:` a user can choose from 1 to 4 models; with `model:` everything stays as it was with one.
+`AiConfig.models?: {model, thinking, note?}[]` is the list, set only with `models:`; `model` / `thinking` are then its first entry's
+(`aiModelsOf(ai)`: the list, or that one model).
+`AiThinking` is `minimal | low | medium | high | xhigh`, sent to Google as configured.
+
+* A model without a price on a day is **not offered** that day: `aiOffered(ai, day)` → `{config, price}[]` in the order of the
+  list. The **default** is the first one offered, or the first configured one when none is (`aiDefaultModel(ai, day)`).
+* With a list the gateway sends it in the start options and `/me` (The gateway's side), and the workspace's files offer every model
+  in it (The workspace's side). With a single `model` none of them names a list. The admin overview's `models` is the use per model
+  and is there with a single `model` too: its presence does not mean that users can choose.
+* Fields no server answers or reads yet: `AgentCliInfo.halugraphAi.models`, and `aiModel` of `AgentLaunchRequest`,
+  `AgentLaunchResponse` and `TerminalInfo`.
+
 **Who may use it** (`src/cloud/aiAccess.ts`, pure). `aiBudgetFor(ai, decision)` is the user's budget for a day in
 micro-USD, 0 = none: 0 without `ai`, for a user the ACL does not allow, or with `daily_usd_per_user: 0`; an entry's
 `ai_daily_usd: default` gives the default; with `access: acl` only an entry's amount above 0 counts; with `everyone` an
@@ -14227,7 +14282,8 @@ entry without the key gets the default and `ai_daily_usd: 0` turns it off for th
 budget above the total is allowed (the total still caps; doctor warns). `aiNoBudgetCode` answers `off` when the default
 is 0, else `not-allowed`. `aiState` is the broker's state for a day; the first failing condition wins: `no ai: in
 cloud.yaml` · `daily_usd_per_user is 0` · `no gemini-api-key credential` · `the gemini-api-key credential is malformed`
-· the store's reason (a newer schema, a full disk, read-only) · `no price for <model> on <day>`. In every off state the
+· the store's reason (a newer schema, a full disk, read-only) · `no price for <model> on <day>`, with several models `no price
+for any of <a>, <b> on <day>`. On, it carries the offered models. In every off state the
 broker's listeners answer 403 `off` (they stay up: only a stopped service gives the forwarder's `unreachable`). The
 gateway adds `the halugraph AI service does not answer` when its control calls fail.
 
@@ -14237,7 +14293,7 @@ gemini-api-key credential`; empty, a control character, a character above U+00FF
 512 bytes → off `the gemini-api-key credential is malformed`. Never a startup error, never logged, never echoed. `cloud.yaml` reaches the broker as a credential copy
 (`LoadCredential=cloud.yaml:/etc/halugraph/cloud.yaml`, readable by its user only); a change needs `systemctl restart
 halugraph-ai`. **No environment variable and no cloud.yaml key carries a Gemini key.** Google's origin,
-`GOOGLE_GEMINI_ORIGIN` = `https://generativelanguage.googleapis.com`, is passed only by `runAiBroker` (the CLI):
+`GOOGLE_GEMINI_ORIGIN` = `https://generativelanguage.googleapis.com`, is passed only by `runAiBroker` and `runAiPreflight` (the CLI):
 `createAiBroker` takes `upstream: {origin, family}` and throws for a non-loopback origin unless `remoteUpstream: true`,
 which only `runAiBroker` sets. `halugraph-cloud ai-broker` refuses `backend: process`; `halugraph-cloud dev` and the
 harness run the broker in process against the fake Gemini and refuse to start while `GEMINI_API_KEY`, `GOOGLE_API_KEY`
@@ -14383,9 +14439,17 @@ or `GOOGLE_GENERATIVE_AI_API_KEY` is set. A plain `halugraph-cloud gateway` with
   control socket closes; exit 0 (`TimeoutStopSec=40`). An error in a request handler is answered 503 `busy`; an
   unhandled rejection is logged and exits 1 (systemd restarts it; reservations on disk count as spent).
 * **`halugraph-cloud ai usage [--day <YYYY-MM-DD>] [--json] [--state-dir <dir>] [--config <cloud.yaml>]`** (root unless
-  `--state-dir` names a copy; read-only, O_NOFOLLOW): that day's totals, per-user rows (logins from `data_dir`'s
+  `--state-dir` names a copy; read-only, O_NOFOLLOW): that day's totals, the use by model (when the file has it), per-user rows (logins from `data_dir`'s
   profiles, else the id), the used-up marks, the fail-closed `damaged` state and the day's `.damaged-*` copies; it never
   writes. Exit 0 shown, 1 no file / unreadable / a newer schema / a link / not root, 2 a usage error.
+* **`halugraph-cloud ai preflight --key-file <file> [--config <cloud.yaml>]`** (`preflightCli.ts`): the owner's check before users can reach a
+  model. **It calls Google with the real key and costs a little** (at most about $0.20 for Gemini Helium and Gemini 4 Carbon together), which no
+  budget counts. For each configured model, priced or not, it sends what the broker would (its scanner, rewrite, thinking level, safety label,
+  `store: false`, `upstream_ip`, streaming): (a) a question that forces one function call; (b) the model's turn as it came, with its
+  signatures, and the function's response, both without an `id`, as OpenCode sends them; (c) only when (b) is a 400, the same with matching ids. One
+  line per model: `pass`; **ids are required** ((b) a 400, (c) fine), which halugraph AI does not add; or inconclusive, with Google's cleaned message, also when an
+  answer has no count of its input tokens.
+  The key file must be a regular file, no link; the key is never printed, and neither the key file's name nor an unknown option is repeated. Exit 0 every model passed, 1 not, 2 a usage error.
 
 **The gateway's side** (`src/cloud/gateway/aiClient.ts`; `GatewayDeps.ai?: AiClient`), made when `config.ai` is
 present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it has one, names `site`): docker → a socket transport to `/run/halugraph-ai/control.sock`; process backend → the in-process broker that
@@ -14403,9 +14467,13 @@ present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it 
   still acked (best effort).
 * `infoFor(user, decision)` → `CloudAiInfo` for `/_/api/me`: none without `config.ai` or with a budget of 0; else a
   `user` call (timeout 1 s, cached 5 s per user and budget, a failure too); a failure → `problem: {code: 'off', text:
-  AI_OFF_TEXT}` and zeros.
+  AI_OFF_TEXT}` and zeros. `model` is `aiDefaultModel` of the day, in every case. Where cloud.yaml lists models and one is offered:
+  `models` (`meModels`), the offered ones with `thinking` and `note`; `costFactor`, the larger of the input and the output
+  price ratio to the cheapest one by output price, one decimal (input at the cache-write price where that is higher); and `blocked`
+  as the broker's `user` answer says (none from an older broker, or without an answer).
 * `adminOverview()`, `adminRow()` (below; one `overview` call, timeout 2 s, cached 5 s, shared by the card and every
-  row; no answer → `service: 'unreachable'`, reason "the halugraph AI service does not answer"); `startOptions()`
+  row; no answer → `service: 'unreachable'`, reason "the halugraph AI service does not answer", `model` the default of the day,
+  no `models`; else the broker's `models` with today's use of each); `startOptions()`
   (below); `close()` stops its timers, no I/O. Events that arrive after `close()` are neither written nor acked.
 
 **The workspace's side.**
@@ -14428,14 +14496,18 @@ present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it 
   connection gets through. Not activity; closed at the supervisor's shutdown.
 * **The files** (at `POST /control/projects/<slug>/start` when the options carry `ai` and the forwarder runs; each
   written only when its text differs, with the same atomic pattern): `<ai-dir>/opencode.json` (0600,
-  `aiOpencodeConfig`): `model` and `small_model` `halugraph/<model>`, `enabled_providers: ["halugraph"]`,
+  `aiOpencodeConfig`): `model` `halugraph/<the default>`, `small_model` (titles, summaries) `halugraph/<the cheapest by output price>`
+  (`aiSmallModel`: the first on a tie or when a price is missing), `enabled_providers: ["halugraph"]`,
   `disabled_providers: ["opencode"]`, the custom provider `halugraph` (`name` "halugraph AI", `npm` `@ai-sdk/google`,
   `options.baseURL` `http://127.0.0.1:<port>/v1beta`, `options.apiKey` `{file:<ai-dir>/ai.key}` — absolute: OpenCode
-  resolves a relative one against the config's folder) with one model: its display name (`geminiDisplayName`, "Gemini
+  resolves a relative one against the config's folder) with every offered model, so that `/models` in OpenCode switches between
+  them at any time. Each has its display name (`geminiDisplayName`, "Gemini
   3.8 Flash (halugraph AI)"), `attachment`, `reasoning` and `tool_call` true, `temperature` false, Google's
   modalities, `limit: {context: context_tokens, output: max_output_tokens}`, `cost` (today's price, display only: the
   broker meters; none without a price), `options.thinkingConfig: {thinkingLevel: <thinking>, includeThoughts: true}`,
-  and the variants `minimal`, `low` and `high` disabled. `<ai-dir>/opencode` (0700, `aiOpencodeLauncher`):
+  and of the variants `minimal`, `low`, `medium`, `high`, `xhigh` and `max` all but that level disabled. `xhigh` is written as `high`:
+  `@ai-sdk/google` 3.0.73, which OpenCode 1.18.34 and 1.19.6 both bundle, takes only `minimal`, `low`, `medium` and `high`
+  and refuses the request before it is sent. The broker sets the configured level. `<ai-dir>/opencode` (0700, `aiOpencodeLauncher`):
 
   ```sh
   #!/bin/sh
@@ -14446,6 +14518,18 @@ present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it 
   exec opencode --model 'halugraph/gemini-3.8-flash' "$@"
   ```
 
+  With several models the last line becomes these, so that a first argument `--halugraph-model=<model>` chooses one (a second
+  `--model` for OpenCode would be ambiguous). The refusal has the site's name for its AI (§13.18):
+
+  ```sh
+  model='gemini-helium'
+  case "${1-}" in
+    --halugraph-model=gemini-helium | --halugraph-model=gemini-4-carbon) model="${1#--halugraph-model=}"; shift ;;
+    --halugraph-model=*) echo 'halugraph AI does not offer this model here. Restart your workspace, or leave --halugraph-model out.' >&2; exit 2 ;;
+  esac
+  exec opencode --model "halugraph/$model" "$@"
+  ```
+
   Paths and the model are single-quoted, with `'` refused in them. **Fail-closed:** OpenCode 1.18.34 reads a missing
   `OPENCODE_CONFIG` as empty, so the launcher carries `OPENCODE_CONFIG_CONTENT`, which is merged after the project's own
   config (its `enabled_providers` wins, and so do the provider's `npm`, `options.baseURL` and `options.apiKey`: a
@@ -14454,10 +14538,15 @@ present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it 
   so no model; no key file → OpenCode's `bad file reference` error. Nothing reaches OpenCode Zen in any of them.
   Without `ai` in the options, or with halugraph AI unavailable, the files of an earlier start are removed.
 * **Start options** (`SupervisorStartOptions.ai?: {model, thinking, contextTokens, maxOutputTokens, price?: {input,
-  output, cachedInput}}`, USD per 1M for display): `startOptionsFor` sets it whenever `config.ai` is present — the
-  same for every user (the capability; permission and state come from the gateway's `/me`) — with today's price for
-  the model, none without one. `asStartOptions` checks every field (a bad one → 400 `bad-request`).
-  `ProjectServerSpec.ai?: {model, opencodeConfig, launcher}` (absolute paths, the model rule) → `HostedStartOptions.ai?`
+  output, cachedInput}, models?: {model, thinking, price?, note?}[]}`, USD per 1M for display): `startOptionsFor` sets it
+  whenever `config.ai` is present — the same for every user (the capability; permission and state come from the gateway's
+  `/me`). `model`, `thinking` and `price` describe the day's default model (no price that day → no `price`); `price.input` is
+  the cache-write price where that is higher, as the meter charges. This `thinking` stays `low`, `medium` or `high` (`minimal` →
+  `low`, `xhigh` → `high`), because a running older supervisor refuses a start with another level. `models`, only where
+  cloud.yaml lists them and one is offered: the offered ones, the default first, with their real levels; an older
+  supervisor drops it and offers the default until the workspace restarts. `asStartOptions` checks every field (a bad one → 400
+  `bad-request`; in the list `ai.models[<i>].<field>`: 1 to 4 entries, none twice, the first one `model`).
+  `ProjectServerSpec.ai?: {model, models?, opencodeConfig, launcher}` (absolute paths, the model rule) → `HostedStartOptions.ai?`
   → the launcher's `halugraphAi` (§13.1 A project server).
 
 **One request** (`broker.ts`). Every refusal is Google's error JSON (Errors, below) with `cache-control: no-store`,
@@ -14476,15 +14565,16 @@ header, `Origin` refused, `OPTIONS` 405, never CORS.
 5. **Path** (raw, never normalised): exactly `/v1beta/models/<model>:streamGenerateContent?alt=sse` or
    `/v1beta/models/<model>:generateContent` (no query). `key=` anywhere in the query → 400 `request` ("halugraph AI
    takes its key in the x-goog-api-key header only.", never logged);
-   another model → 404 `model`; anything else (`countTokens`, files, cached contents, interactions …) → 404 `route`.
+   a model that is not configured → 404 `model`; anything else (`countTokens`, files, cached contents, interactions …) → 404 `route`.
 6. **Key:** `x-goog-api-key` must match the listener's key (`aiKeyMatches`) → else 403 `key`.
 7. **Content-Type:** `application/json`, optionally `; charset=utf-8`, else 400 `request` ("halugraph AI takes
    application/json only.").
 8. **Content-Length** over `max_request_mb` → **413 `too-big`**.
-9. **State:** off → 403 `off`; the user's budget 0 → 403 `off` or `not-allowed` (`aiNoBudgetCode`).
+9. **State:** off → 403 `off`; a configured model without a price today → 404 `model`; the user's budget 0 → 403 `off` or `not-allowed` (`aiNoBudgetCode`).
 10. **Quick budget:** what was settled today + `minReserve` over the user's budget → 403 `budget-user`, the same for the
-    total → 403 `budget-total` (the user first); `minReserve` = `max_output_tokens` × output + 4096 × input ($0.123 at
-    today's prices). Requests in flight do not count here.
+    total → 403 `budget-total` (the user first); `minReserve` = `max_output_tokens` × output + 4096 × input, the smallest of the
+    offered models' ($0.123 for 3.8 Flash alone, $0.246 for Gemini Helium and Gemini 4 Carbon), whichever model was asked: a day is
+    used up only when not even the cheapest one fits. Requests in flight do not count here.
 11. **Room before the body:** the user's slot (`concurrency_per_user`), the user's body bytes in flight (+
     `Content-Length`, or `max_request_mb` when chunked, ≤ `max_request_mb` in all), the user's `ai-bytes` bucket (MiB:
     capacity 512, 512 per minute) and a global pool of bytes in flight (`AI_INFLIGHT_BYTES`, 384 MiB) that is not full
@@ -14496,7 +14586,8 @@ header, `Origin` refused, `OPTIONS` 405, never CORS.
 13. **Scan** (below) → 400 `request` with the scanner's sentence.
 14. **Rewrite** (below) → slices of the body.
 15. **The total slot** (`concurrency_total`) is taken only now → 503 `busy`, `Retry-After: 5`.
-16. **Bound and admission** (below) → a reservation, or 403 `budget-user` / `budget-request` / `budget-total`, or 503
+16. **Bound and admission** (below), each try with the state, the offered models and the price of the day it is then (00:00 UTC may have passed
+    since step 9: 403 `off` or 404 `model` as there) → a reservation, or 403 `budget-user` / `budget-request` / `budget-total`, or 503
     `busy`.
 17. **Durable reservation:** ENOSPC / EROFS → 403 `off` (the admin reason "the usage store cannot be written"); another
     write error → 503 `busy`.
@@ -14550,18 +14641,19 @@ small members, `dropped`, `textBytes` (the body's bytes outside `inlineData` dat
 parts (`systemInstruction` and `functionResponse` parts included: the bound only grows), and each media part's MIME type
 and decoded size (⌊base64 length × 3/4⌋ minus the trailing `=` padding: exact for valid base64).
 
-**The rewrite** (`buildAiRequest` → `Buffer[]`, pure): `{"contents":<slice>[,"systemInstruction":<slice>][,"tools":<slice>][,"toolConfig":<fresh>][,"safetySettings":<fresh>],"generationConfig":<fresh>[,"labels":{"safety_identifier":"<id>"}]}`.
+**The rewrite** (`buildAiRequest` → `Buffer[]`, pure): `{"contents":<slice>[,"systemInstruction":<slice>][,"tools":<slice>][,"toolConfig":<fresh>][,"safetySettings":<fresh>],"generationConfig":<fresh>[,"labels":{"safety_identifier":"<id>"}],"store":false}`.
 The slices are views into the received body (no copy); the fresh parts are small. `generationConfig` keeps only
-`stopSequences`, `responseMimeType`, `responseSchema`, `responseJsonSchema`, `temperature`, `topP`, `topK`, `seed`,
+`stopSequences`, `responseMimeType`, `responseSchema`, `responseJsonSchema`, `seed`,
 `presencePenalty`, `frequencyPenalty` and `mediaResolution` (camelCase only); `maxOutputTokens` = the client's when it is
-a positive integer below `max_output_tokens`, else `max_output_tokens`; `thinkingConfig` = `{thinkingLevel: <thinking>}`
+a positive integer below `max_output_tokens`, else `max_output_tokens`; `thinkingConfig` = `{thinkingLevel: <the model's thinking>}`
 plus `includeThoughts: true` only when the client sent exactly `true` — never `thinkingBudget`. Everything else is
-dropped (`candidateCount`, `responseModalities`, `responseLogprobs`, `speechConfig`, …, snake-case aliases, unknown
+dropped (`temperature`, `topP` and `topK`, which Google ignores from Gemini 3.6 Flash on — an older model loses these settings —, `candidateCount`, `responseModalities`, `responseLogprobs`, `speechConfig`, …, snake-case aliases, unknown
 keys). `toolConfig` keeps `{functionCallingConfig}`; `safetySettings` items keep `{category, threshold}`. Dropped at the
 top: `cachedContent`, `serviceTier`, `store`, the client's `labels`, snake-case aliases, unknown members.
 `labels.safety_identifier` = `"hlg-"` + the first 24 hex digits of HMAC-SHA-256(`safety-salt`, the user's id)
 (`aiSafetyId`): pseudonymous, stable per user, so that misuse is traced to one account. The broker's own `countTokens`
-body is `{"generateContentRequest":{"model":"models/<model>","contents":<slice>[,…],"generationConfig":<fresh>}}`.
+body is `{"generateContentRequest":{"model":"models/<model>","contents":<slice>[,…],"generationConfig":<fresh>}}`, without `store`.
+`store: false` is on every generation request (`AI_SEND_STORE_FALSE`): Google keeps no copy for its request logs, whatever the client sent.
 
 **The bound and admission.**
 
@@ -14569,8 +14661,8 @@ body is `{"generateContentRequest":{"model":"models/<model>","contents":<slice>[
   1024); each media part: `image/png`, `image/jpeg`, `image/webp`, `image/heic`, `image/heif` → 2240 tokens (Gemini 3's
   largest image count, Google's media-resolution page, read 2026-10-11); `text/*`, `application/json`,
   `application/xml` → its decoded bytes; anything else (PDF, audio, video, GIF, unknown) → the whole context; the sum
-  capped at `context_tokens`. `costBound` = the bound × the dearest input price + the rewritten `maxOutputTokens` × the
-  output price (micro-USD, BigInt products, rounded up).
+  capped at 1 048 576 tokens (the models' context), or `context_tokens` when larger. `costBoundMicroUsd` = the bound × the dearest input price (a cache write's included) + the
+  rewritten `maxOutputTokens` × the output price (micro-USD, BigInt products, rounded up).
 * **Refinement:** when admission would refuse the bound and the user's `ai-count` bucket allows (capacity 10, one per
   6 s), the broker asks Google's free `countTokens` (the same slices, 10 s); a 2xx with an integer `totalTokens` gives
   `min(bound, ceil(totalTokens × 1.02) + 256)` and the cost is recomputed. Anything else keeps the bound. It is never
@@ -14581,7 +14673,7 @@ body is `{"generateContentRequest":{"model":"models/<model>","contents":<slice>[
   | condition | outcome |
   |---|---|
   | `S + minReserve > budget` | 403 `budget-user` / `budget-total` |
-  | `S + c > budget` | the user: 403 `budget-request`; the total: 403 `budget-total` |
+  | `S + c > budget` | 403 `budget-request`, with the text for the user's budget or for everyone's; it names the cheapest offered model (by output price) when that is cheaper and the same request fits both budgets with it |
   | `S + R + c > budget` | 503 `busy`, `Retry-After: 5` (others' requests are in flight) |
   | otherwise | reserve `c` for the user and the total |
 
@@ -14612,8 +14704,14 @@ micro-USD, integers everywhere. `usageFromMetadata` reads `promptTokenCount`, `c
 `candidatesTokenCount`, `thoughtsTokenCount`, `toolUsePromptTokenCount` and the AUDIO entries of `promptTokensDetails`
 and `cacheTokensDetails` (missing = 0; fractions rounded up; negative, non-numbers = 0; capped at 2^31); `maxTokens`
 is element-wise. `costMicroUsd`: `audioIn = max(0, audioPrompt − audioCached)`, `textIn = max(0, prompt − cached −
-audioIn)`, pico = `textIn × input + audioIn × input_audio + cached × cached_input + (candidates + thoughts) × output +
-toolPrompt × input`, micro = ⌈pico / 10^6⌉ (BigInt products). `formatUsd`: `$4.88`, `$0.00`, `<$0.01` for 1 … 4 999.
+audioIn)`, pico = `textIn × uncached + audioIn × max(input_audio, uncached) + cached × cached_input + (candidates + thoughts)
+× output + toolPrompt × input`, micro = ⌈pico / 10^6⌉ (BigInt products). `uncached` is `input`, or the price of a cache write
+where that is higher. `formatUsd`: `$4.88`, `$0.00`, `<$0.01` for 1 … 4 999.
+
+* **Cache writes** (`AiPrice.cacheWritePico`, absent = no surcharge). Google charges 1.25 times the input price for cache writes on
+  all Gemini 4 models, Gemini Helium included, from 2027-01-12 (Google's pricing documentation, read 2026-12-30). No usage field says
+  how many tokens were written, so every input token that was not read from the cache counts as written: at most 25 % too much
+  for uncached input, never too little. `minReserveMicroUsd` = `max_output_tokens` × output + 4096 × `uncached`.
 
 * **The store** (the broker's state folder, 0700): one file per UTC day, `usage-YYYY-MM-DD.json` (0600, written
   atomically): `{schema: 1, day, total: {microUsd, reservedMicroUsd, requests, chargedAsReserved: {requests, microUsd},
@@ -14629,12 +14727,16 @@ toolPrompt × input`, micro = ⌈pico / 10^6⌉ (BigInt products). `formatUsd`: 
   before it leaves the reservation counted as spent). Each request is charged to the UTC day it started. The first
   time a day is used up for a user (or the total) — `settled + minReserve > budget` — sets its `usedUp` mark and queues
   `ai-budget-used-up` once, never again after a restart.
+* **The use per model** is in the same file: `models?: {<model>: {microUsd, requests, inputTokens, cachedTokens, outputTokens,
+  chargedAsReserved}}`, at most 16, written once a model was used. It is for the operator (`ai usage`, the admin overview): no budget reads it, so
+  a malformed one is logged and starts empty, and the day stays open. It can sum to less than the total, because reservations counted as spent
+  after a crash name no model.
 * **Settling:**
 
   | outcome | charged |
   |---|---|
-  | 2xx, `finished` seen, the upstream ended normally, usage seen | `costMicroUsd` of the maximum usage |
-  | 2xx, `finished` seen, no usage seen | the whole reservation |
+  | 2xx, `finished` seen, the upstream ended normally, usage with input tokens seen | `costMicroUsd` of the maximum usage |
+  | 2xx, `finished` seen, no usage seen, or a usage without input tokens (a request always has some, so the count is unknown) | the whole reservation, and a journal warning at most once an hour |
   | any other end after the body was sent (the client closed, 30 s of backpressure, a shutdown abort, an upstream cut, a timeout — also no headers within 300 s, answered 503 `upstream-busy` —, `usageUnknown`, a 2xx that ends normally without any `finishReason`) | the input (the maximum usage's prompt if seen, else the reserved input) + `max_output_tokens` × output — counted as **charged as reserved** |
   | the body not fully sent, a connection or DNS error before it, or a non-2xx from Google | 0 |
   | refused before forwarding; `countTokens` | 0 (no reservation) |
@@ -14682,8 +14784,22 @@ method, 408 for `busy` on a slow body).
 | `upstream-rate` | 429 + `Retry-After` = min(Google's `retryDelay`, 30), default 10 | RESOURCE_EXHAUSTED | yes | "Gemini is at its rate limit for halugraph AI right now. OpenCode retries a few times; if it stops, send your message again in a minute." |
 | `upstream-busy` | 503 | UNAVAILABLE | yes | "Gemini is not answering right now. OpenCode retries a few times; if it stops, send your message again in a minute." |
 
-The texts' rules, checked against OpenCode 1.18.34's own patterns — copied byte for byte from its
-`packages/opencode/src/session/retry.ts:33-41` and `packages/llm/src/provider-error.ts:4-32` into
+Texts for a site that offers several models, and for everyone's budget:
+
+| code | when | text |
+|---|---|---|
+| `model` | several offered (`aiModelText`) | "halugraph AI offers gemini-helium and gemini-4-carbon only. Choose one with /models; if it is not there, restart your workspace." (three or more: "a, b and c") |
+| `budget-request` | the user's budget, a cheaper offered model fits (`aiBudgetRequestText`) | "This step needs more of your halugraph AI budget than you have left today with Gemini 4 Carbon. Choose Gemini Helium (/models), start a new session (/new) to send less, or use your own AI." |
+| `budget-request` | everyone's budget, a cheaper offered model fits | "This step needs more than is left of halugraph AI's budget for everyone today with Gemini 4 Carbon. Choose Gemini Helium (/models), start a new session (/new) to send less, or use your own AI." |
+| `budget-request` | everyone's budget, none fits | "This step needs more than is left of halugraph AI's budget for everyone today. Start a new session (/new) to send less, or use your own AI." |
+| `upstream-quota` | several offered; Google's daily quota is per model (`aiModelQuotaText`) | "Gemini 4 Carbon has reached Google's daily limit for this site; it comes back by 08:00 UTC. Choose another model (/models) or use your own AI." |
+
+A model's name that would make OpenCode retry is left out: `model` and `budget-request` fall back to their texts without names,
+`upstream-quota` begins "This Gemini model has reached". Where a brand's site offers no AI of the user's own (§13.18), the
+two named `budget-request` texts end "Choose Gemini Helium (/models) or start a new session (/new) to send less."
+
+The texts' rules, checked against OpenCode 1.19.6's own patterns — copied byte for byte from its
+`packages/opencode/src/session/retry.ts:33-41` and `packages/llm/src/provider-error.ts:4-34` (1.18.34 has two overflow patterns fewer, the rest is the same) into
 `src/shared/halugraphAi.ts` and pinned by `src/shared/halugraphAi.test.ts` — plus halugraph AI's own phrases of the
 same kinds ("bad gateway", "timeout", "too large", "context window" …): a text OpenCode must not retry matches none of
 its retry patterns (no 429 / 500 / 502 / 503 / 504 / 524, "try again later", "rate limit", "resource exhausted",
@@ -14695,20 +14811,20 @@ context overflow, compacts with media stripped and continues by itself; a second
 
 | Google | ours |
 |---|---|
-| 429 with a QuotaFailure whose `quotaId` / `quotaMetric` names a per-day quota (`PerDay`, `per_day`, `requests_per_day`) | `upstream-quota` (403); `upstreamProblem` and `ai-upstream-failed` (≤ 1 per 10 minutes) |
+| 429 with a QuotaFailure whose `quotaId` / `quotaMetric` names a per-day quota (`PerDay`, `per_day`, `requests_per_day`) | `upstream-quota` (403; with several models offered it names the model, because Google counts the quota per model, and with several configured the notice does too); `upstreamProblem` and `ai-upstream-failed` (≤ 1 per 10 minutes) |
 | 429 that names a spend or billing cap (checked after the QuotaFailure: an ErrorInfo reason with SPEND / BILLING / MONTHLY, or a message saying "spend(ing) cap", "monthly", "billing account / cap / limit / tier" or "tier cap" — never the word "billing" alone, which Google's per-minute 429 also says: "check your plan and billing details") | `upstream-refused` (400) with the same notice |
 | any other 429 (per minute, the 10-minute spend window) | `upstream-rate` (429, `Retry-After` from `RetryInfo.retryDelay`) |
 | 5xx, 408, 409, a timeout, a connection error, anything else unexpected | `upstream-busy` (503) |
 | 3xx | `upstream-refused` ("Google answered with a redirect") |
 | 401, 402, 403, 404; 400 with ErrorInfo `API_KEY_INVALID` / `API_KEY_SERVICE_BLOCKED`, or a message about an API key or billing | `upstream-refused` + the notice |
 | 413 | `too-big` ("This request is bigger than Gemini takes.", so OpenCode compacts) |
-| any other 4xx | `upstream-invalid`: "Gemini: " + Google's `error.message` cleaned (control characters removed, ≤ 1000 characters, base64url runs of 32 or more → `[redacted]`, digit runs that match the retry patterns → `#`). When that text still matches one of OpenCode 1.18.34's retry patterns (in the text or in the answer's raw body — a lone surrogate before a digit is escaped into one) or overflow patterns (`opencodeRetriesOrCompacts`, `src/shared/halugraphAi.ts`: `OPENCODE_RETRY_PATTERNS` / `OPENCODE_OVERFLOW_PATTERNS`, the fixtures of `halugraphAi.test.ts`, which the test compares), OpenCode would retry or compact a request that can never succeed: the answer carries the fixed "Gemini: the request was not accepted." instead, and Google's cleaned text goes only into the user's `lastError` (`googleMessage`); the journal never carries Google's message |
+| any other 4xx | `upstream-invalid`: "Gemini: " + Google's `error.message` cleaned (control characters removed, ≤ 1000 characters, base64url runs of 32 or more → `[redacted]`, digit runs that match the retry patterns → `#`). When that text still matches one of OpenCode 1.19.6's retry patterns (in the text or in the answer's raw body — a lone surrogate before a digit is escaped into one) or overflow patterns (`opencodeRetriesOrCompacts`, `src/shared/halugraphAi.ts`: `OPENCODE_RETRY_PATTERNS` / `OPENCODE_OVERFLOW_PATTERNS`, the fixtures of `halugraphAi.test.ts`, which the test compares), OpenCode would retry or compact a request that can never succeed: the answer carries the fixed "Gemini: the request was not accepted." instead, and Google's cleaned text goes only into the user's `lastError` (`googleMessage`); the journal never carries Google's message |
 
 The exact 429 bodies of the daily quota and the Tier 1 limits are still to be recorded (§13.12); what the classifier
 cannot place becomes `upstream-rate`. The audit reason of `ai-upstream-failed` is `<status> <Google's status>`
 (`classifyGoogleError`'s `googleStatus`). **`lastError`** (`CloudAiInfo.lastError`): per user, the latest non-retried
-refusal (`budget-*`, `not-allowed`, `off`, `key`, `request`, `too-big`, `upstream-quota`, `upstream-refused`,
-`upstream-invalid`), or a retried code after six retried refusals in a row within 3 minutes (OpenCode's first try and
+refusal (`budget-*`, `not-allowed`, `off`, `key`, `request`, `model`, `too-big`, `upstream-quota`,
+`upstream-refused`, `upstream-invalid`), or a retried code after six retried refusals in a row within 3 minutes (OpenCode's first try and
 its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets it, the streaks and the refusal minutes.
 
 **The launcher** (§11.6; contracts additive):
@@ -14804,7 +14920,10 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
 * `CloudMeResponse.ai?: CloudAiInfo` = `{model, usedMicroUsd, budgetMicroUsd, resetsAt, problem?: {code: budget-user |
   budget-total | off, text}, lastError?: {code, text, at}}` — present when `cloud.yaml` has `ai:` and this user's
   budget is above 0. `problem` uses the broker's rule, so "used up" shows exactly when `budget-user` would be answered.
-  `isCloudAiInfo` checks the shape (the UI and the dashboard drop a malformed `ai`, keeping the rest of `me`).
+  `isCloudAiInfo` checks the shape (the UI and the dashboard drop a malformed `ai`, keeping the rest of `me`). Optional `models?:
+  {model, thinking, note?, costFactor?, blocked?: user | total}[]`: 1 to 4, none twice, the first one `model`, `note` 1 to 80
+  characters, `costFactor` at least 1. `isCloudAiInfo` does not look at it; `cloudAiInfoOf(v)` returns the `ai` without a
+  malformed list, so that a bad list never hides the budget, and null for a malformed rest.
 * `AdminUserRow.ai?: {usedMicroUsd, budgetMicroUsd, requests, listening?}`; `AdminOverviewResponse.ai?: {service:
   running | unreachable, on, reason?, model, day, usedMicroUsd, budgetMicroUsd, requests, users, chargedAsReserved:
   {requests, microUsd}, estimateBelowActual, upstreamProblem?: {at, text}}` — present when `cloud.yaml` has `ai:`.
@@ -14826,10 +14945,10 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
 
 | id | checks |
 |---|---|
-| `ai-config` | absent → skip "halugraph AI is off (no ai: in cloud.yaml)"; *(brands)* the brand does not list `site` → skip with that reason, as every row below; `daily_usd_per_user: 0` → skip; no price for the model today → **fail** "no price for <model> on <day>: add a prices entry (the owner confirms Google's prices)"; on → pass with the model, thinking, access, budgets, today's price and `upstream_ip`. Warns: a per-user budget above the total; the model's newest price period started over 365 days ago; `docker.runtime: runsc` ("halugraph AI needs runc, or runsc with --host-uds=open") |
+| `ai-config` | absent → skip "halugraph AI is off (no ai: in cloud.yaml)"; *(brands)* the brand does not list `site` → skip with that reason, as every row below; `daily_usd_per_user: 0` → skip; no price for any model today → **fail** "no price for <model> on <day>: halugraph AI is off" (fix: add a prices entry, the owner confirms Google's prices); on → pass with each model, its thinking and today's price, access, budgets and `upstream_ip`. Warns: a model without a price today (not offered); a per-user budget above the total, or below a model's smallest request (it can never start); an offered model's newest price period started over 365 days ago; a thinking level Google does not document for the model (`AI_KNOWN_LEVELS`, read 2026-12-30); a Gemini 4 price, Gemini Helium's included, that on 2027-01-12 or later has no `cache_write` or one below 1.25 times `input` (the meter counts too little; before that day doctor checks the price that will apply on it); `docker.runtime: runsc` ("halugraph AI needs runc, or runsc with --host-uds=open") |
 | `ai-service` | `/etc/systemd/system/halugraph-ai.service` missing → warn "install it (runbook)"; `systemctl is-active` not `active` → warn with `systemctl status halugraph-ai` and the journal; active but not `is-enabled` → warn (it does not start at boot); the installed unit differs from the release's → warn |
 | `cred:gemini-api-key` | the file missing → **fail** when the unit is enabled (it cannot start), else warn; not a regular file (a link, a folder) or not exactly root 0400 → fail (the content is then not read); empty, a control character, a character above U+00FF or over 512 bytes after trimming → fail (the broker's own rule, `googleKeyProblem` in `src/cloud/aiKey.ts`); while the unit runs, `/run/credentials/halugraph-ai.service/gemini-api-key` exists (else warn). Its content is never in any output |
-| `ai-broker` | `hello` on `/run/halugraph-ai/control.sock` (the broker's own socket, not under `ai/`): on → pass with its day; off → warn with the reason; no answer, another model than cloud.yaml's or another release than doctor's → warn (restart it) |
+| `ai-broker` | `hello` on `/run/halugraph-ai/control.sock` (the broker's own socket, not under `ai/`): on → pass with its models and day; off → warn with the reason; no answer, other models than cloud.yaml offers that day or another release than doctor's → warn (restart it) |
 | `ai-groups` | group `halugraph-ai` exists and lists `halugraph`; user `halugraph-ai` exists, is not in group `halugraph` and its primary group is not `halugraph` (else fail); the running gateway's `/proc/<MainPID>/status` `Groups:` holds halugraph-ai's gid (else warn "restart the gateway") |
 | `ai-run-dir` | lstat only: `/run/halugraph-wsd` 0751 root:halugraph (a link or not a folder → fail) and `ws/` 0711 root:root (**fail** when `ws/` is missing or lacks others-x: the unit's `ReadWritePaths` would stop it); `/etc/tmpfiles.d/halugraph.conf` equals the release's (else warn). Per running workspace: `ws/<n>/ai` a directory 0710 owned by user `halugraph-ai` with the group of the workspace's gid, `uid_base + n` (else warn "started by an older wsd, or before user halugraph-ai existed: restarts get it" — expected right after the release and for workspaces started before the user was made); a LISTEN entry for `…/ws/<n>/ai/gemini.sock` in `/proc/net/unix` (else warn "the broker does not listen for #<n>"); `ai/` as a link, `gemini.sock` not a socket, or a listener whose socket file is gone → warn; the running workspaces come from wsd's `status` (numbers only, never a key); never a connect, `stat` or open under `ai/` |
 | `ai-ipv6` | with `upstream_ip: ipv6`: `getent ahostsv6 generativelanguage.googleapis.com` resolves (IPv4-mapped `::ffff:` answers do not count: glibc's `ahostsv6` maps) and `ip -6 route show default` is not empty → pass; else **fail** "this host has no IPv6 route to Google: set ai.upstream_ip: ipv4 (and restrict the key to this host's IPv4 address, which workspaces share), then sudo systemctl restart halugraph-ai". DNS and the routing table only |
@@ -14847,7 +14966,7 @@ write goes to the journal and never refuses an AI request):
 | `ai-usage-reset` | the day restarted after a damaged file | none / `everyone` | ok | `usage of 2026-10-11 restarted at $0.00 after a damaged file (operator)` |
 
 The broker's journal has one line per **forwarded** request — never a body, a key, a file name or the query:
-`ai: <login> #<n> <method> → <status>[ <code>] in=<prompt> cached=<cached> out=<candidates+thoughts> $<cost, 4 places>
+`ai: <login> #<n> <model> <method> → <status>[ <code>] in=<prompt> cached=<cached> out=<candidates+thoughts> $<cost, 4 places>
 (reserved $<r>[, counted]) <ms> ms[ charged-as-reserved][ dropped: serviceTier,store]`. Refusals: the first per user
 and minute as `ai: <login> #<n> refused <code> (<http>)`, the rest as one line at the minute's end, `ai: <login> #<n>
 refused N more in the last minute (<code>×k, …)`; at most 60 refusal lines a minute in all, then one summary line per

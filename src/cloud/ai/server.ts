@@ -12,7 +12,7 @@
  *   following a link, trimmed. Missing → the broker runs off (`no gemini-api-key credential`); empty, a control
  *   character, more than 512 bytes, or not a regular file → off (`the gemini-api-key credential is malformed`). Never a
  *   startup error, never logged, never echoed. No environment variable carries a Gemini key.
- * * **Upstream**: Google's fixed address (`GOOGLE_GEMINI_ORIGIN`, `remoteUpstream: true` — the one place that sets it)
+ * * **Upstream**: Google's fixed address (`GOOGLE_GEMINI_ORIGIN`, `remoteUpstream: true`, which nothing else sets; `ai preflight` calls the same address)
  *   over IPv6 (`ai.upstream_ip: ipv4` → IPv4). A test may give another upstream only if it is loopback (the fake
  *   Gemini); `remoteUpstream` is then never set.
  * * **State**: `$STATE_DIRECTORY` (`StateDirectory=halugraph-ai`, default `/var/lib/halugraph-ai`, made 0700): the
@@ -91,10 +91,14 @@ export const AI_BROKER_USAGE = [
 
 /** The key credential (module header): the key, null when there is none, 'malformed' otherwise. Never thrown, never logged. */
 export async function readGeminiKey(credentialsDir: string | undefined): Promise<string | null | 'malformed'> {
-  if (!credentialsDir) return null;
+  return credentialsDir ? readGeminiKeyFile(path.join(credentialsDir, 'gemini-api-key')) : null;
+}
+
+/** The same for a file named by the caller (`ai preflight --key-file`). */
+export async function readGeminiKeyFile(file: string): Promise<string | null | 'malformed'> {
   let fh: FileHandle;
   try {
-    fh = await fsp.open(path.join(credentialsDir, 'gemini-api-key'), fsc.O_RDONLY | fsc.O_NOFOLLOW | fsc.O_NONBLOCK);
+    fh = await fsp.open(file, fsc.O_RDONLY | fsc.O_NOFOLLOW | fsc.O_NONBLOCK);
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'malformed';
   }

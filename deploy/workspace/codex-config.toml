@@ -1,0 +1,11 @@
+# deploy/workspace/codex-config.toml — /etc/codex/config.toml in the workspace image (spec §13.4): Codex's system
+# settings, below the user's ~/.codex/config.toml and a trusted project's .codex/config.toml, which can change them.
+# An opt-in test (HALUGRAPH_TEST_CODEX, src/cloud/wsd/workspaceImage.test.ts) checks that Codex knows both names.
+
+[features]
+# No background daemon. With it Codex copies itself into the home (over 400 MB, ~/.codex/packages) and runs sessions
+# with that copy: a home that once ran an older Codex would keep running it after a release, and the daemon and
+# halugraph's relay would outlive the terminal.
+daemon_auto_start = false
+# Skills listed with their descriptions, as .codex/config.toml of a new project says: also for older projects.
+omit_skill_descriptions = false

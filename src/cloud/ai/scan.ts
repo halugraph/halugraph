@@ -26,17 +26,17 @@
  * never re-serialised — and the parsed `generationConfig` / `toolConfig` / `safetySettings`, which `buildAiRequest`
  * rebuilds from scratch (spec §13.17 The rewrite): `thinkingBudget` never reaches Google, `thinkingLevel` is the
  * configured one, `maxOutputTokens` is clamped, and the client's `labels`, `cachedContent`, `serviceTier`, `store` …
- * are gone.
+ * are gone (`store: false` is halugraph's own).
  *
  * Refusals are 400 `request` with one plain sentence that names the path (`halugraph AI does not take
  * "contents[].parts[].fileData".`). A sentence holds only fixed words and known field names — never a name the client
  * made up, never a digit — so OpenCode neither retries it nor takes it for a context overflow (spec §13.17 Errors;
- * `scan.test.ts` checks every sentence against OpenCode 1.18.34's patterns).
+ * `scan.test.ts` checks every sentence against OpenCode 1.19.6's patterns).
  *
  * `inputBound(scan, o)` is the sound upper bound of the input tokens (spec §13.17 The bound and admission), from the
  * counts the scan keeps.
  */
-import { isAiModel } from '../../shared/halugraphAi';
+import { isAiModel, type AiThinking } from '../../shared/halugraphAi';
 
 /** The scanner's limits (spec §13.17 The scanner). */
 export const AI_SCAN_LIMITS = {
@@ -65,8 +65,10 @@ export type AiScanLimits = { readonly [K in keyof typeof AI_SCAN_LIMITS]: number
  *   self-check (spec §13.17 The bound and admission) counts the requests Google billed above the bound.
  * - text: at most 1 token per byte (Gemini's tokenizer falls back to bytes); `perPart` / `perContent` / `base` cover
  *   the per-part and per-turn framing Google adds and the prompt template.
+ * - `contextTokens`: the context of today's Gemini models. The bound's cap is never below it: `context_tokens` in cloud.yaml only
+ *   tells OpenCode how much to send, so Google can bill a larger prompt than that.
  */
-export const AI_BOUND = { imageTokens: 2240, perPart: 16, perContent: 32, base: 1024 } as const;
+export const AI_BOUND = { imageTokens: 2240, perPart: 16, perContent: 32, base: 1024, contextTokens: 1_048_576 } as const;
 
 export interface ScanResult {
   ok: true;
@@ -97,10 +99,12 @@ export interface ScanRefusal {
 export interface AiRewriteOptions {
   /** cloud.yaml `max_output_tokens`: the clamp, and the value when the client sends none. */
   maxOutputTokens: number;
-  /** cloud.yaml `thinking`: set on every request. */
-  thinking: 'low' | 'medium' | 'high';
+  /** The model's configured level: set on every request. */
+  thinking: AiThinking;
   /** `aiSafetyId(salt, userId)` → `labels.safety_identifier` (spec §13.17 The rewrite); absent = no labels. */
   safetyId?: string;
+  /** `false`: Google is told not to log the request, whatever the project's own setting; absent = nothing is said. */
+  store?: false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -850,15 +854,16 @@ function scan(raw: Buffer, L: AiScanLimits): ScanResult {
 // The rewrite (spec §13.17)
 // ---------------------------------------------------------------------------------------------------------------
 
-/** The members of `generationConfig` that reach Google as the client wrote them (camelCase only). */
+/**
+ * The members of `generationConfig` that reach Google as the client wrote them (camelCase only). Left out:
+ * `temperature`, `topP` and `topK`, which Google ignores from Gemini 3.6 Flash on (its API reference, read 2026-12-30); an older model
+ * would still honour them, so a site that lists one loses these settings.
+ */
 const GENERATION_COPY = [
   'stopSequences',
   'responseMimeType',
   'responseSchema',
   'responseJsonSchema',
-  'temperature',
-  'topP',
-  'topK',
   'seed',
   'presencePenalty',
   'frequencyPenalty',
@@ -913,7 +918,7 @@ function slices(raw: Buffer, scan: ScanResult, out: Buffer[], first: string): vo
 
 /**
  * The body sent to Google (spec §13.17 The rewrite), as buffers to write in order (never one concatenated copy):
- * `{"contents":<slice>[,"systemInstruction":<slice>][,"tools":<slice>][,"toolConfig":<fresh>][,"safetySettings":<fresh>],"generationConfig":<fresh>[,"labels":{"safety_identifier":"<id>"}]}`.
+ * `{"contents":<slice>[,"systemInstruction":<slice>][,"tools":<slice>][,"toolConfig":<fresh>][,"safetySettings":<fresh>],"generationConfig":<fresh>[,"labels":{"safety_identifier":"<id>"}][,"store":false]}`.
  * Everything else the client sent at the top level is gone (`scan.dropped`).
  */
 export function buildAiRequest(raw: Buffer, scan: ScanResult, o: AiRewriteOptions): Buffer[] {
@@ -926,6 +931,7 @@ export function buildAiRequest(raw: Buffer, scan: ScanResult, o: AiRewriteOption
   if (ss) tail += `,"safetySettings":${JSON.stringify(ss)}`;
   tail += `,"generationConfig":${JSON.stringify(freshGenerationConfig(scan, o))}`;
   if (o.safetyId !== undefined) tail += `,"labels":${JSON.stringify({ safety_identifier: o.safetyId })}`;
+  if (o.store === false) tail += ',"store":false';
   out.push(Buffer.from(`${tail}}`));
   return out;
 }
@@ -962,12 +968,12 @@ function mediaType(mime: string): string {
 
 /**
  * The most input tokens Google can bill for this request (spec §13.17 The bound and admission):
- * `min(contextTokens, textBytes + 16 × parts + 32 × Contents + 1024 + Σ media)`, a media part counting 2240 for a
+ * `min(max(contextTokens, 1 048 576), textBytes + 16 × parts + 32 × Contents + 1024 + Σ media)`, a media part counting 2240 for a
  * PNG / JPEG / WebP / HEIC / HEIF image, its decoded bytes for text (`text/*`, JSON, XML), and the whole context for
  * anything else (PDF, audio, video, GIF, unknown).
  */
 export function inputBound(scan: ScanResult, o: { contextTokens: number }): number {
-  const context = o.contextTokens;
+  const context = Math.max(o.contextTokens, AI_BOUND.contextTokens);
   let total = scan.textBytes + AI_BOUND.perPart * scan.partsCount + AI_BOUND.perContent * scan.contentsCount + AI_BOUND.base;
   for (const m of scan.media) {
     if (total >= context) break;

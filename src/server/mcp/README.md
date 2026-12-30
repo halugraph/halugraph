@@ -112,7 +112,7 @@ agent activity), and an event / answer that resolved at that moment is put back 
 
 **Superseded calls — a connection blocks in one call at a time.** An agent makes its calls one after
 another, so a call still blocked on its connection when the next waiting call starts was given up by the
-client: Codex drops a call at its `tool_timeout_sec` **without** `notifications/cancelled`, and that call
+client: Codex 0.160 and older drop a call at their `tool_timeout_sec` **without** `notifications/cancelled` (0.180 sends it), and that call
 used to stay the oldest live waiter on the open pipe — the next event (or dialog answer) went into a
 response Codex no longer read. Now (`tools.ts`: `claimBlocking`, `awaitWaiter`'s `superseded`):
 
@@ -148,7 +148,7 @@ from the relay's `x-halugraph-mcp-env` header (values > 64 characters, a repeate
 progress notification — so `PROGRESS_INTERVAL_MS` (15 s) stays at most 30 s (a test) — and then cancels it (the
 event goes back to the queue). The seeded `opencode.json` sets `timeout: 600000` and reports 600 through
 `environment` → 540 s; a hand-written config without the variable → 50 s, under the 60 s default even without
-progress. OpenCode has no Codex-style gap: it cancels what it gives up on.
+progress. OpenCode has no gap like that of older Codex versions: it cancels what it gives up on.
 *(auto start)* While a halugraph AI that started by itself is unused (`McpServices.autoUnused`), `opencode`'s wait with a progress token
 is held for `UNUSED_WAIT_MS` (24 h) instead: each `timeout` would cost the site a model request. Typing
 into its terminal (`McpServices.onAutoUsed`) gives the open wait its cap back.

@@ -53,9 +53,11 @@ export interface ProjectServerSpec {
   names?: SiteNames;
 }
 
-/** *(halugraph AI)* `ProjectServerSpec.ai`: the model, `<ai-dir>/opencode.json` and the launcher `<ai-dir>/opencode`. */
+/** *(halugraph AI)* `ProjectServerSpec.ai`: the default model, `<ai-dir>/opencode.json` and the launcher `<ai-dir>/opencode`. */
 export interface ProjectServerAi {
   model: string;
+  /** Every model the two files offer, `model` first; absent: only that one. */
+  models?: string[];
   opencodeConfig: string;
   launcher: string;
 }

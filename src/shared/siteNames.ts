@@ -97,6 +97,8 @@ export function sayer(names: Pick<SiteNames, 'name' | 'site' | 'aiName'> | null)
 }
 
 const OWN_AI_RE = / You can still use your own AI\.|,? or use your own AI(?=\.)/g;
+/** Without the own AI at its end, the list "choose …, start …, or use …" (`aiBudgetRequestText`) has two parts. */
+const withoutOwnAi = (text: string) => text.replace(OWN_AI_RE, '').replace('(/models), start a new session', '(/models) or start a new session');
 
 /**
  * A refusal of the AI the site pays for (spec §13.17 Errors) in the site's words: the table's text, or `message`, a sentence of ours. The
@@ -106,7 +108,7 @@ const OWN_AI_RE = / You can still use your own AI\.|,? or use your own AI(?=\.)/
 export function siteRefusalText(names: SiteNames | null, code: AiRefusalCode, message?: string): string {
   const text = (message !== undefined && cleanAiText(message)) || AI_REFUSALS[code].text;
   if (names === null) return text;
-  const plain = names.ownAi ? text : text.replace(OWN_AI_RE, '');
+  const plain = names.ownAi ? text : withoutOwnAi(text);
   const own = sayNames(names, plain);
   const risky = (s: string) => opencodeRetriesOrCompacts(s, JSON.stringify(s));
   if (!risky(own) || risky(plain)) return own;

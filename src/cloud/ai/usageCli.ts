@@ -1,7 +1,8 @@
 /**
  * `halugraph-cloud ai usage [--day YYYY-MM-DD] [--json]` (spec §13.17 The broker, Metering; the runbook's "A damaged
  * usage file"): one UTC day of halugraph AI's usage as the broker recorded it — `usage-<day>.json` in its state folder
- * (`/var/lib/halugraph-ai`): the totals (used, reserved, requests, charged as reserved, input above the bound), one row
+ * (`/var/lib/halugraph-ai`): the totals (used, reserved, requests, charged as reserved, input above the bound), the use per model (when the file
+ * has it; reservations spent after a crash name no model, so it can sum to less than the total), one row
  * per user (the login from the gateway's profiles in cloud.yaml's `data_dir`, else the id), the used-up marks, whether
  * the day was summarised, whether it is the fail-closed file of a damaged day, and the damaged copies kept beside it.
  *
@@ -11,6 +12,8 @@
  * the folder (a copy, tests). `--config` (default `/etc/halugraph/cloud.yaml`) only names `data_dir` for the logins;
  * without it the rows show ids.
  *
+ * `halugraph-cloud ai preflight …` comes here too and goes on to `preflightCli.ts`.
+ *
  * Exit codes: 0 shown; 1 no file for the day, a file that cannot be read or was written by a newer halugraph, not
  * root; 2 a usage error (an unknown verb or option, a malformed day).
  */
@@ -18,7 +21,7 @@ import { constants as fsc } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { LOGIN_RE } from '../../shared/cloudNames';
-import { formatUsd, isUtcDay, utcDay } from '../../shared/halugraphAi';
+import { formatUsd, isAiModel, isUtcDay, utcDay } from '../../shared/halugraphAi';
 import { DEFAULT_CONFIG_PATH, loadCloudConfig } from '../config';
 import type { Clock } from '../contracts';
 import { AI_USAGE_SCHEMA } from './usage';
@@ -33,11 +36,13 @@ const MAX_USAGE_BYTES = 64 * 1024 * 1024;
 export const AI_USAGE_HELP = `usage: halugraph-cloud ai usage [--day YYYY-MM-DD] [--json] [--state-dir <dir>] [--config <cloud.yaml>]
 
 One UTC day of halugraph AI's usage as the broker recorded it (spec §13.17), read-only:
-the totals, one row per user, the used-up marks and whether the day's file is damaged.
+the totals, the use per model, one row per user, the used-up marks and whether the day's file is damaged.
   --day <day>        the UTC day (default: today)
   --json             the day as JSON
   --state-dir <dir>  the broker's state folder (default ${AI_STATE_DIR}; root only)
-  --config <file>    cloud.yaml, for the logins of data_dir's profiles (default ${DEFAULT_CONFIG_PATH})`;
+  --config <file>    cloud.yaml, for the logins of data_dir's profiles (default ${DEFAULT_CONFIG_PATH})
+
+also: halugraph-cloud ai preflight --key-file <file>: ask Google whether the models of cloud.yaml work (ai preflight --help)`;
 
 export interface AiUsageIo {
   stdout?: (line: string) => void;
@@ -95,8 +100,9 @@ export async function runAiUsage(argv: readonly string[], io: AiUsageIo = {}): P
     out(AI_USAGE_HELP);
     return 0;
   }
+  if (verb === 'preflight') return (await import('./preflightCli')).runAiPreflight(rest, io);
   if (verb !== 'usage') {
-    err(verb === undefined ? 'halugraph-cloud ai: which? usage' : `halugraph-cloud ai: unknown verb ${JSON.stringify(verb)}`);
+    err(verb === undefined ? 'halugraph-cloud ai: which? usage or preflight' : `halugraph-cloud ai: unknown verb ${JSON.stringify(verb)}`);
     err(AI_USAGE_HELP);
     return 2;
   }
@@ -209,6 +215,10 @@ export async function runAiUsage(argv: readonly string[], io: AiUsageIo = {}): P
     });
   }
   rows.sort((a, b) => a.userId - b.userId);
+  // only Gemini ids: the names reach the root operator's terminal
+  const models = Object.entries(isObj(doc.models) ? doc.models : {})
+    .filter((e): e is [string, Record<string, unknown>] => isAiModel(e[0]) && isObj(e[1]))
+    .map(([model, v]) => ({ model, microUsd: whole(v.microUsd), requests: whole(v.requests), inputTokens: whole(v.inputTokens), cachedTokens: whole(v.cachedTokens), outputTokens: whole(v.outputTokens), chargedAsReserved: whole(v.chargedAsReserved) }));
   const usedUp = isObj(doc.usedUp) ? doc.usedUp : {};
   const usedUpUsers = Array.isArray(usedUp.users) ? usedUp.users.filter((u): u is number => typeof u === 'number' && Number.isSafeInteger(u) && u > 0) : [];
   // exactly the names the store gives its copies (as doctor): the folder is the broker's, and a name with terminal
@@ -226,6 +236,7 @@ export async function runAiUsage(argv: readonly string[], io: AiUsageIo = {}): P
       chargedAsReserved: { requests: whole(charged.requests), microUsd: whole(charged.microUsd) },
       estimateBelowActual: whole(total.estimateBelowActual),
     },
+    ...(models.length > 0 ? { models } : {}),
     users: rows,
     usedUp: { total: usedUp.total === true, users: usedUpUsers },
     summarized: doc.summarized === true,
@@ -243,6 +254,15 @@ export async function runAiUsage(argv: readonly string[], io: AiUsageIo = {}): P
     `  total: ${formatUsd(t.microUsd)} used, ${formatUsd(t.reservedMicroUsd)} reserved · ${t.requests} requests · ${rows.length} users · ` +
       `charged as reserved: ${t.chargedAsReserved.requests} requests, ${formatUsd(t.chargedAsReserved.microUsd)} · input above the bound: ${t.estimateBelowActual}`,
   );
+  if (models.length > 0) {
+    out('  by model:');
+    for (const m of models) {
+      out(
+        `    ${m.model}: ${formatUsd(m.microUsd)} · ${m.requests} requests · in ${millions(m.inputTokens)}, cached ${millions(m.cachedTokens)}, out ${millions(m.outputTokens)}` +
+          (m.chargedAsReserved > 0 ? ` · charged as reserved: ${m.chargedAsReserved}` : ''),
+      );
+    }
+  }
   out(`  used up: ${summary.usedUp.total ? 'everyone' : 'not for everyone'}${usedUpUsers.length > 0 ? `; users: ${usedUpUsers.map(who).join(', ')}` : ''}`);
   out(`  summarized: ${summary.summarized ? 'yes' : 'no'}`);
   if (summary.damaged) out(`  damaged: this is the fail-closed file of a damaged day — halugraph AI is closed until 00:00 UTC (runbook: A damaged usage file)`);

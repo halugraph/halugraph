@@ -9,7 +9,11 @@
  *                           {"schema":1,"day":…,"total":{"microUsd","reservedMicroUsd","requests",
  *                            "chargedAsReserved":{"requests","microUsd"},"estimateBelowActual"},
  *                            "users":{"<id>":{"microUsd","reservedMicroUsd","requests","inputTokens","cachedTokens",
- *                            "outputTokens","chargedAsReserved"}},"usedUp":{"total","users":[…]},"summarized","damaged"}
+ *                            "outputTokens","chargedAsReserved"}},"models":{…},"usedUp":{"total","users":[…]},"summarized","damaged"}
+ *                           `models` (optional): {"<model>":{"microUsd","requests","inputTokens","cachedTokens",
+ *                           "outputTokens","chargedAsReserved"}}, at most 16. For the operator only: no budget reads it, so a
+ *                           malformed one is logged and starts empty instead of damaging the day. It can sum to less than
+ *                           the total (reservations spent after a crash name no model)
  *   usage-<day>.damaged-<n>.json   a damaged day file, kept for the operator
  *   outbox.json             {"schema":1,"nextSeq","dropped","events":[AiEvent…]} — ≤ 500 events, none older than 7 days;
  *                           numbered 1 … AI_MAX_ACK (2^50) and never past it: every seq is one the control protocol
@@ -44,10 +48,10 @@
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { cleanAiText, formatUsd, isIsoInstant, isUtcDay, utcDay, type AiTokens } from '../../shared/halugraphAi';
+import { cleanAiText, formatUsd, isAiModel, isIsoInstant, isUtcDay, utcDay, type AiTokens } from '../../shared/halugraphAi';
 import { writeFileAtomic } from '../auth/files';
 import type { Clock } from '../contracts';
-import { AI_EVENT_TYPES, AI_MAX_ACK, AI_MAX_EVENTS, AI_MAX_TEXT, type AiEvent } from './protocol';
+import { AI_EVENT_TYPES, AI_MAX_ACK, AI_MAX_EVENTS, AI_MAX_MODEL_ROWS, AI_MAX_TEXT, type AiEvent } from './protocol';
 
 export const AI_USAGE_SCHEMA = 1;
 /** Day files kept (spec §13.17 Metering). */
@@ -75,12 +79,20 @@ export interface AiReservation {
   userId: number;
   microUsd: number;
   inputTokens: number;
+  /** The model it is for (the use per model); absent: it counts in the totals only. */
+  model?: string;
 }
+
+export type AiReserveResult =
+  | { ok: true; reservation: AiReservation }
+  | { ok: false; code: 'budget-user' | 'budget-total' | 'busy' }
+  | { ok: false; code: 'budget-request'; of: 'user' | 'total' };
 
 export interface AiUsageStore {
   /**
    * Admission (spec §13.17 The bound and admission) in one synchronous step: the user's checks first, a definite
-   * refusal before `busy`.
+   * refusal before `busy`. `minReserve` is the smallest reservation of any offered model: "used up" means that not even that fits.
+   * `of`: whose budget a `budget-request` does not fit.
    */
   tryReserve(
     userId: number,
@@ -89,7 +101,8 @@ export interface AiUsageStore {
     userBudget: number,
     totalBudget: number,
     minReserve: number,
-  ): { ok: true; reservation: AiReservation } | { ok: false; code: 'budget-user' | 'budget-total' | 'budget-request' | 'busy' };
+    model?: string,
+  ): AiReserveResult;
   /** Resolves once a write holding `r` finished; rejects with `Error & {code: 'off' | 'busy'}`. */
   durable(r: AiReservation): Promise<void>;
   /** Takes back a reservation whose `durable()` failed (no request is counted). */
@@ -107,6 +120,8 @@ export interface AiUsageStore {
   };
   /** Today's users with requests or spending, by id. */
   rows(): { userId: number; usedMicroUsd: number; requests: number }[];
+  /** Today's use per model, by name. */
+  models(): { model: string; microUsd: number; requests: number }[];
   /** `ok`, or why the store cannot meter today (`aiState`'s store reason: a newer schema, a damaged day, a full disk). */
   state(): 'ok' | string;
   /** The outbox's events with `seq > after` (≤ 500). */
@@ -219,6 +234,8 @@ interface UserDay {
   chargedAsReserved: number;
 }
 
+type ModelDay = Omit<UserDay, 'reservedMicroUsd'>;
+
 interface TotalDay {
   microUsd: number;
   reservedMicroUsd: number;
@@ -231,6 +248,7 @@ interface DayData {
   day: string;
   total: TotalDay;
   users: Map<number, UserDay>;
+  models: Map<string, ModelDay>;
   usedUpTotal: boolean;
   usedUpUsers: Set<number>;
   summarized: boolean;
@@ -257,9 +275,25 @@ const whole = (v: number): number => (Number.isFinite(v) && v > 0 ? Math.min(Mat
 
 const emptyTotal = (): TotalDay => ({ microUsd: 0, reservedMicroUsd: 0, requests: 0, chargedAsReserved: { requests: 0, microUsd: 0 }, estimateBelowActual: 0 });
 const emptyUser = (): UserDay => ({ microUsd: 0, reservedMicroUsd: 0, requests: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, chargedAsReserved: 0 });
-const emptyData = (day: string): DayData => ({ day, total: emptyTotal(), users: new Map(), usedUpTotal: false, usedUpUsers: new Set(), summarized: false, damaged: false });
+const emptyData = (day: string): DayData => ({ day, total: emptyTotal(), users: new Map(), models: new Map(), usedUpTotal: false, usedUpUsers: new Set(), summarized: false, damaged: false });
 
-type Parsed = { kind: 'ok'; data: DayData } | { kind: 'newer'; schema: number } | { kind: 'damaged' };
+type Parsed = { kind: 'ok'; data: DayData; badModels: boolean } | { kind: 'newer'; schema: number } | { kind: 'damaged' };
+
+const MODEL_FIELDS = ['microUsd', 'requests', 'inputTokens', 'cachedTokens', 'outputTokens', 'chargedAsReserved'] as const;
+
+/** A day file's `models`; null when malformed. */
+function parseModels(v: unknown): Map<string, ModelDay> | null {
+  const out = new Map<string, ModelDay>();
+  if (v === undefined) return out;
+  if (!isObject(v)) return null;
+  const entries = Object.entries(v);
+  if (entries.length > AI_MAX_MODEL_ROWS) return null;
+  for (const [name, m] of entries) {
+    if (!isAiModel(name) || !isObject(m) || !MODEL_FIELDS.every((k) => isWhole(m[k]))) return null;
+    out.set(name, Object.fromEntries(MODEL_FIELDS.map((k) => [k, m[k]])) as unknown as ModelDay);
+  }
+  return out;
+}
 
 /** A day file's text → its data; anything that is not exactly schema 1's shape (for `day`) is damaged. */
 function parseDayFile(text: string, day: string): Parsed {
@@ -295,8 +329,10 @@ function parseDayFile(text: string, day: string): Parsed {
     });
   }
   if (!v.usedUp.users.every(isId)) return { kind: 'damaged' };
+  const models = parseModels(v.models);
   return {
     kind: 'ok',
+    badModels: models === null,
     data: {
       day,
       total: {
@@ -307,6 +343,7 @@ function parseDayFile(text: string, day: string): Parsed {
         estimateBelowActual: t.estimateBelowActual as number,
       },
       users,
+      models: models ?? new Map(),
       usedUpTotal: v.usedUp.total,
       usedUpUsers: new Set(v.usedUp.users as number[]),
       summarized: v.summarized,
@@ -323,6 +360,7 @@ function serializeDay(d: DayData): string {
     day: d.day,
     total: d.total,
     users,
+    ...(d.models.size > 0 ? { models: Object.fromEntries([...d.models].sort(([a], [b]) => (a < b ? -1 : 1))) } : {}),
     usedUp: { total: d.usedUpTotal, users: [...d.usedUpUsers].sort((a, b) => a - b) },
     summarized: d.summarized,
     damaged: d.damaged,
@@ -463,6 +501,7 @@ class UsageStore implements AiUsageStore {
       return;
     }
     if (p.data.summarized) return;
+    if (p.badModels) this.logBadModels(day);
     const d = this.makeDay(p.data);
     this.summarizeMoney(d);
     await this.outbox.until(this.outboxVersion).catch(() => undefined);
@@ -510,6 +549,7 @@ class UsageStore implements AiUsageStore {
       await d.writer.until(d.version).catch(() => undefined);
       return d;
     }
+    if (p.badModels) this.logBadModels(day);
     const d = this.makeDay(p.data);
     if (d.total.reservedMicroUsd > 0 || [...d.users.values()].some((u) => u.reservedMicroUsd > 0)) {
       // a crash's reservations count as spent
@@ -518,6 +558,10 @@ class UsageStore implements AiUsageStore {
       await d.writer.until(d.version).catch(() => undefined);
     }
     return d;
+  }
+
+  private logBadModels(day: string): void {
+    this.log(`ai: the use per model in usage-${day}.json was malformed: it starts empty (the totals and the budgets are not affected)`);
   }
 
   /** A day closed for everyone: spent = the total budget, `damaged: true`, marked used up (no event). */
@@ -663,6 +707,18 @@ class UsageStore implements AiUsageStore {
       d.users.set(userId, u);
     }
     return u;
+  }
+
+  /** The day's counts of a model; null without a name, or when the day already has 16 others. */
+  private modelOf(d: Day, model: string | undefined): ModelDay | null {
+    if (model === undefined || !isAiModel(model)) return null;
+    let m = d.models.get(model);
+    if (!m) {
+      if (d.models.size >= AI_MAX_MODEL_ROWS) return null;
+      m = { microUsd: 0, requests: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, chargedAsReserved: 0 };
+      d.models.set(model, m);
+    }
+    return m;
   }
 
   /** The first crossing of a budget on a day → one `ai-budget-used-up` (persisted with the day). */
@@ -845,7 +901,8 @@ class UsageStore implements AiUsageStore {
     userBudget: number,
     totalBudget: number,
     minReserve: number,
-  ): { ok: true; reservation: AiReservation } | { ok: false; code: 'budget-user' | 'budget-total' | 'budget-request' | 'busy' } {
+    model?: string,
+  ): AiReserveResult {
     if (this.closed) return { ok: false, code: 'busy' };
     // a budget gate refuses what it cannot read (NaN compares false, `whole` makes NaN and Infinity 0): never admitted
     const readable = (v: number) => Number.isFinite(v) && v >= 0;
@@ -866,22 +923,22 @@ class UsageStore implements AiUsageStore {
     const tSpent = d.total.microUsd;
     const tReserved = d.total.reservedMicroUsd;
     const min = this.minReserve;
-    let code: 'budget-user' | 'budget-total' | 'budget-request' | 'busy' | null = null;
-    if (uSpent + min > userBudget) code = 'budget-user';
-    else if (tSpent + min > totalBudget) code = 'budget-total';
-    else if (uSpent + cost > userBudget) code = 'budget-request';
-    else if (tSpent + cost > totalBudget) code = 'budget-total';
-    else if (uSpent + uReserved + cost > userBudget || tSpent + tReserved + cost > totalBudget) code = 'busy';
-    if (code !== null) {
+    let no: Exclude<AiReserveResult, { ok: true }> | null = null;
+    if (uSpent + min > userBudget) no = { ok: false, code: 'budget-user' };
+    else if (tSpent + min > totalBudget) no = { ok: false, code: 'budget-total' };
+    else if (uSpent + cost > userBudget) no = { ok: false, code: 'budget-request', of: 'user' };
+    else if (tSpent + cost > totalBudget) no = { ok: false, code: 'budget-request', of: 'total' };
+    else if (uSpent + uReserved + cost > userBudget || tSpent + tReserved + cost > totalBudget) no = { ok: false, code: 'busy' };
+    if (no !== null) {
       this.checkUsedUp(d, userId, userBudget, totalBudget);
-      return { ok: false, code };
+      return no;
     }
     const user = this.userOf(d, userId);
     user.reservedMicroUsd += cost;
     d.total.reservedMicroUsd += cost;
     d.inflight++;
     d.version++;
-    return { ok: true, reservation: { day: d.day, userId, microUsd: cost, inputTokens: whole(inputTokens) } };
+    return { ok: true, reservation: { day: d.day, userId, microUsd: cost, inputTokens: whole(inputTokens), ...(model !== undefined ? { model } : {}) } };
   }
 
   durable(r: AiReservation): Promise<void> {
@@ -918,13 +975,21 @@ class UsageStore implements AiUsageStore {
     d.total.microUsd += micro;
     u.requests++;
     d.total.requests++;
+    const m = this.modelOf(d, r.model);
+    if (m) {
+      m.microUsd += micro;
+      m.requests++;
+    }
     if (tokens) {
-      u.inputTokens += whole(tokens.prompt);
-      u.cachedTokens += whole(tokens.cached);
-      u.outputTokens += whole(tokens.candidates) + whole(tokens.thoughts);
+      for (const t of m ? [u, m] : [u]) {
+        t.inputTokens += whole(tokens.prompt);
+        t.cachedTokens += whole(tokens.cached);
+        t.outputTokens += whole(tokens.candidates) + whole(tokens.thoughts);
+      }
     }
     if (flags?.chargedAsReserved) {
       u.chargedAsReserved++;
+      if (m) m.chargedAsReserved++;
       d.total.chargedAsReserved.requests++;
       d.total.chargedAsReserved.microUsd += micro;
     }
@@ -979,6 +1044,10 @@ class UsageStore implements AiUsageStore {
       .filter(([, u]) => u.requests > 0 || u.microUsd > 0)
       .sort((a, b) => a[0] - b[0])
       .map(([userId, u]) => ({ userId, usedMicroUsd: u.microUsd, requests: u.requests }));
+  }
+
+  models(): { model: string; microUsd: number; requests: number }[] {
+    return [...this.current().models].sort(([a], [b]) => (a < b ? -1 : 1)).map(([model, m]) => ({ model, microUsd: m.microUsd, requests: m.requests }));
   }
 
   state(): 'ok' | string {

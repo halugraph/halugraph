@@ -232,7 +232,7 @@ describe('docs/user on MCP (M6)', () => {
     expect(row, 'the Codex time-out row of the troubleshooting table').toBeTruthy();
     expect(row).toContain('`tool_timeout_sec`');
     expect(row).toContain('`HALUGRAPH_MCP_TOOL_TIMEOUT_SEC`');
-    // Codex sends no cancel: until its next call supersedes it, the call it gave up on still waits in
+    // Codex 0.160 and older send no cancel (0.180 does): until its next call supersedes it, the call it gave up on still waits in
     // halugraph, and an event arriving in that window is lost (spec §6.5 "Known gap (Codex)"; everything
     // after the next call is safe — "Superseded calls")
     expect(row).not.toMatch(/stays queued/);
@@ -240,7 +240,7 @@ describe('docs/user on MCP (M6)', () => {
     // and the loop section does not promise more than that
     const loop = section(doc, /^The loop over MCP$/);
     expect(plain(loop)).toMatch(/Events are never lost/);
-    expect(plain(loop)).toMatch(/Codex never cancels a call it gives up on/);
+    expect(plain(loop)).toMatch(/older Codex \([^)]*\) never cancels a call it gives up on/);
   });
 
   it('(OpenCode) troubleshooting.md: "MCP error -32001" quotes both numbers of opencode.json, which agree with the wait cap', () => {

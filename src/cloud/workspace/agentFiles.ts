@@ -19,7 +19,7 @@
  * (at the root or deeper); everything under `process/`, `tools/cmd/` and `tools/doc/` at the root (and those folders, or
  * `tools`, when they are links); files named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`,
  * `opencode.json` or `opencode.jsonc` in any folder; `.mcp.json` at the root. These are what the pinned CLIs
- * (`deploy/workspace/versions.env`: Claude Code 2.1.287, Codex 0.160.0, OpenCode 1.18.34) load as settings,
+ * (`deploy/workspace/versions.env`: Claude Code 2.1.358, Codex 0.180.0, OpenCode 1.19.6) load as settings,
  * permissions, hooks, MCP servers, rules, skills, commands, agents, plugins and instructions — Claude Code
  * `.claude/{settings.json,settings.local.json,commands,agents,skills,hooks}`, `.mcp.json`, `CLAUDE.md` /
  * `CLAUDE.local.md` (a subfolder's too when it works there); Codex `.codex/{config.toml,rules}`, `AGENTS.md` /
@@ -27,7 +27,8 @@
  * plugin,tool,…}`, `AGENTS.md` (`CLAUDE.md` as its fallback); `.agents/` (rules, skills and MCP configuration that
  * agents read there — Antigravity's `.agents/{rules,mcp_config.json}`) — plus what the manual tells the agent to follow and run
  * (`process/`, `tools/`). Checked from the CLIs' documentation for those versions (not by a run: the tests never start a
- * real agent); a pin update checks the list again.
+ * real agent); a pin update checks the list again (these versions:
+ * Claude Code's changelog, Codex's release notes, OpenCode's source — no new place).
  *
  * **The record** (`<project>/.git/halugraph-agent-files.json` = `{"v": 1, "source", "changed", "count"}`, ≤ 64 KiB,
  * 0644): written by an import whose check found `count > 0` (`writeAgentFilesRecord`) and by a pull that brought such files

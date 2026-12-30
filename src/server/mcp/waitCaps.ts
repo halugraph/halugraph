@@ -13,7 +13,7 @@
  *
  * The client is its `clientInfo.name` from `initialize` (any letter case, trimmed; the exact name only). Claude Code
  * moves a call that runs longer than 120 s to the background unless `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` is `0`
- * (hence 100 s). Codex cuts a call after `tool_timeout_sec` without a cancel. *(OpenCode)* OpenCode cuts a call after
+ * (hence 100 s). Codex cuts a call after `tool_timeout_sec` (0.160.0 and older without a cancel). *(OpenCode)* OpenCode cuts a call after
  * its per-server `timeout` (else the MCP SDK's 60 s), restarted by every progress notification, and then cancels it;
  * without a reported limit it gets 50 s, below the 60 s default without relying on progress (tools.ts sends progress
  * every 15 s). The seeded `opencode.json` reports 600 (`environment`) next to its `timeout: 600000`.

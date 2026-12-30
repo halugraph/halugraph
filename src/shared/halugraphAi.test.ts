@@ -15,14 +15,20 @@ import {
   AI_REFUSAL_CODES,
   AI_REFUSALS,
   AI_SOCKET_IN_CONTAINER,
+  AI_THINKING_LEVELS,
+  aiBudgetRequestText,
   aiErrorBody,
+  aiModelQuotaText,
   aiModelText,
   aiTooBigText,
+  cloudAiInfoOf,
+  costBoundMicroUsd,
   costMicroUsd,
   formatUsd,
   geminiDisplayName,
   HALUGRAPH_AI,
   isAiModel,
+  isAiThinking,
   isCloudAiInfo,
   isIsoInstant,
   isUtcDay,
@@ -49,6 +55,23 @@ const ZERO: AiTokens = { prompt: 0, cached: 0, candidates: 0, thoughts: 0, toolP
  */
 const P2026: AiPrice = { model: 'gemini-3.8-flash', from: '2026-09-02', inputPico: 750_000, outputPico: 3_750_000, cachedInputPico: 75_000, audioInputPico: 750_000 };
 const P2027: AiPrice = { model: 'gemini-3.8-flash', from: '2027-01-01', inputPico: 1_500_000, outputPico: 7_500_000, cachedInputPico: 150_000, audioInputPico: 1_500_000 };
+/** A Gemini model's price from USD per 1M tokens (Google's paid Standard tier, read 2026-12-30), audio as text. */
+const usd = (model: string, from: string, input: number, output: number, cached: number, cacheWrite?: number): AiPrice => ({
+  model,
+  from,
+  inputPico: Math.round(input * 1e6),
+  outputPico: Math.round(output * 1e6),
+  cachedInputPico: Math.round(cached * 1e6),
+  audioInputPico: Math.round(input * 1e6),
+  ...(cacheWrite === undefined ? {} : { cacheWritePico: Math.round(cacheWrite * 1e6) }),
+});
+const HELIUM = usd('gemini-helium', '2026-12-18', 1.5, 7.5, 0.075);
+const NEON = usd('gemini-4-neon', '2026-11-18', 3, 15, 0.15);
+const CARBON = usd('gemini-4-carbon', '2026-12-01', 4, 20, 0.2);
+/** From 2027-01-12 a cache write costs 1.25 times the input price on all Gemini 4 models, Helium included. */
+const HELIUM_W = usd('gemini-helium', '2027-01-12', 1.5, 7.5, 0.075, 1.875);
+const NEON_W = usd('gemini-4-neon', '2027-01-12', 3, 15, 0.15, 3.75);
+const CARBON_W = usd('gemini-4-carbon', '2027-01-12', 4, 20, 0.2, 5);
 
 /**
  * Spec §13.17 Errors' table, copied: [HTTP, status, retried by OpenCode, text]. A change of the table must change this
@@ -76,11 +99,11 @@ const TABLE: Record<AiRefusalCode, [number, string, boolean, string]> = {
 const CODES = Object.keys(TABLE) as AiRefusalCode[];
 
 // ---------------------------------------------------------------------------------------------------------------
-// OpenCode 1.18.34's rules (tag v1.18.34), as fixtures copied BYTE FOR BYTE from its source (spec §13.17 Errors):
+// OpenCode 1.19.6's rules (tag v1.19.6), as fixtures copied BYTE FOR BYTE from its source (spec §13.17 Errors):
 //   packages/opencode/src/session/retry.ts:33-41 — RETRYABLE_MESSAGE_PATTERNS, matched against the message AND the raw
 //     response body (`retryable`, :85-100); plus the status rule: @ai-sdk/provider src/errors/api-call-error.ts:28-32
 //     `isRetryable` (408 | 409 | 429 | ≥ 500) or a status ≥ 500;
-//   packages/llm/src/provider-error.ts:4-32 — the context-overflow `patterns`, :34 `exclusions`, :36-38
+//   packages/llm/src/provider-error.ts:4-34 — the context-overflow `patterns`, :36 `exclusions`, :38-40
 //     `isContextOverflow` (with its "(no body)" rule), applied to the message (provider/error.ts:175, which also
 //     makes `statusCode === 413` an overflow) and to the raw body (llm/src/route/executor.ts:262).
 // ---------------------------------------------------------------------------------------------------------------
@@ -113,6 +136,8 @@ const OVERFLOW_PATTERNS: readonly RegExp[] = [
   /exceeded model token limit/i,
   /context[_ ]length[_ ]exceeded/i,
   /request entity too large/i,
+  /request body too large/i,
+  /multimodal data size is too large/i,
   /context length is only \d+ tokens/i,
   /input length.*exceeds.*context length/i,
   /prompt too long; exceeded (?:max )?context length/i,
@@ -181,6 +206,62 @@ describe('the refusal texts (spec §13.17 Errors)', () => {
   });
 });
 
+describe('the texts of a site that offers several models (spec §13.17 Errors)', () => {
+  const USER_NONE = TABLE['budget-request'][3];
+  const TOTAL_NONE = "This step needs more than is left of halugraph AI's budget for everyone today. Start a new session (/new) to send less, or use your own AI.";
+  const named = { model: 'gemini-4-carbon', cheaper: 'gemini-helium' };
+
+  it('aiModelText: one model as before (also as a list), two, three; none', () => {
+    const tail = 'Choose one with /models; if it is not there, restart your workspace.';
+    expect(aiModelText(['gemini-3.8-flash'])).toBe(TABLE.model[3]);
+    expect(aiModelText(['gemini-helium', 'gemini-4-carbon'])).toBe(`halugraph AI offers gemini-helium and gemini-4-carbon only. ${tail}`);
+    expect(aiModelText(['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon'])).toBe(`halugraph AI offers gemini-helium, gemini-4-neon and gemini-4-carbon only. ${tail}`);
+    expect(aiModelText([])).toBe('halugraph AI does not offer this model.');
+    // one name OpenCode would retry leaves all of them out
+    expect(aiModelText(['gemini-helium', 'gemini-5-0524'])).toBe('halugraph AI does not offer this model.');
+  });
+
+  it('aiBudgetRequestText: the user or everyone, with and without a cheaper model', () => {
+    expect(aiBudgetRequestText('user')).toBe(USER_NONE);
+    expect(aiBudgetRequestText('user', named)).toBe(
+      'This step needs more of your halugraph AI budget than you have left today with Gemini 4 Carbon. Choose Gemini Helium (/models), start a new session (/new) to send less, or use your own AI.',
+    );
+    expect(aiBudgetRequestText('total')).toBe(TOTAL_NONE);
+    expect(aiBudgetRequestText('total', named)).toBe(
+      "This step needs more than is left of halugraph AI's budget for everyone today with Gemini 4 Carbon. Choose Gemini Helium (/models), start a new session (/new) to send less, or use your own AI.",
+    );
+    for (const bad of [{ ...named, model: 'gemini-5-0524' }, { ...named, cheaper: 'gemini-5-0524' }]) {
+      expect(aiBudgetRequestText('user', bad)).toBe(USER_NONE);
+      expect(aiBudgetRequestText('total', bad)).toBe(TOTAL_NONE);
+    }
+  });
+
+  it("aiModelQuotaText: Google's daily limit is the model's, not the site's", () => {
+    const rest = "has reached Google's daily limit for this site; it comes back by 08:00 UTC. Choose another model (/models) or use your own AI.";
+    expect(aiModelQuotaText('gemini-4-carbon')).toBe(`Gemini 4 Carbon ${rest}`);
+    expect(aiModelQuotaText('gemini-5-0524')).toBe(`This Gemini model ${rest}`);
+  });
+
+  it('OpenCode neither retries nor compacts on any of them, and none names money', () => {
+    const names = ['gemini-helium', 'gemini-4-carbon', 'gemini-4-neon', 'gemini-5-0524', 'gemini-4-500k', 'gemini-exp-1429'];
+    for (const a of names) {
+      const texts: [AiRefusalCode, string][] = [['upstream-quota', aiModelQuotaText(a)]];
+      for (const b of names) {
+        texts.push(['model', aiModelText([a, b])], ['model', aiModelText([a, 'gemini-3.8-flash', b])]);
+        for (const of of ['user', 'total'] as const) texts.push(['budget-request', aiBudgetRequestText(of)], ['budget-request', aiBudgetRequestText(of, { model: a, cheaper: b })]);
+      }
+      for (const [code, text] of texts) {
+        const http = AI_REFUSALS[code].http;
+        const body = aiErrorBody(code, text);
+        expect(retriedByOpenCode(http, body), text).toBe(false);
+        expect(isOverflow(http, text, body), text).toBe(false);
+        expect(opencodeRetriesOrCompacts(text, body), text).toBe(false);
+        expect(text).not.toMatch(/\$|\bUSD\b|Halugraph/);
+      }
+    }
+  });
+});
+
 describe('aiErrorBody (spec §13.17 Errors)', () => {
   it.each(CODES)('%s: Google’s error shape with an ErrorInfo of domain halugraph', (code) => {
     const [http, status, , text] = TABLE[code];
@@ -219,7 +300,7 @@ describe('aiErrorBody (spec §13.17 Errors)', () => {
   });
 });
 
-describe("OpenCode 1.18.34's retry and overflow rules (spec §13.17 Errors)", () => {
+describe("OpenCode 1.19.6's retry and overflow rules (spec §13.17 Errors)", () => {
   it.each(CODES)('%s: retried by OpenCode exactly when the table says so', (code) => {
     expect(retriedByOpenCode(AI_REFUSALS[code].http, aiErrorBody(code))).toBe(TABLE[code][2]);
   });
@@ -271,6 +352,8 @@ describe("OpenCode 1.18.34's retry and overflow rules (spec §13.17 Errors)", ()
       'Socket hang up',
       'The input token count (1048577) exceeds the maximum number of tokens allowed (1048576).',
       'request_too_large',
+      'Request body too large.', // (this one and the next: since OpenCode 1.19)
+      'Multimodal data size is too large',
       'exceeds the limit of 7',
       'Please reduce the length of the messages.',
       'The prompt has 1,200,000 tokens, but the configured context size is 1,048,576 tokens.',
@@ -463,6 +546,69 @@ describe('costMicroUsd (spec §13.17 Metering)', () => {
   });
 });
 
+describe('cache writes (spec §13.17 Metering): input not read from the cache costs the dearer of the input and the write price', () => {
+  it('a typical step: 50 000 cached, 10 000 new, 1 000 out', () => {
+    const t = { ...ZERO, prompt: 60_000, cached: 50_000, candidates: 600, thoughts: 400 };
+    expect(costMicroUsd(t, HELIUM)).toBe(26_250);
+    expect(costMicroUsd(t, HELIUM_W)).toBe(30_000);
+    expect(costMicroUsd(t, CARBON)).toBe(70_000);
+    expect(costMicroUsd(t, CARBON_W)).toBe(80_000);
+  });
+
+  it('audio not cached costs at least the write price; a dearer audio price stays; tool prompts stay at the input price', () => {
+    const t = { ...ZERO, prompt: 1_000, audioPrompt: 1_000 };
+    expect(costMicroUsd(t, CARBON_W)).toBe(5_000);
+    expect(costMicroUsd(t, { ...CARBON_W, audioInputPico: 9_000_000 })).toBe(9_000);
+    expect(costMicroUsd({ ...ZERO, toolPrompt: 1_000 }, CARBON_W)).toBe(4_000);
+    expect(costMicroUsd({ ...ZERO, prompt: 1_000, cached: 1_000 }, CARBON_W)).toBe(200);
+  });
+
+  it('a write price below the input price changes nothing', () => {
+    const t = { ...ZERO, prompt: 90_000, cached: 1_000, candidates: 77, audioPrompt: 500 };
+    const p = { ...CARBON, cacheWritePico: 1 };
+    expect(costMicroUsd(t, p)).toBe(costMicroUsd(t, CARBON));
+    expect(minReserveMicroUsd(p, 32_000)).toBe(minReserveMicroUsd(CARBON, 32_000));
+    expect(costBoundMicroUsd(90_000, 77, p)).toBe(costBoundMicroUsd(90_000, 77, CARBON));
+  });
+});
+
+describe('costBoundMicroUsd (spec §13.17 The bound and admission)', () => {
+  it('the input at the dearest input price, the output at its price, rounded up', () => {
+    expect(costBoundMicroUsd(100_000, 32_000, P2026)).toBe(195_000);
+    expect(costBoundMicroUsd(1_000, 0, { ...P2026, audioInputPico: 2_000_000 })).toBe(2_000);
+    expect(costBoundMicroUsd(1_000, 0, { ...P2026, cachedInputPico: 3_000_000 })).toBe(3_000);
+    expect(costBoundMicroUsd(1, 0, { ...P2026, inputPico: 1, cachedInputPico: 1, audioInputPico: 1 })).toBe(1);
+    expect(costBoundMicroUsd(0.2, -5, P2026)).toBe(1);
+    // 500 000 tokens not cached, and a nearly full context
+    expect(costBoundMicroUsd(500_000, 32_000, CARBON_W)).toBe(3_140_000);
+    expect(costBoundMicroUsd(500_000, 32_000, HELIUM_W)).toBe(1_177_500);
+    expect(costBoundMicroUsd(1_048_576, 32_000, CARBON_W)).toBe(5_882_880);
+  });
+
+  it('seeded property: no usage within the bound costs more than the bound, whatever the prices', () => {
+    for (const seed of [11, 12, 13, 14, 15, 16]) {
+      const rng = makeRng(seed);
+      const n = (max: number) => rng.int(max + 1);
+      for (let i = 0; i < 400; i++) {
+        const price: AiPrice = { model: 'gemini-x', from: '2026-01-01', inputPico: 1 + n(1e9), outputPico: 1 + n(1e9), cachedInputPico: 1 + n(1e9), audioInputPico: 1 + n(1e9) };
+        if (rng.chance(0.7)) price.cacheWritePico = 1 + n(1e9);
+        const input = n(2 ** 21);
+        const out = n(65_536);
+        const prompt = n(input);
+        const cached = n(prompt);
+        const audioPrompt = n(prompt);
+        const candidates = n(out);
+        const t: AiTokens = { prompt, cached, candidates, thoughts: n(out - candidates), toolPrompt: n(input - prompt), audioPrompt, audioCached: Math.max(n(Math.min(audioPrompt, cached)), audioPrompt - (prompt - cached)) };
+        const at = `seed ${seed} #${i} ${JSON.stringify({ t, price })}`;
+        const c = costMicroUsd(t, price);
+        expect(c, at).toBeLessThanOrEqual(costBoundMicroUsd(input, out, price));
+        const { cacheWritePico: _, ...without } = price;
+        expect(c, at).toBeGreaterThanOrEqual(costMicroUsd(t, without));
+      }
+    }
+  });
+});
+
 describe('priceFor (spec §13.17 Configuration)', () => {
   const OTHER: AiPrice = { ...P2026, model: 'gemini-4-flash', from: '2026-10-01', inputPico: 9, outputPico: 9, cachedInputPico: 9, audioInputPico: 9 };
   const prices = [P2026, P2027, OTHER];
@@ -571,6 +717,17 @@ describe('minReserveMicroUsd (spec §13.17 One request, step 10)', () => {
     expect(minReserveMicroUsd(P2027, 32_000)).toBe(246_144);
     expect(minReserveMicroUsd({ ...P2026, inputPico: 1, outputPico: 1 }, 1)).toBe(1);
   });
+
+  it.each([
+    ['Helium', HELIUM, 246_144],
+    ['Helium with cache writes', HELIUM_W, 247_680],
+    ['Neon', NEON, 492_288],
+    ['Neon with cache writes', NEON_W, 495_360],
+    ['Carbon', CARBON, 656_384],
+    ['Carbon with cache writes', CARBON_W, 660_480],
+  ] as const)('%s', (_name, price, micro) => {
+    expect(minReserveMicroUsd(price, 32_000)).toBe(micro);
+  });
 });
 
 describe('formatUsd', () => {
@@ -599,6 +756,8 @@ describe('geminiDisplayName', () => {
     expect(geminiDisplayName('gemini-3.8-flash')).toBe('Gemini 3.8 Flash');
     expect(geminiDisplayName('gemini-3-pro-preview')).toBe('Gemini 3 Pro Preview');
     expect(geminiDisplayName('gemini-3.8-flash-lite')).toBe('Gemini 3.8 Flash Lite');
+    expect(geminiDisplayName('gemini-helium')).toBe('Gemini Helium');
+    expect(geminiDisplayName('gemini-4-carbon')).toBe('Gemini 4 Carbon');
   });
 });
 
@@ -619,6 +778,14 @@ describe('AI_MODEL_RE / isAiModel (spec §13.17 Configuration)', () => {
       expect(isAiModel(m), JSON.stringify(m)).toBe(false);
     }
     for (const v of [undefined, null, 42, ['gemini-3']]) expect(isAiModel(v)).toBe(false);
+  });
+});
+
+describe('isAiThinking', () => {
+  it("Gemini's five levels, lower case only", () => {
+    expect(AI_THINKING_LEVELS).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh']);
+    for (const t of AI_THINKING_LEVELS) expect(isAiThinking(t)).toBe(true);
+    for (const v of ['', 'max', 'HIGH', 'none', null, undefined, 3, ['low']]) expect(isAiThinking(v)).toBe(false);
   });
 });
 
@@ -650,5 +817,51 @@ describe('isCloudAiInfo (spec §13.17 Dashboard and admin)', () => {
       { ...ok, lastError: { code: 'busy', text: 'x', at: 'yesterday' } },
     ];
     for (const v of bad) expect(isCloudAiInfo(v), JSON.stringify(v)).toBe(false);
+  });
+});
+
+describe('cloudAiInfoOf (spec §13.17 Dashboard and admin): a bad list of models never hides the budget', () => {
+  const ok: CloudAiInfo = { model: 'gemini-helium', usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-12-31T00:00:00.000Z' };
+  const helium = { model: 'gemini-helium', thinking: 'medium' };
+  const carbon = { model: 'gemini-4-carbon', thinking: 'medium' };
+
+  it('without models, and with well-formed ones: everything is kept', () => {
+    for (const v of [
+      ok,
+      { ...ok, problem: { code: 'off', text: AI_OFF_TEXT } },
+      { ...ok, models: [helium] },
+      { ...ok, models: [{ ...helium, costFactor: 1 }, { ...carbon, note: 'strongest reasoning', costFactor: 2.7, blocked: 'user' }] },
+      { ...ok, models: [helium, { ...carbon, thinking: 'xhigh', note: 'x'.repeat(80), blocked: 'total' }, { ...carbon, model: 'gemini-4-neon' }, { ...carbon, model: 'gemini-3.8-flash' }] },
+    ])
+      expect(cloudAiInfoOf(v), JSON.stringify(v)).toEqual(v);
+  });
+
+  it('malformed models: a copy without them', () => {
+    const bad: unknown[] = [
+      null,
+      {},
+      'gemini-helium',
+      [],
+      [helium, carbon, { ...carbon, model: 'gemini-a' }, { ...carbon, model: 'gemini-b' }, { ...carbon, model: 'gemini-c' }],
+      [helium, helium],
+      [carbon, helium], // the first is `model`
+      [helium, null],
+      [helium, { ...carbon, model: 'models/x' }],
+      [helium, { ...carbon, thinking: 'max' }],
+      [helium, { model: 'gemini-4-carbon' }],
+      ...['', 'x'.repeat(81), 'a\nb', 7].map((note) => [helium, { ...carbon, note }]),
+      ...[0.9, Number.NaN, Number.POSITIVE_INFINITY, '2'].map((costFactor) => [helium, { ...carbon, costFactor }]),
+      ...['everyone', true, null].map((blocked) => [helium, { ...carbon, blocked }]),
+    ];
+    for (const models of bad) {
+      const v = Object.freeze({ ...ok, models });
+      const got = cloudAiInfoOf(v);
+      expect(got, JSON.stringify(models)).toEqual(ok);
+      expect(got).not.toHaveProperty('models');
+    }
+  });
+
+  it('a malformed rest is null, whatever the models', () => {
+    for (const v of [null, undefined, 'x', [], { ...ok, usedMicroUsd: -1 }, { ...ok, model: 'x', models: [helium] }]) expect(cloudAiInfoOf(v)).toBeNull();
   });
 });

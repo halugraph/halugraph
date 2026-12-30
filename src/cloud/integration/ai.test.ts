@@ -157,17 +157,21 @@ describe.skipIf(skip)('halugraph AI end to end (spec §13.17) — cloud mode is 
     expect(g.headers['x-goog-api-key']).toBe(FAKE_GEMINI_KEY);
     expect(g.headers['x-opencode-session-id']).toBeUndefined();
     expect(g.headers['user-agent']).toMatch(/^halugraph-ai\//);
-    const body = g.body as { generationConfig: Record<string, unknown>; labels?: Record<string, string> };
+    const body = g.body as { generationConfig: Record<string, unknown>; labels?: Record<string, string>; store?: unknown };
     expect(body.generationConfig.maxOutputTokens).toBe(32_000);
     expect(body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'medium', includeThoughts: true });
     expect(JSON.stringify(body)).not.toContain('thinkingBudget');
     expect(body.labels?.safety_identifier).toMatch(/^hlg-[0-9a-f]{24}$/);
+    expect(body.store).toBe(false);
     // /me (cached 5 s per user) shows the cost of the fake's default usage
     const used = await eventually(async () => {
       const me = (await alice.get('/_/api/me')).json();
       return me.ai?.usedMicroUsd > 0 ? me.ai.usedMicroUsd : undefined;
     }, 15_000);
     expect(used).toBeGreaterThan(0);
+    // the use per model, all of it on the one model
+    const overview = JSON.parse(await h.ai!.broker.control(JSON.stringify({ verb: 'overview' })));
+    expect(overview.models).toEqual([{ model: 'gemini-3.8-flash', thinking: 'medium', microUsd: overview.usedMicroUsd, requests: overview.requests }]);
   }, 120_000);
 
   it("bob's key on alice's forwarder → 403 key", async () => {

@@ -1,4 +1,5 @@
 import { AI_REFUSAL_CODES, AI_REFUSALS, opencodeRetriesOrCompacts } from './halugraphAi';
+import { aiBudgetRequestText, aiModelQuotaText, aiModelText } from './halugraphAi';
 import { asSiteNames, commitSubject, parseSiteNames, sayer, sayNames, siteRefusalText, type SiteNames, sayTail } from './siteNames';
 
 const ACME: SiteNames = { name: 'Acme', site: 'acme.example', aiName: 'Acme AI', ownAi: true };
@@ -73,6 +74,19 @@ describe('siteRefusalText: the refusals of the site\'s AI', () => {
           expect(opencodeRetriesOrCompacts(text, JSON.stringify(text)), `${name}, ${c}: ${text}`).toBe(opencodeRetriesOrCompacts(before, JSON.stringify(before)));
         }
     expect(siteRefusalText({ ...ACME, aiName: 'Studio 500' }, 'off')).toBe('This AI is off on this site right now. You can still use your own AI.');
+  });
+  it('the texts of a site with several models: the name, and whole sentences without an AI of the user\'s own', () => {
+    const only = { ...ACME, ownAi: false };
+    const named = { model: 'gemini-4-carbon', cheaper: 'gemini-helium' };
+    expect(siteRefusalText(ACME, 'budget-request', aiBudgetRequestText('total', named))).toBe(
+      "This step needs more than is left of Acme AI's budget for everyone today with Gemini 4 Carbon. Choose Gemini Helium (/models), start a new session (/new) to send less, or use your own AI.",
+    );
+    expect(siteRefusalText(only, 'budget-request', aiBudgetRequestText('user', named))).toBe(
+      'This step needs more of your Acme AI budget than you have left today with Gemini 4 Carbon. Choose Gemini Helium (/models) or start a new session (/new) to send less.',
+    );
+    expect(siteRefusalText(only, 'budget-request', aiBudgetRequestText('total'))).toBe("This step needs more than is left of Acme AI's budget for everyone today. Start a new session (/new) to send less.");
+    expect(siteRefusalText(only, 'upstream-quota', aiModelQuotaText('gemini-4-carbon'))).toBe("Gemini 4 Carbon has reached Google's daily limit for this site; it comes back by 08:00 UTC. Choose another model (/models).");
+    expect(siteRefusalText(ACME, 'model', aiModelText(['gemini-helium', 'gemini-4-carbon']))).toBe('Acme AI offers gemini-helium and gemini-4-carbon only. Choose one with /models; if it is not there, restart your workspace.');
   });
   it('a sentence of the scanner takes the name too', () => {
     expect(siteRefusalText(ACME, 'request', 'halugraph AI takes "contents" only once.')).toBe('Acme AI takes "contents" only once.');

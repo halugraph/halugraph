@@ -230,7 +230,8 @@ Typecheck only your paths while others work in parallel:
   Gemini (`src/cloud/testing/fakeGemini.ts`); no environment variable or cloud.yaml key carries a Gemini key (the
   harness and `halugraph-cloud dev` refuse to start with `GEMINI_API_KEY`, `GOOGLE_API_KEY` or
   `GOOGLE_GENERATIVE_AI_API_KEY` set); `createAiBroker` refuses a non-loopback origin unless `remoteUpstream`, which
-  only `runAiBroker` sets; no WebFetch / curl to Google's API. The key is the owner's alone. "halugraph AI" is always
+  only `runAiBroker` sets; `halugraph-cloud ai preflight` calls Google with the real key, so only the owner runs it (tests give it the fake);
+  no WebFetch / curl to Google's API. The key is the owner's alone. "halugraph AI" is always
   written with a lower-case "halugraph".
 * **Agents never sign releases** *(installers, spec §14.9)*. Never run `npm run sign-release` with the real key (it is
   encrypted, its passphrase is the owner's, and the tool refuses without a terminal); never read or copy

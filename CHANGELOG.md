@@ -10,6 +10,22 @@
   back. In the simple view's bar the buttons are icons below 800 px (was 640 px), and Save below 480 px, so that all fit. New: `hideTerminals`,
   `showHiddenTerminals`, `HideTerminalButton.tsx`, `StripActions.tsx`.
 
+### Agent CLIs
+
+- **halugraph.com's workspaces get newer agents** (asked for: "we should update opencode, claude code and codex to their latest versions"):
+  Claude Code 2.1.358, Codex 0.180.0 and OpenCode 1.19.6, from 2.1.287, 0.160.0 and 1.18.34. Checked on Linux with the real programs
+  and fake models only; not on Windows. Older versions on your own computer keep working. A workspace gets them at its next restart
+  after the release.
+- **Codex again reads what each halugraph skill is for.** Codex 0.180 lists skills by name only; the `.codex/config.toml` of new projects
+  and the workspace image turn that off. On your own computer, add `[features]` with `omit_skill_descriptions = false` to an older
+  project's file. Spec §11.7.
+- **A workspace runs the Codex of its image.** Codex started a background copy of itself from the home folder, so an existing home would have
+  stayed on 0.160.0. The image's `/etc/codex/config.toml` turns that copy off, which also saves over 400 MB per new home. Spec §13.4.
+- Claude Code's first question now reads *Trust this folder?*; the docs say so. halugraph AI knows the two new "too large" texts OpenCode 1.19
+  compacts on.
+- Tests: `aiOpencode.test.ts` really sends a request over the limit now, and its relay case and `opencode-tui.spec.ts` no longer fail for reasons of their
+  own. They did so with 1.18.34 too.
+
 ### halugraph AI
 
 - **halugraph AI starts by itself when you open a project** (asked for: "If halugraph AI is available, it should be auto started, and the
@@ -22,6 +38,25 @@
 - **OpenCode with halugraph AI starts in a workspace again.** Docker mounted `/tmp` so that nothing there may run, and the
   launcher ended with "Permission denied". Spec §13.4 says `exec` now, and `doctor`'s probe workspace runs a program from
   `/tmp`. A workspace gets it at its next restart.
+- **The ground for two Gemini models to choose from** ("do the work for the new google models"). Spec §13.17 *Several models*, *Metering*,
+  *Errors*. The shared contracts can name up to four models, the texts for choosing
+  another one are written, and the meter can charge cache writes, for which Google asks 1.25 times the input price on all Gemini 4 models,
+  Gemini Helium included, from 2027-01-12.
+- **`cloud.yaml` can list up to four Gemini models** (`ai.models`, each with `thinking` and a `note`), and a price can have `cache_write`; the
+  thinking levels `minimal` and `xhigh` are accepted. Spec §13.17 *Configuration*, *The broker*, *One request*. The broker checks and prices each request by
+  its own model. A day is used up only when not even the cheapest model fits; a step that is too dear for one model names a cheaper one that
+  does fit. `halugraph-cloud ai usage` shows the use by model, and `doctor` checks each model's price and thinking level.
+- **`halugraph-cloud ai preflight --key-file <file>`** asks Google whether the configured models work before users can reach them. It uses the real
+  key and costs a little.
+- **Two cases in which the meter counted too little are fixed**: a request that is still being sent at 00:00 UTC is charged at the new day's price, and an answer of Google without a count of
+  its input is charged its whole reservation. `doctor` warns before 2027-01-12 when a Gemini 4 price has no `cache_write` for that day, or one that is too low.
+- **Also on a site with one `model:`**, which needs no change in `cloud.yaml`: requests tell Google not to store them (`store: false`) and carry no
+  `temperature`, `topP` or `topK`; a small `context_tokens` no longer lowers what a request reserves; a step that is too big for what is left of everyone's
+  budget is refused as such, not as "used up"; the broker's journal line names the model.
+- **A workspace can offer several Gemini models in OpenCode.** Spec §13.17 *The gateway's side*, *The workspace's side*. Where a site
+  lists models, `/models` in OpenCode switches between them, titles and summaries go to the cheapest one, and the launcher takes
+  `--halugraph-model=<model>`. `/me` and the admin overview carry the models. A site with a single `model` gets the same launcher as before; its
+  `opencode.json` only disables two more variant names.
 
 ### Assistants
 

@@ -9,7 +9,9 @@
  * *(OpenCode)* OpenCode is the npm package `opencode-ai` at `OPENCODE_VERSION` — a version the opt-in suite passed with
  * (`OPENCODE_CHECKED_VERSIONS`, so a pin bump needs that run first) —, installed with its install script (it puts the
  * native binary in place), checked with `opencode --version` under a throw-away HOME (the step runs here under bash
- * against fake CLIs), and the image turns its update check off (`OPENCODE_DISABLE_AUTOUPDATE=1`).
+ * against fake CLIs), and the image turns its update check off (`OPENCODE_DISABLE_AUTOUPDATE=1`). Codex gets
+ * deploy/workspace/codex-config.toml as /etc/codex/config.toml (no background daemon, skills with descriptions); opt-in
+ * `HALUGRAPH_TEST_CODEX=<the image's codex>` asks the real one whether it knows those settings (a scratch home, no model).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -24,6 +26,7 @@ import { removeTree } from '../../server/testSpawn';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const dockerfile = fs.readFileSync(path.join(ROOT, 'deploy', 'workspace', 'Dockerfile'), 'utf8');
 const versionsEnv = fs.readFileSync(path.join(ROOT, 'deploy', 'workspace', 'versions.env'), 'utf8');
+const codexConfig = fs.readFileSync(path.join(ROOT, 'deploy', 'workspace', 'codex-config.toml'), 'utf8');
 /** The browsers the image puts on the PATH as wrappers (WebKit has no CLI of its own: Playwright's pw_run.sh). */
 const BROWSERS = ['chromium', 'firefox'] as const;
 const wrapper = (b: string) => fs.readFileSync(path.join(ROOT, 'deploy', 'workspace', `${b}.sh`), 'utf8');
@@ -174,6 +177,33 @@ describe('the workspace image (spec §13.4)', () => {
     const run = agentsRun();
     expect(run).toMatch(/&& claude --version && codex --version && probe_home="\$\(mktemp -d\)" && HOME="\$probe_home" opencode --version \| grep -qx "\$\{OPENCODE_VERSION\}" && rm -rf "\$probe_home"$/);
   });
+
+  it('Codex\'s system settings: deploy/workspace/codex-config.toml at /etc/codex/config.toml, readable by the workspace\'s user; no daemon, skills with descriptions, nothing else', () => {
+    const copy = ins.indexOf('COPY deploy/workspace/codex-config.toml /etc/codex/config.toml');
+    expect(copy).toBeGreaterThan(ins.indexOf(agentsRun()));
+    expect(ins[copy + 1]).toBe('RUN chmod 0755 /etc/codex && chmod 0644 /etc/codex/config.toml');
+    const settings = codexConfig.split('\n').filter((l) => l.trim() !== '' && !l.startsWith('#'));
+    expect(settings).toEqual(['[features]', 'daemon_auto_start = false', 'omit_skill_descriptions = false']);
+  });
+
+  const CODEX = process.env.HALUGRAPH_TEST_CODEX;
+  it.skipIf(!CODEX)(`the real Codex at the pin knows both settings and turns them off${CODEX ? '' : ' (skipped: set HALUGRAPH_TEST_CODEX=<codex at CODEX_VERSION>)'}`, async () => {
+    const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-image-codex-'));
+    try {
+      const codex = (...args: string[]) => spawnSync(CODEX!, args, { cwd: home, encoding: 'utf8', timeout: 60_000, env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, CODEX_HOME: home } });
+      expect(codex('--version').stdout.trim(), 'the image\'s Codex').toBe(`codex-cli ${env.get('CODEX_VERSION')}`);
+      const effective = () => new Map([...codex('features', 'list').stdout.matchAll(/^(\S+)\s.*\b(true|false)\s*$/gm)].map((m) => [m[1], m[2]]));
+      const names = ['daemon_auto_start', 'omit_skill_descriptions'];
+      // on by default: a setting that Codex renames or turns off by itself shows here, at the next pin bump
+      const before = effective();
+      expect(names.map((n) => before.get(n))).toEqual(['true', 'true']);
+      await fsp.writeFile(path.join(home, 'config.toml'), codexConfig);
+      const after = effective();
+      expect(names.map((n) => after.get(n))).toEqual(['false', 'false']);
+    } finally {
+      await removeTree(home);
+    }
+  }, 120_000);
 
   it('(OpenCode) versions.env says where the pin comes from and that it must be checked first', () => {
     const header = versionsEnv
@@ -604,8 +634,8 @@ describe.skipIf(process.platform === 'win32')('(OpenCode) the agents step at wor
     const log = path.join(dir, 'calls.log');
     const fakes: Record<string, string> = {
       npm: 'echo "npm $*" >> "$STEP_LOG"',
-      claude: 'echo "2.1.287 (Claude Code)"',
-      codex: 'echo "codex-cli 0.160.0"',
+      claude: `echo "${env.get('CLAUDE_CODE_VERSION')} (Claude Code)"`,
+      codex: `echo "codex-cli ${env.get('CODEX_VERSION')}"`,
       opencode: `echo "opencode HOME=$HOME" >> "$STEP_LOG"\nmkdir -p "$HOME/.local/share/opencode" && : > "$HOME/.local/share/opencode/opencode.db"\n${opencode}`,
     };
     for (const [name, body] of Object.entries(fakes)) await fsp.writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -713,6 +743,22 @@ describe('(OpenCode) the docs name OpenCode in the image (spec §13.4, the image
     expect(readme).toMatch(/`OPENCODE_VERSION`[^|]*`OPENCODE_CHECKED_VERSIONS`/);
     const image = read('DEPLOY.md').split('\n* ').find((b) => b.startsWith('**The workspace image**'))!;
     expect(flat(image)).toContain(`OpenCode ${pin}`);
+  });
+
+  it('DEPLOY.md\'s image line and agentFiles.ts name the pinned Claude Code and Codex too', () => {
+    const env = pins(versionsEnv);
+    const image = flat(read('DEPLOY.md').split('\n* ').find((b) => b.startsWith('**The workspace image**'))!);
+    const agentFiles = flat(read('src', 'cloud', 'workspace', 'agentFiles.ts').replace(/^ \* ?/gm, ''));
+    for (const [text, where] of [[image, 'DEPLOY.md'], [agentFiles, 'agentFiles.ts']] as const) {
+      expect(text, where).toContain(`Claude Code ${env.get('CLAUDE_CODE_VERSION')}, Codex ${env.get('CODEX_VERSION')}, OpenCode ${pin}`);
+    }
+  });
+
+  it('spec §13.4, DEPLOY.md and the image README say what the image\'s Codex settings are for', () => {
+    for (const text of [read('docs', 'spec.md'), read('DEPLOY.md'), read('deploy', 'workspace', 'README.md')]) {
+      expect(text).toContain('/etc/codex/config.toml');
+      expect(text).toContain('daemon_auto_start = false');
+    }
   });
 });
 

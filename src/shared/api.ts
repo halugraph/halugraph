@@ -832,6 +832,11 @@ export interface AgentLaunchRequest {
    * run, the project has an agent-files note, or the user chose something else for it.
    */
   auto?: true;
+  /**
+   * *(halugraph AI)* The Gemini model to start with, one of `AgentCliInfo.halugraphAi.models`; only with `ai`. Absent: the
+   * default.
+   */
+  aiModel?: string;
 }
 export interface AgentLaunchResponse {
   terminal: TerminalInfo;
@@ -843,6 +848,8 @@ export interface AgentLaunchResponse {
   firstPrompt?: false;
   /** *(halugraph AI)* Echoes the request's `ai`: the terminal runs OpenCode with halugraph AI (`TerminalInfo.ai`). */
   ai?: 'halugraph';
+  /** *(halugraph AI)* The model it was started with (`TerminalInfo.aiModel`). */
+  aiModel?: string;
 }
 
 /**

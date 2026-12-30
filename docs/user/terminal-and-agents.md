@@ -241,7 +241,7 @@ per folder. It is your own project, so the answer is yes (on halugraph.com, a pr
 from GitHub with agent files that differ from halugraph's own gets a note instead — read it first:
 [halugraph.com](cloud.md#the-agent-in-your-workspace)):
 
-* **Claude Code** shows a *Quick safety check* with two answers, **Yes, I trust this folder** and
+* **Claude Code** asks *Trust this folder?* (older versions: *Quick safety check*) with two answers, **Yes, I trust this folder** and
   **No, exit**. Look at which one is selected (the `❯` in front of it) before you press `Enter`: newer
   versions of Claude Code select **No, exit** first, so `Enter` straight away closes Claude Code. Click
   into its terminal tab, press the arrow keys to select **Yes, I trust this folder**, then press `Enter`.

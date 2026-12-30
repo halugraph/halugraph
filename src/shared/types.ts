@@ -919,6 +919,8 @@ export interface TerminalInfo {
   ai?: 'halugraph';
   /** *(auto start, spec §13.17)* true: halugraph AI started by itself when the project was opened (`AgentLaunchRequest.auto`). */
   auto?: true;
+  /** *(halugraph AI)* The Gemini model it was started with; the user may have changed it since (`/models` in OpenCode). */
+  aiModel?: string;
 }
 
 /** What the launcher found for an agent CLI on the server's PATH. */
@@ -953,8 +955,9 @@ export interface AgentCliInfo {
    * *(halugraph AI, spec §11.6, §13.17)* On the OpenCode entry of a hosted project server whose start options carry
    * halugraph AI and whose two files (the workspace's `opencode.json` and launcher) exist: OpenCode can start with
    * halugraph AI, this model (`AI_MODEL_RE`). Absent: it cannot (locally, other CLIs, a project started before `ai:`).
+   * `models`: every model the project's files offer, the default `model` first; absent: only that one.
    */
-  halugraphAi?: { model: string };
+  halugraphAi?: { model: string; models?: string[] };
   /**
    * *(halugraph AI)* The model / sign-in hint of OpenCode (`OPENCODE_SIGN_IN_HINT` hosted, `OPENCODE_NO_MODEL_HINT`
    * locally), apart from `hint` (the no-config and version hints), so the launcher can hide it while halugraph AI is

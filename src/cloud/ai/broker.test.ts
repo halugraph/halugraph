@@ -24,6 +24,9 @@ import {
   AI_BUDGET_USER_TEXT,
   AI_OFF_TEXT,
   AI_REFUSALS,
+  aiBudgetRequestText,
+  aiModelQuotaText,
+  aiModelText,
   aiTooBigText,
   costMicroUsd,
   minReserveMicroUsd,
@@ -399,7 +402,7 @@ const COST_PDF_BOUND = costMicroUsd({ prompt: AI.contextTokens, cached: 0, candi
 // 0. The broker's own texts (spec §13.17 Errors: the texts' rules; every OS)
 // ---------------------------------------------------------------------------------------------------------------
 
-// OpenCode 1.18.34's retry and overflow patterns (src/shared/halugraphAi.ts, pinned byte for byte against OpenCode's
+// OpenCode 1.19.6's retry and overflow patterns (src/shared/halugraphAi.ts, pinned byte for byte against OpenCode's
 // source by src/shared/halugraphAi.test.ts) and halugraph AI's own phrases of the same kinds.
 const RETRYABLE: readonly RegExp[] = [...OPENCODE_RETRY_PATTERNS, ...AI_EXTRA_RETRY_PATTERNS];
 const OVERFLOW: readonly RegExp[] = [...OPENCODE_OVERFLOW_PATTERNS, ...AI_EXTRA_OVERFLOW_PATTERNS];
@@ -475,7 +478,7 @@ d(`reconcile: the listeners (spec §13.17 The broker) ${OS_REASON}`, () => {
     expect((await w.sync([entry(again)])).listening[0].ok).toBe(true);
     await expect(fsp.lstat(w.sock(ALICE))).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await send(w.sock(again), { body: TEXT_BODY, headers: headersFor(again) })).status).toBe(200);
-    expect(w.logs.some((l) => /^ai: alice #9 streamGenerateContent → 200 /.test(l))).toBe(true);
+    expect(w.logs.some((l) => /^ai: alice #9 gemini-3\.8-flash streamGenerateContent → 200 /.test(l))).toBe(true);
   });
 
   it('a stale socket is unlinked first; a stale regular file never is (why, logged once)', async () => {
@@ -927,12 +930,13 @@ d(`budgets and admission (spec §13.17 The bound and admission) ${OS_REASON}`, (
     void first.catch(() => undefined);
   });
 
-  it('the total binds at admission too: S + c > total → 403 budget-total; S + R + c > total → 503 busy (spec §13.17 The bound and admission)', async () => {
+  it('the total binds at admission too: S + c > total → 403 budget-request; S + R + c > total → 503 busy (spec §13.17 The bound and admission)', async () => {
     // the settled total leaves more than the smallest reservation (step 10 passes) but less than the PDF's bound
     const w = await ready({ fake: { countTokens: () => 1_048_576 } }, [ALICE, BOB]);
     await w.charge(BOB.userId, 15_000_000 - 500_000);
     const a = await send(w.sock(ALICE), { body: PDF_BODY });
-    expect([a.status, reasonOf(a), a.headers['retry-after']]).toEqual([403, 'cloud-ai-budget-total', undefined]);
+    expect([a.status, reasonOf(a), a.headers['retry-after']]).toEqual([403, 'cloud-ai-budget-request', undefined]);
+    expect(a.json.error?.message).toBe(aiBudgetRequestText('total'));
     expect(w.fake.requests.filter((r) => r.rpc !== 'countTokens')).toHaveLength(0);
     // in flight: bob's PDF holds $0.906 of a $1.50 total; alice's fits the settled total, not with bob's
     const w2 = await ready({ ai: { totalBudgetMicroUsd: 1_500_000 }, fake: { countTokens: () => 1_048_576 } }, [ALICE, BOB]);
@@ -1252,7 +1256,8 @@ d(`forwarding: the rebuilt request, Google’s key, nothing of the client’s ${
     expect(body.generationConfig.maxOutputTokens).toBe(32000);
     const salt = await fsp.readFile(path.join(w.stateDir, 'safety-salt'));
     expect(body.labels).toEqual({ safety_identifier: aiSafetyId(salt, ALICE.userId) });
-    for (const k of ['cachedContent', 'serviceTier', 'store']) expect(body[k]).toBeUndefined();
+    for (const k of ['cachedContent', 'serviceTier']) expect(body[k]).toBeUndefined();
+    expect(body.store).toBe(false); // the client's true is dropped
     expect(w.logs.some((l) => /dropped: .*serviceTier/.test(l))).toBe(true);
   });
 
@@ -1393,6 +1398,28 @@ d(`settlement (spec §13.17 Metering) ${OS_REASON}`, () => {
     expect(used).toBeGreaterThan(120_000);
     expect(settled(w).reservedMicroUsd).toBe(0);
     expect(w.usage.totalToday().chargedAsReserved.requests).toBe(0);
+  });
+
+  it('finished with a usage that names no input → the full reservation too: a real request always has input', async () => {
+    const w = await ready();
+    const odd = [{}, { promptTokenCount: 0 }, { totalTokenCount: 90_000 }, { promptTokenCount: '90000', candidatesTokenCount: '5' }, { candidatesTokenCount: 5 }];
+    w.fake.script({ chunks: ['a'], usages: [null] });
+    await send(w.sock(ALICE), { body: TEXT_BODY });
+    const whole = settled(w).usedMicroUsd;
+    expect(whole).toBeGreaterThan(120_000);
+    for (const [i, usage] of odd.entries()) {
+      w.fake.script({ chunks: ['a'], usage });
+      await send(w.sock(ALICE), { body: TEXT_BODY });
+      expect(settled(w).usedMicroUsd, JSON.stringify(usage)).toBe((i + 2) * whole);
+    }
+    expect(settled(w).reservedMicroUsd).toBe(0);
+    // said once an hour, with the model
+    const said = () => w.logs.filter((l) => /no input tokens in Google's usage/.test(l));
+    expect(said()).toEqual([expect.stringContaining(MODEL)]);
+    w.clock.advance(3_600_000);
+    w.fake.script({ chunks: ['a'], usage: {} });
+    await send(w.sock(ALICE), { body: TEXT_BODY });
+    expect(said()).toHaveLength(2);
   });
 
   it('an event over 8 MiB makes the usage unknown, even after a finish: charged as reserved (spec §13.17 Metering)', async () => {
@@ -1637,7 +1664,7 @@ d(`(brands, spec §13.18) the refusals of a site with a brand ${OS_REASON}`, () 
 d(`control verbs (spec §13.1) ${OS_REASON}`, () => {
   it('hello: on, the model and the day; off with the reason', async () => {
     const w = await world();
-    expect(await w.ctl('hello')).toEqual({ protocol: 1, version: '0.9.0', state: { on: true }, model: MODEL, day: '2026-10-11' });
+    expect(await w.ctl('hello')).toEqual({ protocol: 1, version: '0.9.0', state: { on: true }, model: MODEL, models: [MODEL], day: '2026-10-11' });
     const off = await world({ ai: { prices: [PRICE_2027] } });
     expect((await off.ctl('hello')).state).toEqual({ on: false, reason: `no price for ${MODEL} on 2026-10-11` });
     const nokey = await world({ key: null });
@@ -1717,11 +1744,11 @@ d(`the journal line (spec §13.17 Audit and the journal) ${OS_REASON}`, () => {
     const body = { contents: [{ role: 'user', parts: [{ text: 'SENTINEL-BODY-TEXT' }] }] };
     await send(w.sock(ALICE), { body });
     await send(w.sock(ALICE), { path: GENERATE, body });
-    const lines = w.logs.filter((l) => /^ai: alice #7 (streamGenerateContent|generateContent) → /.test(l));
+    const lines = w.logs.filter((l) => /^ai: alice #7 gemini-3\.8-flash (streamGenerateContent|generateContent) → /.test(l));
     expect(lines).toHaveLength(2);
     const u = usageFromMetadata(DEFAULT_USAGE)!;
     const cost = costMicroUsd(u, PRICE);
-    expect(lines[0]).toMatch(new RegExp(`^ai: alice #7 streamGenerateContent → 200 in=${u.prompt} cached=0 out=${u.candidates + u.thoughts} \\$${(cost / 1e6).toFixed(4).replace('.', '\\.')} \\(reserved \\$\\d+\\.\\d{4}\\) \\d+ ms$`));
+    expect(lines[0]).toMatch(new RegExp(`^ai: alice #7 gemini-3\\.8-flash streamGenerateContent → 200 in=${u.prompt} cached=0 out=${u.candidates + u.thoughts} \\$${(cost / 1e6).toFixed(4).replace('.', '\\.')} \\(reserved \\$\\d+\\.\\d{4}\\) \\d+ ms$`));
     const all = w.logs.join('\n');
     for (const secret of ['SENTINEL-BODY-TEXT', ALICE.aiKey, FAKE_GEMINI_KEY, 'alt=sse']) expect(all).not.toContain(secret);
   });
@@ -1789,5 +1816,217 @@ d(`drain (spec §13.17 The broker) ${OS_REASON}`, () => {
     await w.broker.reconcile();
     await expect(fsp.lstat(w.sock(ALICE))).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await w.ctl('hello')).state).toEqual({ on: true });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 16. Several models (spec §13.17 One request, The bound and admission, Mapping Google's answers)
+// ---------------------------------------------------------------------------------------------------------------
+
+d(`several models: Gemini Helium (the default) and Gemini 4 Carbon ${OS_REASON}`, () => {
+  const HELIUM = 'gemini-helium';
+  const CARBON = 'gemini-4-carbon';
+  const P_HELIUM: AiPrice = { model: HELIUM, from: '2026-09-02', inputPico: 1_500_000, outputPico: 7_500_000, cachedInputPico: 75_000, audioInputPico: 1_500_000 };
+  const P_CARBON: AiPrice = { model: CARBON, from: '2026-09-02', inputPico: 4_000_000, outputPico: 20_000_000, cachedInputPico: 200_000, audioInputPico: 4_000_000 };
+  const W_HELIUM: AiPrice = { ...P_HELIUM, from: '2027-01-12', cacheWritePico: 1_875_000 };
+  const W_CARBON: AiPrice = { ...P_CARBON, from: '2027-01-12', cacheWritePico: 5_000_000 };
+  const TWO: Partial<AiConfig> = {
+    model: HELIUM,
+    thinking: 'medium',
+    models: [{ model: HELIUM, thinking: 'medium' }, { model: CARBON, thinking: 'high' }],
+    prices: [P_CARBON, W_CARBON, P_HELIUM, W_HELIUM],
+  };
+  const strict: FakeGeminiOptions = { models: [HELIUM, CARBON], strict: true };
+  const two = (o: Partial<WorldOptions> = {}, who?: Who[]) => ready({ ...o, ai: { ...TWO, ...o.ai }, fake: { ...strict, ...o.fake } }, who);
+  const pathOf = (model: string) => `/v1beta/models/${model}:streamGenerateContent?alt=sse`;
+  const ask = (w: World, model: string, o: { body?: object; who?: Who } = {}) => send(w.sock(o.who ?? ALICE), { path: pathOf(model), body: o.body ?? TEXT_BODY, ...(o.who ? { headers: headersFor(o.who) } : {}) });
+  const userOf = (w: World, who = ALICE) => w.ctl('user', { userId: who.userId, budgetMicroUsd: 5_000_000 });
+
+  it('each model goes to its own upstream path with its own level and price; the use is counted per model', async () => {
+    const w = await two();
+    const u = usageFromMetadata(DEFAULT_USAGE)!;
+    const sampling = { ...TEXT_BODY, store: true, generationConfig: { ...TEXT_BODY.generationConfig, temperature: 1, topP: 0.95, topK: 64 } };
+    expect((await ask(w, HELIUM, { body: sampling })).status).toBe(200);
+    expect((await ask(w, CARBON)).status).toBe(200);
+    expect((await ask(w, CARBON)).status).toBe(200);
+    expect(w.fake.requests.map((r) => [r.model, (r.body as any).generationConfig, (r.body as any).store])).toEqual([
+      [HELIUM, { maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'medium', includeThoughts: true } }, false],
+      ...[1, 2].map(() => [CARBON, { maxOutputTokens: 32_000, thinkingConfig: { thinkingLevel: 'high', includeThoughts: true } }, false]),
+    ]);
+    const [h, c] = [costMicroUsd(u, P_HELIUM), costMicroUsd(u, P_CARBON)];
+    expect(c).toBeGreaterThan(h);
+    const o = await w.ctl('overview');
+    expect(o).toMatchObject({ model: HELIUM, usedMicroUsd: h + 2 * c });
+    expect(o.models).toEqual([
+      { model: HELIUM, thinking: 'medium', microUsd: h, requests: 1 },
+      { model: CARBON, thinking: 'high', microUsd: 2 * c, requests: 2 },
+    ]);
+    expect(await w.ctl('hello')).toMatchObject({ model: HELIUM, models: [HELIUM, CARBON] });
+    expect(w.logs.filter((l) => /^ai: alice #7 gemini-4-carbon streamGenerateContent → 200 /.test(l))).toHaveLength(2);
+  });
+
+  it('countTokens asks the same model, without store', async () => {
+    const w = await two({ fake: { countTokens: () => 1000 } });
+    // counted because the PDF's bound (the whole context) does not fit
+    await w.charge(ALICE.userId, 1_000_000);
+    expect((await ask(w, CARBON, { body: PDF_BODY })).status).toBe(200);
+    const [count] = w.fake.requests;
+    expect([count.rpc, count.model]).toEqual(['countTokens', CARBON]);
+    expect((count.body as any).generateContentRequest).toMatchObject({ model: `models/${CARBON}`, generationConfig: { thinkingConfig: { thinkingLevel: 'high' } } });
+    expect(JSON.stringify(count.body)).not.toContain('"store"');
+  });
+
+  it('a model that is not configured, or has no price today → 404 model naming the offered ones; the first priced one is the default', async () => {
+    const w = await two({ ai: { prices: [P_CARBON] } });
+    for (const model of ['gemini-4-neon', HELIUM]) {
+      const a = await ask(w, model);
+      expect([a.status, reasonOf(a)]).toEqual([404, 'cloud-ai-model']);
+      expect(a.json.error?.message).toBe(aiModelText([CARBON]));
+    }
+    expect((await ask(w, CARBON)).status).toBe(200);
+    expect(w.fake.requests).toHaveLength(1);
+    expect(await w.ctl('hello')).toMatchObject({ state: { on: true }, model: CARBON, models: [CARBON] });
+    expect((await w.ctl('overview')).model).toBe(CARBON);
+    // a model the owner took out: the notice in the workspace needs the reason
+    expect((await ask(w, 'gemini-4-neon')).status).toBe(404);
+    expect((await userOf(w)).lastError).toMatchObject({ code: 'model' });
+  });
+
+  it('$0.40 left: Carbon is refused naming Helium, Helium passes; no problem, Carbon is blocked by the user\'s budget', async () => {
+    const w = await two();
+    await w.charge(ALICE.userId, 4_600_000);
+    const state = await userOf(w);
+    expect(state.problem).toBeUndefined();
+    expect(state.blocked).toEqual([{ model: CARBON, by: 'user' }]);
+    const c = await ask(w, CARBON);
+    expect([c.status, reasonOf(c)]).toEqual([403, 'cloud-ai-budget-request']);
+    expect(c.json.error?.message).toBe(aiBudgetRequestText('user', { model: CARBON, cheaper: HELIUM }));
+    expect((await ask(w, HELIUM)).status).toBe(200);
+    expect(w.fake.requests.filter((r) => r.rpc !== 'countTokens').map((r) => r.model)).toEqual([HELIUM]);
+  });
+
+  it('a step that does not fit the cheaper model either names none', async () => {
+    const fake = { countTokens: () => 500_000 };
+    const w = await two({ fake, start: Date.parse('2027-01-12T10:00:00.000Z') });
+    await w.charge(ALICE.userId, 4_000_000);
+    // 500 000 tokens at the cache write prices: over $1.00 on both
+    const body = { contents: [{ role: 'user', parts: [{ text: 'x'.repeat(500_000) }] }], generationConfig: { maxOutputTokens: 32_000 } };
+    for (const model of [CARBON, HELIUM]) expect((await ask(w, model, { body })).json.error?.message).toBe(aiBudgetRequestText('user'));
+    // the user's money would do for Helium, everyone's does not: none named either
+    const t = await two({ fake, ai: { totalBudgetMicroUsd: 1_000_000 }, start: Date.parse('2027-01-12T10:00:00.000Z') });
+    expect((await ask(t, CARBON, { body })).json.error?.message).toBe(aiBudgetRequestText('total'));
+    expect(t.fake.requests.filter((r) => r.rpc !== 'countTokens')).toHaveLength(0);
+  });
+
+  it('$0.50 of the total left: Carbon is blocked by the total, Helium goes on', async () => {
+    const w = await two({}, [ALICE, BOB]);
+    await w.charge(BOB.userId, 14_500_000);
+    const state = await userOf(w);
+    expect([state.problem, state.blocked]).toEqual([undefined, [{ model: CARBON, by: 'total' }]]);
+    const a = await ask(w, CARBON);
+    expect(a.json.error?.message).toBe(aiBudgetRequestText('total', { model: CARBON, cheaper: HELIUM }));
+    expect((await ask(w, HELIUM)).status).toBe(200);
+  });
+
+  it('$0.20 left: used up, whichever model is asked, with one event; the same for the total', async () => {
+    // the request that crosses costs $0.60: 150 000 input tokens on Carbon, 400 000 on Helium
+    const crossing = (model: string) => ({ usage: { promptTokenCount: model === CARBON ? 150_000 : 400_000, candidatesTokenCount: 0, totalTokenCount: 400_000 } });
+    for (const order of [[CARBON, HELIUM], [HELIUM, CARBON]]) {
+      const w = await two();
+      await w.charge(ALICE.userId, 4_200_000);
+      w.fake.script(crossing(order[0]));
+      expect((await ask(w, order[0])).status).toBe(200);
+      for (const model of order) expect(reasonOf(await ask(w, model))).toBe('cloud-ai-budget-user');
+      expect((await userOf(w)).problem?.code).toBe('budget-user');
+      const { events } = await w.sync([entry(ALICE)]);
+      expect(events.filter((e) => e.type === 'ai-budget-used-up' && e.userId === ALICE.userId)).toHaveLength(1);
+
+      const t = await two({}, [ALICE, BOB]);
+      await t.charge(BOB.userId, 14_200_000);
+      t.fake.script(crossing(order[0]));
+      expect((await ask(t, order[0])).status).toBe(200);
+      for (const model of order) expect(reasonOf(await ask(t, model))).toBe('cloud-ai-budget-total');
+      expect((await userOf(t)).problem?.code).toBe('budget-total');
+      expect((await t.sync([entry(ALICE), entry(BOB)])).events.filter((e) => e.type === 'ai-budget-used-up' && e.userId === null)).toHaveLength(1);
+    }
+  });
+
+  it('Google\'s daily quota is the model\'s: its name in the answer and in the operator\'s notice', async () => {
+    const w = await two();
+    w.fake.script(quota429PerDay());
+    const a = await ask(w, CARBON);
+    expect(reasonOf(a)).toBe('cloud-ai-upstream-quota');
+    expect(a.json.error?.message).toBe(aiModelQuotaText(CARBON));
+    expect((await w.ctl('overview')).upstreamProblem?.text).toContain(` for ${CARBON}`);
+    // one model: the site's text and notice, as before
+    const one = await ready();
+    one.fake.script(quota429PerDay());
+    expect((await send(one.sock(ALICE), { body: TEXT_BODY })).json.error?.message).toBe(AI_REFUSALS['upstream-quota'].text);
+    expect((await one.ctl('overview')).upstreamProblem?.text).not.toContain(' for gemini');
+  });
+
+  it('a model the owner took out is still in the day\'s overview', async () => {
+    const w = await two();
+    await ask(w, CARBON);
+    await w.reopen({ ai: { ...TWO, models: [{ model: HELIUM, thinking: 'medium' }] } });
+    const o = await w.ctl('overview');
+    expect(o.models?.map((m) => [m.model, m.requests])).toEqual([[HELIUM, 0], [CARBON, 1]]);
+  });
+
+  /** A request whose body ends after the clock moved to `to`. */
+  async function across(w: World, model: string, to: string): Promise<number> {
+    const text = JSON.stringify(TEXT_BODY);
+    const req = realHttpRequest({ socketPath: w.sock(ALICE), method: 'POST', path: pathOf(model), headers: { ...headersFor(ALICE), 'content-length': String(Buffer.byteLength(text)), expect: '100-continue' }, agent: false });
+    const status = new Promise<number>((resolve, reject) => {
+      req.on('error', reject);
+      req.on('response', (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode!));
+      });
+    });
+    await new Promise<void>((resolve) => {
+      req.on('continue', () => resolve());
+      req.flushHeaders();
+    });
+    w.clock.advance(Date.parse(to) - w.clock.now());
+    req.end(text);
+    return status;
+  }
+
+  it('a body that ends after midnight is reserved and charged at the new day\'s price', async () => {
+    const usage = usageFromMetadata(DEFAULT_USAGE)!;
+    const w = await two({ start: Date.parse('2027-01-11T23:59:59.000Z') });
+    expect(await across(w, CARBON, '2027-01-12T00:00:05.000Z')).toBe(200);
+    expect(costMicroUsd(usage, W_CARBON)).toBeGreaterThan(costMicroUsd(usage, P_CARBON));
+    expect(settled(w).usedMicroUsd).toBe(costMicroUsd(usage, W_CARBON));
+    // the reservation too: a finished answer without usage is charged all of it
+    const r = await two({ start: Date.parse('2027-01-11T23:59:59.000Z') });
+    r.fake.script({ chunks: ['a'], usages: [null] });
+    expect(await across(r, CARBON, '2027-01-12T00:00:05.000Z')).toBe(200);
+    const across0 = settled(r).usedMicroUsd;
+    const same = await two({ start: Date.parse('2027-01-12T00:00:05.000Z') });
+    same.fake.script({ chunks: ['a'], usages: [null] });
+    await ask(same, CARBON);
+    expect(across0).toBe(settled(same).usedMicroUsd);
+  });
+
+  it('midnight during Google\'s count: the second try has the new day\'s price', async () => {
+    let w: World;
+    const fake = { countTokens: () => (w.clock.advance(5_000), 1000) };
+    w = await two({ fake, start: Date.parse('2027-01-11T23:59:58.000Z') });
+    // the PDF's bound does not fit, so Google counts
+    await w.charge(ALICE.userId, 1_000_000);
+    expect((await ask(w, CARBON, { body: PDF_BODY })).status).toBe(200);
+    expect(w.fake.requests.map((x) => x.rpc)).toEqual(['countTokens', 'streamGenerateContent']);
+    expect(settled(w).usedMicroUsd).toBe(costMicroUsd(usageFromMetadata(DEFAULT_USAGE)!, W_CARBON));
+  });
+
+  it('context_tokens does not lower the bound of a PDF: Google still takes the whole context', async () => {
+    const w = await two({ ai: { contextTokens: 32_768 }, fake: { countTokens: () => null as never } });
+    await w.charge(ALICE.userId, 4_000_000);
+    // $1.00 left: 1 048 576 x $1.50 per 1M alone is $1.57
+    const a = await ask(w, HELIUM, { body: PDF_BODY });
+    expect([a.status, reasonOf(a)]).toEqual([403, 'cloud-ai-budget-request']);
+    expect(w.fake.requests.filter((r) => r.rpc !== 'countTokens')).toHaveLength(0);
   });
 });

@@ -275,6 +275,34 @@ describe('untrusted answers are shape-checked', () => {
         expect(asStartOptions({ ...START, ai }, 'my-synth'), JSON.stringify(ai)).toEqual({ ok: true, value: { ...START, ai } });
       }
     });
+    it('several models: each with any of the five levels, price and note optional; only the known fields', () => {
+      const models = [{ model: AI.model, thinking: 'xhigh', price: AI.price, note: 'n'.repeat(80) }, { model: 'gemini-helium', thinking: 'minimal' }];
+      expect(asStartOptions({ ...START, ai: { ...AI, models } }, 'my-synth')).toEqual({ ok: true, value: { ...START, ai: { ...AI, models } } });
+      expect(asStartOptions({ ...START, ai: { ...AI, models: models.map((m) => ({ ...m, extra: 1 })) } }, 'my-synth')).toEqual({ ok: true, value: { ...START, ai: { ...AI, models } } });
+    });
+    it('several models: the error names the entry and its field', () => {
+      const first = { model: AI.model, thinking: 'medium' };
+      const other = { model: 'gemini-helium', thinking: 'medium' };
+      const five = [first, ...['a', 'b', 'c', 'd'].map((x) => ({ ...other, model: `gemini-${x}` }))];
+      for (const [models, field] of [
+        [null, 'ai.models'],
+        [{}, 'ai.models'],
+        [[], 'ai.models'],
+        [five, 'ai.models'],
+        [[first, null], 'ai.models[1]'],
+        [[other, first], 'ai.models[0].model'],
+        [[first, { ...other, model: 'x' }], 'ai.models[1].model'],
+        [[first, first], 'ai.models[1].model'],
+        [[first, { ...other, thinking: 'max' }], 'ai.models[1].thinking'],
+        [[first, { ...other, price: { ...AI.price, output: 0 } }], 'ai.models[1].price'],
+        [[first, { ...other, note: '' }], 'ai.models[1].note'],
+        [[first, { ...other, note: 'n'.repeat(81) }], 'ai.models[1].note'],
+        [[first, { ...other, note: 'a\nb' }], 'ai.models[1].note'],
+      ] as const) {
+        expect(asStartOptions({ ...START, ai: { ...AI, models } }, 'my-synth'), JSON.stringify(models)).toEqual({ ok: false, error: `invalid start options: ${field}` });
+      }
+      expect(asStartOptions({ ...START, ai: { ...AI, models: five.slice(0, 4) } }, 'my-synth').ok).toBe(true);
+    });
     it('refuses each bad field (the supervisor answers 400 bad-request)', () => {
       const bad: unknown[] = [
         null,

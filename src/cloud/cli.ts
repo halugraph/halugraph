@@ -11,7 +11,8 @@
  *
  * *(halugraph AI, spec §13.17)* `ai-broker` (`ai/server.ts` `runAiBroker`): the broker service
  * (`halugraph-ai.service`, user `halugraph-ai`; its cloud.yaml is the unit's credential copy, `--config` overrides);
- * `ai usage [--day D] [--json]` (`ai/usageCli.ts` `runAiUsage`): one day of its usage, read-only, as root.
+ * `ai usage [--day D] [--json]` (`ai/usageCli.ts` `runAiUsage`): one day of its usage, read-only, as root;
+ * `ai preflight --key-file F` (`ai/preflightCli.ts` `runAiPreflight`): the owner's check of the configured models at Google.
  *
  * Windows: exit 1 with `cloudPlatformProblem` (cloud mode runs on Linux; the process backend also on macOS). An unknown
  * subcommand → exit 2.
@@ -63,7 +64,7 @@ const DESCRIPTIONS: Record<CloudSubcommand, string> = {
   downloads: 'downloads --check <dir> [--release <R>]: check the desktop packages as the gateway reads them (spec §13.14); release.sh runs it',
   brand: "brand check <dir> [--strict] [--json]: check a brand pack, cloud.yaml's brand: (spec §13.18)",
   'ai-broker': "halugraph AI's broker: Gemini for OpenCode in workspaces, Google's key, the budgets (halugraph-ai.service, spec §13.17)",
-  ai: 'ai usage [--day YYYY-MM-DD] [--json]: one UTC day of halugraph AI usage, read-only (root)',
+  ai: 'ai usage [--day YYYY-MM-DD] [--json]: one UTC day of halugraph AI usage, read-only (root); ai preflight --key-file <file>: ask Google whether the models of cloud.yaml work (costs a little)',
   dev: 'a development gateway on hlg.localhost with two fake users: a fake GitHub, or passwords with --auth password',
 };
 
