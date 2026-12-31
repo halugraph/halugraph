@@ -25,6 +25,7 @@ import { toggleAutoCollapse, useBottomPanel } from '../layout/autoCollapse';
 import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
 import { canShowPreview } from '../panels/preview/model';
 import { usePreviewUi } from '../panels/preview/previewState';
+import { EXAMPLE_PREFIX } from '../state/attoNames';
 import { toggleFollow, useFollow } from '../state/follow';
 import { newNameProblem } from '../state/newName';
 import { activeCompiles, currentCompile, latestPreviewUrl, liveActiveGraph } from '../state/selectors';
@@ -591,6 +592,8 @@ export function builtinCommands(): Command[] {
     // it points at the panels of the full editor, which a phone does not have
     { id: 'help.tour', title: 'Hands-on tour', category: 'Help', visible: () => useView.getState().form !== 'phone', run: () => startTutorial() },
     { id: 'help.docs', title: 'Documentation', category: 'Help', run: () => workbench.openDocs() },
+    // (atto view, spec §15.4) in the palette only: a project without programs looks as before
+    { id: 'help.attoExample', title: 'Open an example atto program', category: 'Help', run: () => workbench.openAtto(`${EXAMPLE_PREFIX}same`) },
     { id: 'help.shortcuts', title: 'Keyboard shortcuts', category: 'Help', keys: 'Ctrl+/', run: openShortcuts },
     { id: 'help.about', title: `About ${BRAND.name}`, category: 'Help', run: about },
   ];

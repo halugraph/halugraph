@@ -8,7 +8,7 @@ describe('explorer prefs', () => {
   });
 
   it('round-trips', () => {
-    const p = { expanded: { graph: ['examples', 'examples/lib'], node: ['audio'] }, collapsed: { graph: false, node: true } };
+    const p = { expanded: { graph: ['examples', 'examples/lib'], node: ['audio'], atto: ['audio'] }, collapsed: { graph: false, node: true, atto: true } };
     saveExplorerPrefs(p);
     expect(loadExplorerPrefs()).toEqual(p);
   });
@@ -19,7 +19,7 @@ describe('explorer prefs', () => {
       localStorage.setItem(EXPLORER_PREFS_KEY, raw);
       const p = loadExplorerPrefs();
       expect(p.expanded.node).toEqual([]);
-      expect(p.collapsed).toEqual({ graph: false, node: false });
+      expect(p.collapsed).toEqual({ graph: false, node: false, atto: false });
       expect(p.expanded.graph.every((x) => typeof x === 'string')).toBe(true);
     },
   );

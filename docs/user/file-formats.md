@@ -17,6 +17,7 @@ my-project/
   nodes/                 node types (*.yaml), folders allowed — the Library
     output.yaml  comment.yaml  freeform.yaml  subgraph.yaml  graph-input.yaml  graph-output.yaml
     ui/…  audio/…  media/…  graphics/…  data/…  math/…  logic/…  time/…  text/…  midi/…  input/…
+  atto/                  atto programs (*.atto), folders allowed — only if you have some
   assets/                files attached to nodes: <fingerprint>-<name> (sketches, screenshots, sounds …)
   agents/                the agent's workspace: memory.md, notes/, tmp/, compiles/; conversation/ if you store it
   process/               how the agent works: compile.md, review.md, graphs.md, node-authoring.md, templates/, client.md

@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
+import { useAtto } from '../state/atto';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
@@ -220,6 +221,27 @@ describe('QuickOpen', () => {
     await screen.findByRole('combobox');
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.activeElement).toBe(old));
+  });
+
+  it('lists the functions of the programs that are open, and opens the program there', async () => {
+    const files = ['env', 'other'].map((name) => ({ name, file: `atto/${name}.atto`, bytes: 1, version: 'v1' }));
+    useStore.setState({ atto: { files, left: 0 } });
+    const file = { info: files[0], shape: { functions: [{ name: 'shape_wave', key: 'k7', line: 4 }] } };
+    useAtto.setState({ docs: { env: { file } as never }, tabs: {} });
+    const openAtto = vi.spyOn(workbench, 'openAtto').mockImplementation(() => {});
+    const user = userEvent.setup();
+    renderAll();
+    act(() => useUi.getState().openOverlay('quickOpen'));
+    expect(await screen.findByRole('option', { name: /shape_wave/ })).toHaveTextContent('function in env, line 4');
+    await user.type(screen.getByRole('combobox'), 'wave{Enter}');
+    expect(openAtto).toHaveBeenCalledWith('env');
+    expect(useAtto.getState().tabs.env.view.selected).toEqual(['k7']);
+    act(() => useUi.getState().openOverlay('quickOpen'));
+    await user.type(await screen.findByRole('combobox'), 'zzzz');
+    expect(screen.getByText('No matching graphs, programs, functions of open programs or node types')).toBeInTheDocument();
+    useAtto.setState({ docs: {}, tabs: {} });
+    useStore.setState({ atto: null });
+    vi.restoreAllMocks();
   });
 
   it('typing ">" switches to the command palette', async () => {

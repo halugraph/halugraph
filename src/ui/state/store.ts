@@ -27,6 +27,7 @@ import {
   unusedAssets,
   validateProject,
 } from '../../shared';
+import type { AttoListResponse } from '../../shared/atto/contract';
 import { graphChangeOf } from '../../shared/graphEdit';
 import type { MergeVersion } from '../../shared/graphMerge';
 import { getOwn } from '../../shared/util';
@@ -50,7 +51,7 @@ import { onSessionEnded, sessionEndedByClose } from '../cloud/session';
 import { deepEqual } from './equal';
 import { emitUiEvent } from './events';
 import { caseCollision } from './names';
-import { isAllResponse } from './guards';
+import { isAllResponse, isAttoList } from './guards';
 import { recordEdit, redoStep, undoStep, type EditOptions } from './history';
 import { notify as defaultNotify, useUi, type NotifyOptions } from './ui';
 import { sayTail } from '../../shared/siteNames';
@@ -168,6 +169,8 @@ export interface Store {
    * while its content does not change, so selectors and validation do not churn on every state push.
    */
   assets: Record<string, AssetInfo> | null;
+  /** *(atto view, spec §15.1)* The atto programs of the project; null: not known yet, or an older server. `state/atto.ts` has the open ones. */
+  atto: AttoListResponse | null;
 
   // lifecycle
   init(): Promise<void>;
@@ -486,6 +489,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
   let fileQueue: Promise<void> = Promise.resolve();
   let validatorWarned = false;
   let historySeq = 0;
+  let attoSeq = 0;
   /** Running upload-then-attach gestures: the asset files known when each began (beginAssetGesture). */
   const assetGestures = new Set<ReadonlySet<string>>();
   const isPendingAsset = (file: string) => {
@@ -1155,8 +1159,20 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       applyAndTell(all.flatMap((c) => (c.kind === 'graph' ? [c.name] : [])), applyAll);
     };
 
+    /** The listing of the atto programs. An older server has none (404); a message that came meanwhile is newer than the answer. */
+    const loadAtto = async (): Promise<void> => {
+      const mine = ++attoSeq;
+      try {
+        const res: unknown = await api.listAtto();
+        if (mine === attoSeq && isAttoList(res)) set({ atto: { files: res.files, left: res.left } });
+      } catch {
+        // nothing of it is shown; the next change or reconnect tries again
+      }
+    };
+
     /** After a WebSocket reconnect: reconcile everything with /api/all (we may have missed file events). */
     const resync = async (): Promise<void> => {
+      void loadAtto();
       let all: AllResponse;
       const before = saveCount;
       try {
@@ -1223,6 +1239,10 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         }
         case 'files':
           fileQueue = fileQueue.then(() => handleFileChanges(msg.changes));
+          break;
+        case 'atto':
+          attoSeq++;
+          set({ atto: { files: msg.files, left: msg.left } });
           break;
         case 'saved':
           void get().refreshHistory();
@@ -1318,6 +1338,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       });
       // Connect before the slower extras so file changes right after loading are not missed.
       connect();
+      void loadAtto();
       const [, state] = await Promise.allSettled([get().refreshHistory(), api.getState()]);
       // The WebSocket sends a fresher `state` on connect; only fill in when it has not arrived yet.
       if (state.status === 'fulfilled' && state.value && !get().server) {
@@ -1356,6 +1377,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       history: [],
       saving: false,
       assets: null,
+      atto: null,
 
       init() {
         if (!initPromise) {

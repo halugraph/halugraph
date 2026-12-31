@@ -244,6 +244,29 @@ any keyboard layout. While the pad is open, the project's keys (`Ctrl+S` save, `
 | `Ctrl+S` or `Ctrl+Enter` | Attach the sketch (or save the changes) |
 | `Esc` | Clear the selection; then close the pad (it asks when you have unsaved strokes) |
 
+## Programs
+
+In the drawing of an [atto program](programs.md). It is read-only, so no key changes the file.
+
+| keys | what it does |
+|---|---|
+| `↑` `↓` | The row before, after |
+| `→` `←` | Open, then go in; close, then go out |
+| `Home` / `End` | First / last row |
+| `Enter` | Open or close in place; on a line, its first call |
+| `Ctrl+↓` / `Ctrl+↑` | The function in its own tab / one step up |
+| `Space` | The expression of a line as a tree; `←` `→` then walk its parts |
+| `E` / `Shift+E` | Next / former error |
+| `C` / `Shift+C` | Next / former changed type |
+| `N` | Walk through what a parameter needs |
+| `U` | Choose for which use the types are shown |
+| `T` | Show or hide the text |
+| `F` or `Ctrl+0` | Fit the drawing into the window |
+| `Alt+←` `→` `↑` `↓` | Pan |
+| `Esc` | Clear the selection |
+
+The wheel zooms, dragging with any mouse button pans. With a finger: one pans, two zoom, a tap selects, a double tap opens.
+
 ## Node type editor
 
 | keys | what it does |

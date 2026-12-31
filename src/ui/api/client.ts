@@ -90,6 +90,7 @@ import {
   type WaitRequest,
   type WaitResponse,
 } from '../../shared/api';
+import type { AttoFileResponse, AttoListResponse } from '../../shared/atto/contract';
 import { readTerminalToken, setTerminalToken, tokenFromHtml } from '../terminal/token';
 import { confirmSessionEnd } from '../cloud/session';
 import { readStorageScope } from '../state/storageScope';
@@ -441,6 +442,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     dependencies: (refresh?: boolean) => get<DependencyReport>('/api/dependencies', refresh ? { refresh: 1 } : undefined),
     // ---- attachments / assets (M3, spec §12)
     uploadAsset,
+    /** *(atto view, spec §15.1)* The atto programs, and the text of one. */
+    listAtto: () => get<AttoListResponse>('/api/atto'),
+    getAttoFile: (name: string) => get<AttoFileResponse>('/api/atto/file', { name }),
     listAssets: () => get<AssetListResponse>('/api/assets'),
     cleanupAssets: (body: AssetCleanupRequest = {}) => post<AssetCleanupResponse>('/api/assets/cleanup', body),
     /** URL of an asset's bytes: `assets/<file>` (or a bare `<file>`) → `<base>/api/assets/<encoded file>`. */

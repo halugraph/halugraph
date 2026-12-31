@@ -155,6 +155,7 @@ function SourceMenu({ filters, counts, onToggle }: { filters: ProblemFilters; co
 export function Problems() {
   const validation = useStore((s) => s.validation);
   const server = useStore((s) => s.server);
+  const programs = useStore((s) => (s.atto?.files.length ?? 0) > 0);
   // name → file of every loaded doc (shallow-compared: graph edits that keep the set of docs don't re-render)
   const graphFiles = useStore(useShallow((s) => fileMap(s.graphs)));
   const nodeTypeFiles = useStore(useShallow((s) => fileMap(s.nodeTypes)));
@@ -493,6 +494,11 @@ export function Problems() {
             <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.25 }}>
               {say('halugraph checks your graphs as you patch; the agent\'s findings show up here too.')}
             </Typography>
+            {programs && (
+              <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.25 }}>
+                The errors of an atto program are shown in its own drawing.
+              </Typography>
+            )}
           </Box>
         </Box>
       ) : visible.length === 0 ? (

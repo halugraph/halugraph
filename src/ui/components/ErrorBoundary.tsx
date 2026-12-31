@@ -6,6 +6,8 @@ interface Props {
   /** Shown in the fallback ("<label> crashed"). */
   label: string;
   children: ReactNode;
+  /** With another value the children are tried again. */
+  resetKey?: string;
 }
 
 interface State {
@@ -18,6 +20,10 @@ export class ErrorBoundary extends Component<Props, State> {
 
   static getDerivedStateFromError(error: Error): State {
     return { error };
+  }
+
+  componentDidUpdate(before: Props) {
+    if (this.state.error && before.resetKey !== this.props.resetKey) this.setState({ error: null });
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {

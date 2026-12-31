@@ -21,6 +21,9 @@
  * changes), and the server re-reads the asset listing (AssetIndex.refresh → a state broadcast when it
  * changed — the server's own uploads and cleanups are already in the listing, so they broadcast nothing).
  *
+ * *(atto view, spec §15.1)* A program in `atto/` likewise calls `onAtto`: the server never writes there, so there is no echo. A folder in `atto/`
+ * that is a link is not followed (it could lead to the whole disk).
+ *
  * chokidar drops every further `change` of a path for 50 ms after it emitted one (no trailing event).
  * When that one event was the server's own write (suppressed as an echo), an external edit landing in
  * the window would be lost — so a suppressed echo is re-read once after ECHO_RECHECK_MS and reported
@@ -46,6 +49,7 @@ import path from 'node:path';
 import { watch } from 'chokidar';
 import { entityNameFromRelPath, isValidEntityName } from '../shared/names';
 import { ASSETS_DIR, type FileChange, type FileKind } from '../shared/types';
+import { ATTO_DIR, ATTO_EXT, attoNameOf } from './atto';
 import { isTempFile } from './fsutil';
 import { GRAPHS_DIR, NODES_DIR, HLG_FILE, canonicalRoot, existingEntityFiles, isInside, relPath, stripWin32Prefix } from './paths';
 import type { ProjectStore } from './store';
@@ -62,6 +66,8 @@ export interface WatchOptions {
   onError?: (err: Error) => void;
   /** Called (debounced) when a file directly in `assets/` was added, changed or removed. */
   onAssets?: () => void;
+  /** *(atto view, spec §15.1)* Called (debounced) with the project-relative paths of the programs in `atto/` that were added, changed or removed. */
+  onAtto?: (files: string[]) => void;
 }
 
 export interface ProjectWatcher {
@@ -173,7 +179,25 @@ export function isAssetsPath(root: string, abs: string): boolean {
   return segments.length === 2 && segments[0] === ASSETS_DIR && !segments[1].startsWith('.') && !isTempFile(segments[1]);
 }
 
-/** Should chokidar skip this path? Only `.hlg`, `graphs/**`, `nodes/**` and files directly in `assets/` are of interest. */
+/** After a new folder in `atto/`: soon, and once more for a busy machine. */
+const NEW_FOLDER_LOOKS_MS = [200, 2000];
+
+/**
+ * After the last word on a program in `atto/`, once more. chokidar says nothing of a write that comes less than 50 ms after one that it
+ * told, so the last of several quick writes can be one of those.
+ */
+const ATTO_LAST_LOOK_MS = 250;
+
+/** A link that leads to something else than a file. */
+function isLinkedFolder(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isSymbolicLink() && !fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Should chokidar skip this path? Only `.hlg`, `graphs/**`, `nodes/**`, `atto/**` and files directly in `assets/` are of interest. */
 function ignoredPath(root: string, p: string, stats?: { isFile(): boolean }): boolean {
   if (!isInside(p, root)) return true;
   const rel = relPath(root, p);
@@ -181,6 +205,11 @@ function ignoredPath(root: string, p: string, stats?: { isFile(): boolean }): bo
   const segments = rel.split('/');
   const top = segments[0];
   if (top === ASSETS_DIR) return segments.length > 2 || (segments.length === 2 && !isAssetsPath(root, p));
+  if (top === ATTO_DIR) {
+    if (segments.slice(1).some((s) => s.startsWith('.')) || isTempFile(rel)) return true;
+    if (isLinkedFolder(p)) return true;
+    return segments.length > 1 && rel.endsWith(ATTO_EXT) ? attoNameOf(rel) === null : stats?.isFile() === true;
+  }
   if (segments.length === 1) return !(top === HLG_FILE || top === GRAPHS_DIR || top === NODES_DIR);
   if (top !== GRAPHS_DIR && top !== NODES_DIR) return true;
   const last = segments[segments.length - 1];
@@ -202,6 +231,11 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
   const reportedAt = new Map<string, number>();
   let timer: NodeJS.Timeout | null = null;
   let assetsTimer: NodeJS.Timeout | null = null;
+  let attoTimer: NodeJS.Timeout | null = null;
+  const attoFiles = new Set<string>();
+  let attoLooks: NodeJS.Timeout[] = [];
+  const attoLate = new Set<string>();
+  let attoLateTimer: NodeJS.Timeout | null = null;
   let closed = false;
 
   /** A file in assets/ changed: tell the server once per debounce window. */
@@ -215,6 +249,40 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
     }
     return true;
   }
+
+  /** A program in atto/ changed: tell the server once per debounce window which ones. */
+  function attoChanged(file: string): boolean {
+    const rel = relPath(abs, file);
+    if (attoNameOf(rel) === null) return false;
+    attoFiles.add(rel);
+    attoLate.add(rel);
+    if (attoLateTimer) clearTimeout(attoLateTimer);
+    if (!closed && opts.onAtto) {
+      attoLateTimer = setTimeout(() => {
+        attoLateTimer = null;
+        const files = [...attoLate];
+        attoLate.clear();
+        if (!closed) opts.onAtto?.(files);
+      }, debounceMs + ATTO_LAST_LOOK_MS);
+    }
+    if (!closed && opts.onAtto && !attoTimer) {
+      attoTimer = setTimeout(() => {
+        attoTimer = null;
+        const files = [...attoFiles];
+        attoFiles.clear();
+        if (!closed) opts.onAtto?.(files);
+      }, debounceMs);
+    }
+    return true;
+  }
+  /** chokidar lists a new folder and then starts to watch it; what is written between the two it never tells. The listing looks at the disk itself, so look again. */
+  function attoFolderAdded(dir: string): void {
+    const rel = relPath(abs, dir);
+    if (closed || !opts.onAtto || (rel !== ATTO_DIR && !rel.startsWith(`${ATTO_DIR}/`))) return;
+    for (const t of attoLooks) clearTimeout(t);
+    attoLooks = NEW_FOLDER_LOOKS_MS.map((ms) => setTimeout(() => void (closed || opts.onAtto?.([])), ms));
+  }
+  const elsewhere = (file: string) => assetsChanged(file) || attoChanged(file);
 
   const watcher = watch(abs, {
     ignoreInitial: true,
@@ -327,9 +395,10 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
     report(file, version, { ...target, event: 'unlink' });
   }
 
-  watcher.on('add', (file: string) => void (assetsChanged(file) || onUpsert(file, 'add')));
-  watcher.on('change', (file: string) => void (assetsChanged(file) || onUpsert(file, 'change')));
-  watcher.on('unlink', (file: string) => void (assetsChanged(file) || onUnlink(file)));
+  watcher.on('add', (file: string) => void (elsewhere(file) || onUpsert(file, 'add')));
+  watcher.on('change', (file: string) => void (elsewhere(file) || onUpsert(file, 'change')));
+  watcher.on('unlink', (file: string) => void (elsewhere(file) || onUnlink(file)));
+  watcher.on('addDir', attoFolderAdded);
   watcher.on('error', (err: unknown) => opts.onError?.(err instanceof Error ? err : new Error(String(err))));
 
   let resolveReady!: () => void;
@@ -346,6 +415,11 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
         timer = null;
         if (assetsTimer) clearTimeout(assetsTimer);
         assetsTimer = null;
+        if (attoTimer) clearTimeout(attoTimer);
+        attoTimer = null;
+        if (attoLateTimer) clearTimeout(attoLateTimer);
+        attoLateTimer = null;
+        for (const t of attoLooks) clearTimeout(t);
         for (const t of rechecks.values()) clearTimeout(t);
         rechecks.clear();
         pending.clear();

@@ -5,7 +5,8 @@
  */
 import { scopedKey } from '../../state/storageScope';
 
-export type SectionKind = 'graph' | 'node';
+/** `atto`: the programs (spec §15.4). */
+export type SectionKind = 'graph' | 'node' | 'atto';
 
 export interface ExplorerPrefs {
   /** Expanded folder paths per section. */
@@ -17,9 +18,9 @@ export interface ExplorerPrefs {
 export const EXPLORER_PREFS_KEY = 'halugraph.explorer.v1';
 const MAX_FOLDERS = 500;
 
-/** Nothing expanded, both sections open. */
+/** Nothing expanded, all sections open. */
 export function defaultExplorerPrefs(): ExplorerPrefs {
-  return { expanded: { graph: [], node: [] }, collapsed: { graph: false, node: false } };
+  return { expanded: { graph: [], node: [], atto: [] }, collapsed: { graph: false, node: false, atto: false } };
 }
 
 function strings(v: unknown): string[] {
@@ -49,8 +50,8 @@ export function loadExplorerPrefs(): ExplorerPrefs {
   const p = record(parsed);
   const expanded = record(p.expanded);
   const collapsed = record(p.collapsed);
-  out.expanded = { graph: strings(expanded.graph), node: strings(expanded.node) };
-  out.collapsed = { graph: collapsed.graph === true, node: collapsed.node === true };
+  out.expanded = { graph: strings(expanded.graph), node: strings(expanded.node), atto: strings(expanded.atto) };
+  out.collapsed = { graph: collapsed.graph === true, node: collapsed.node === true, atto: collapsed.atto === true };
   return out;
 }
 

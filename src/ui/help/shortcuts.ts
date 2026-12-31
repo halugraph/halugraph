@@ -51,6 +51,9 @@ export const LISTS_GROUP = 'Lists, dialogs & chat';
 /** *(M5)* Keys inside a focused terminal (terminal/keys.ts). */
 export const TERMINAL_GROUP = 'Terminal';
 
+/** Keys in the drawing of an atto program (editors/atto/view/keys.ts). */
+export const PROGRAM_GROUP = 'Programs';
+
 /** Menu order of the command categories; others follow alphabetically. */
 const CATEGORY_ORDER = ['File', 'Edit', 'View', 'Run', 'Agent', 'Help'];
 
@@ -74,6 +77,25 @@ export const CANVAS_KEYS: StaticKeys[] = [
   { title: 'Select the nearest node in that direction', keys: ['Alt+Arrows'] },
   { title: 'Menu of the selected node (Add input / Add output …)', keys: ['Menu', 'Shift+F10'] },
   { title: 'Clear the selection / cancel', keys: ['Escape'] },
+];
+
+/** Keys in the drawing of an atto program (spec §15.7). Nothing there changes the file. */
+export const PROGRAM_KEYS: StaticKeys[] = [
+  { title: 'The row before / after', keys: ['Up', 'Down'] },
+  { title: 'Open, then go in / close, then go out', keys: ['Right', 'Left'] },
+  { title: 'First / last row', keys: ['Home', 'End'] },
+  { title: 'Open or close in place', keys: ['Enter'] },
+  { title: 'The function in its own tab', keys: ['Ctrl+Down'] },
+  { title: 'One step up', keys: ['Ctrl+Up'] },
+  { title: 'The expression of a line as a tree', keys: ['Space'] },
+  { title: 'Next / former error', keys: ['E', 'Shift+E'] },
+  { title: 'Next / former changed type', keys: ['C', 'Shift+C'] },
+  { title: 'Walk through what a parameter needs', keys: ['N'] },
+  { title: 'Choose for which use the types are shown', keys: ['U'] },
+  { title: 'Show or hide the text', keys: ['T'] },
+  { title: 'Fit the drawing into the window', keys: ['F', 'Ctrl+0'] },
+  { title: 'Pan', keys: ['Alt+Arrows'] },
+  { title: 'Clear the selection', keys: ['Escape'] },
 ];
 
 /** Mouse gestures on the canvas (spec §7.3). */
@@ -267,7 +289,7 @@ function groupRank(title: string): number {
 /**
  * All shortcuts, grouped: command categories (menu order, then alphabetical), then Graph canvas
  * (canvas-scoped commands + the static canvas keys they do not cover), Terminal (inside a focused
- * terminal), Mouse, and lists/dialogs/chat.
+ * terminal), Programs (the drawing of an atto program), Mouse, and lists/dialogs/chat.
  */
 export function buildShortcuts(commands: readonly Command[], isMac: boolean): ShortcutGroup[] {
   const byGroup = new Map<string, ShortcutEntry[]>();
@@ -305,6 +327,7 @@ export function buildShortcuts(commands: readonly Command[], isMac: boolean): Sh
     ...commandGroups,
     { title: CANVAS_GROUP, entries: mergeWithCommands(CANVAS_GROUP, CANVAS_KEYS, canvasCommands, isMac) },
     { title: TERMINAL_GROUP, entries: terminalKeys(isMac).map((k, i) => staticKeyEntry(TERMINAL_GROUP, k, i, isMac)) },
+    { title: PROGRAM_GROUP, entries: PROGRAM_KEYS.map((k, i) => staticKeyEntry(PROGRAM_GROUP, k, i, isMac)) },
     { title: MOUSE_GROUP, entries: mouse },
     { title: LISTS_GROUP, entries: LIST_KEYS.map((k, i) => staticKeyEntry(LISTS_GROUP, k, i, isMac)) },
   ];

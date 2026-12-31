@@ -127,6 +127,7 @@ is `voice` in the folder `synth`). The main graph has a ★, app graphs (graphs 
 own icon, unsaved ones a dot. The Explorer follows the graph you are working on: it opens its folder
 and highlights it.
 
+* A project with atto files has one more tree, **Programs**. You open them there; nothing in it changes a file ([Programs](programs.md)).
 * Double-click, **Enter** or **Space** opens a graph or node type. Type the first letters of a name to
   jump to it; `←` `→` close and open folders.
 * **F2** renames right in the tree (`Enter` keeps the new name, `Esc` cancels). **Delete** deletes
@@ -363,7 +364,7 @@ whenever something is working — it never blocks you.
 
 * **Command palette** (`Ctrl+Shift+P` or `F1`): every command of the app, searchable, with its
   shortcut.
-* **Quick open** (`Ctrl+P`): jump to any graph or node type by typing part of its name. Type `>` to
+* **Quick open** (`Ctrl+P`): jump to any graph, program, function of an open program or node type by typing part of its name. Type `>` to
   switch to commands.
 
 ## Notifications and dialogs

@@ -9,7 +9,7 @@
  */
 import type { DockviewApi, DockviewGroupPanel, IDockviewPanel } from 'dockview-react';
 import { useStore } from '../state/store';
-import { ONE_PART_BELOW, graphToOpen, type Arrangement, type Part } from '../state/view';
+import { ONE_PART_BELOW, graphToOpen, programToOpen, type Arrangement, type Part } from '../state/view';
 import { attachTerminals, detachTerminals, keepTerminals } from '../terminal/terminals';
 import { keepFocus } from './keepFocus';
 import { editorId, parseEditorId, type EditorKind } from './panelIds';
@@ -45,7 +45,9 @@ interface OpenEditor {
   name: string;
 }
 const editorsOf = (api: DockviewApi): OpenEditor[] => api.panels.map((p) => parseEditorId(p.id)).filter((e): e is OpenEditor => e !== null);
-const graphTabs = (api: DockviewApi): IDockviewPanel[] => api.panels.filter((p) => parseEditorId(p.id)?.kind === 'graph');
+/** The tabs of the part 'graph': graphs and *(atto view)* programs. */
+const isGraphKind = (kind: EditorKind | undefined): boolean => kind === 'graph' || kind === 'atto';
+const graphTabs = (api: DockviewApi): IDockviewPanel[] => api.panels.filter((p) => isGraphKind(parseEditorId(p.id)?.kind));
 
 /** Show a panel without making its group the active one. */
 function addQuietly(api: DockviewApi, id: 'inspector' | 'preview'): void {
@@ -77,8 +79,13 @@ export function syncSimpleParts(api: DockviewApi, shown: readonly Part[], before
       for (const g of [...api.groups]) if (g.panels.length === 0) api.removeGroup(g);
     }
     if (shown.includes('graph') && !before.includes('graph')) {
-      if (graphTabs(api).length === 0) openEditorIn(api, 'graph', graphToOpen(useStore.getState()));
-      if (dockWidth() >= STACKED_BELOW) addQuietly(api, 'inspector'); // stacked, it would leave the conversation no room
+      if (graphTabs(api).length === 0) {
+        const program = programToOpen(useStore.getState());
+        if (program !== null) openEditorIn(api, 'atto', program);
+        else openEditorIn(api, 'graph', graphToOpen(useStore.getState()));
+      }
+      // the Inspector knows graphs only
+      if (dockWidth() >= STACKED_BELOW && graphTabs(api).some((p) => parseEditorId(p.id)?.kind === 'graph')) addQuietly(api, 'inspector'); // stacked, it would leave the conversation no room
     }
     if (shown.includes('preview') && !before.includes('preview')) addQuietly(api, 'preview');
     sizeSimple(api, shown);
@@ -105,7 +112,7 @@ export function applyArrangement(api: DockviewApi, a: Arrangement, shown: readon
   const refocus = from !== null && a !== from && (a === 'phone' || from === 'phone') ? keepFocus() : null;
   rearranging(() => {
     const former = api.activePanel?.id ?? null;
-    const editors = editorsOf(api).filter((e) => a !== 'simple' || shown.includes('graph') || (from === 'simple' && e.kind !== 'graph'));
+    const editors = editorsOf(api).filter((e) => a !== 'simple' || shown.includes('graph') || (from === 'simple' && !isGraphKind(e.kind)));
     const showTerminals = a !== 'full' && a === from ? keepTerminals(api) : null;
     detachTerminals(api);
     api.clear();

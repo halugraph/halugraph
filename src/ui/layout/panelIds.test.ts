@@ -22,7 +22,7 @@ describe('panel ids', () => {
   });
 
   it('knows all dockview components', () => {
-    for (const c of [...PANEL_IDS, 'graph', 'node', 'docs', 'terminal']) expect(KNOWN_COMPONENTS.has(c)).toBe(true);
+    for (const c of [...PANEL_IDS, 'graph', 'node', 'docs', 'atto', 'terminal']) expect(KNOWN_COMPONENTS.has(c)).toBe(true);
     expect(KNOWN_COMPONENTS.has('nope')).toBe(false);
   });
 });
@@ -33,6 +33,7 @@ describe('editor ids', () => {
       expect(parseEditorId(editorId('graph', name))).toEqual({ kind: 'graph', name });
     }
     expect(parseEditorId(editorId('docs', 'getting-started'))).toEqual({ kind: 'docs', name: 'getting-started' });
+    expect(parseEditorId('atto:example:same#main')).toEqual({ kind: 'atto', name: 'example:same#main' });
   });
 
   it('rejects non-editor ids', () => {
@@ -45,6 +46,7 @@ describe('editor ids', () => {
     expect(editorTitle('graph', 'main')).toBe('main');
     expect(editorTitle('docs', 'index')).toBe('Documentation');
     expect(editorTitle('docs', 'shortcuts')).toBe('shortcuts');
+    expect(['env', 'audio/env', 'audio/env#average', 'example:same', 'example:same#same'].map((n) => editorTitle('atto', n))).toEqual(['env', 'env', 'average', 'same', 'same']);
   });
 
   it('isEditorAreaId', () => {

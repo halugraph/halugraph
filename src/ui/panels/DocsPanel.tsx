@@ -26,6 +26,7 @@ import { IS_MAC, matchKeybinding, parseKeybinding } from '../commands/registry';
 import { useFocusOnActivate } from '../editors/nodetype/useFocusOnActivate';
 import { editorId } from '../layout/panelIds';
 import { onUiEvent } from '../state/events';
+import { parseAttoTab } from '../state/attoNames';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
 import { getDockApi, takePendingDocsAnchor, workbench } from '../state/workbench';
@@ -212,6 +213,11 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
           if (hasOwn(useStore.getState().graphs, link.name)) workbench.openGraph(link.name);
           else notify(`There is no graph "${link.name}" in this project.`, 'warning', { title: 'Documentation' });
           break;
+        case 'atto': {
+          const { file, fn } = parseAttoTab(link.name);
+          workbench.openAtto(file, fn ?? undefined);
+          break;
+        }
       }
     },
     [navigate],

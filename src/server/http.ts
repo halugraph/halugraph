@@ -133,6 +133,7 @@ import { getOwn } from '../shared/util';
 import { AgentActivity, isAgentActivityRequest } from './activity';
 import { CLI_CONSUMER, firstLineOf, shortLine, type AgentBridge, type AgentTransport } from './bridge';
 import { assetRouter } from './assetRoutes';
+import { AttoIndex, attoRouter } from './atto';
 import { type CompileManager, type CompilePreparation, type CompileRequestResult, MAX_REQUEST_REASON, SEED_COPY_FAILED, externalLoadLogText, previewPath } from './compiles';
 import type { ConversationStore } from './conversation';
 import { createBrief } from './brief';
@@ -182,6 +183,8 @@ export interface AppContext {
   head?: HeadTracker;
   /** *(graphs by default, spec §5.5)* Shared like `head` (tests omit it → own instance). */
   uncommitted?: UncommittedTracker;
+  /** *(atto view, spec §15.1)* The programs in `atto/` (default: a listing of its own). */
+  atto?: AttoIndex;
   /** Host / Origin rules; defaults: host 127.0.0.1, port unknown (any port of an allowed host). */
   security?: Partial<SecurityOptions>;
   /** Per-file attachment upload limit in bytes (default 50 MB; `--max-attachment-mb`). */
@@ -1042,6 +1045,10 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   // ---- attachments (§12) -------------------------------------------------------
 
   api.use('/assets', assetRouter({ store, git, head, maxAttachmentBytes: ctx.maxAttachmentBytes }));
+
+  // ---- atto programs (§15.1): read only -----------------------------------------
+
+  api.use('/atto', attoRouter(ctx.atto ?? new AttoIndex(ctx.root)));
 
   // ---- compile (§5.6) ---------------------------------------------------------
 

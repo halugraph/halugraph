@@ -1,0 +1,24 @@
+{
+  "repository": "https://github.com/nilware-io/orgasm",
+  "path": "atto2/core",
+  "commit": "2684975dec4090d7ea0abe0ec216c088dc82183a",
+  "files": {
+    "core/LICENSE": "16e3c96e3aea9f446fb7f064d5d3c02be7ac94b1ef236a39307c463d62f55017",
+    "core/syntax.ts": "25f00db85c27025fb3883568194d23906388a6795355d84cff8e27ea1f0a6e54",
+    "core/number.ts": "3a43ea12d2a528396ac23207ed0a38123792abe3575509467c0ec3b7f731d89e",
+    "core/names.ts": "cf700f44ff546113d11d59813ffa66e977eaf7d1ae1421a415d4ad89e4ded34f",
+    "core/solve.ts": "05eed646e18c807bd6b72425223b327ece5f31a075982f523cdfcc5177d0fd37",
+    "core/check.ts": "c31a58db95556d0c47d36585b4306bcf092ea6f2f1354377b3e5992356d9f418",
+    "core/print.ts": "d54752417d4095fcec7848d95c0927c9a7b475b4e69b29ca0db31808710f9dc6",
+    "core/report.ts": "7addc42d79eb3cf1d048e9fb7004b14a53e101c219bd00e644cacafeed52848d",
+    "programs/same.atto": "e9d48ac5ae65526b97a4f11de599c4921d4bd47b096d8f459385ec994ccfd0f0",
+    "programs/tour.atto": "838c1b4f1eb8d41da47759c55208ad1f034c7ae616e651d240550c4ffd47c7c1",
+    "programs/errors.atto": "aba67ee7ebb86137b54fca7920003f959cb98c947305f43387caa1c6305a5e8d",
+    "programs/clock.atto": "0726718782394600c12fb9049484969729104186565918ca3c9124bdbf708a17",
+    "programs/curves.atto": "23eb2c6dc85effd214ab83ce11b977c1160ab735481e4d3588bb8b097cd7aff2",
+    "programs/mandelbrot.atto": "85b375e62aa9230df5487e2de8ef73ecfbfe81739a207fb0dde3ddf8a04caebd",
+    "programs/primes.atto": "7b026751d72537d34de0231837d6ffae54ed2ae0a8d513368c2ac59e6557b55e",
+    "programs/root.atto": "4772d94463d98ffdbdb6dc3332b047d85e6f7737dea533c2bed72561f2138ee7",
+    "programs/synth.atto": "f889e534bd3faef8c054e2db14aeb43ed2be4e6ad09886860203c2e8fc2043ea"
+  }
+}

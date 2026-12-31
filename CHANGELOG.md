@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### atto programs
+
+- **halugraph shows atto programs as graphs** (asked for: "rewrite the editor to be just another graph view in halugraph", "i want both, with the
+  ability to zoom in in a function and it expands / draws in place, or the ability to open it as a "subgraph""). Spec §15, docs/user *programs*. Read-only: files `atto/<name>.atto`
+  that the agent or you write; the drawing follows them, also when a file is renamed or comes back. The Explorer has a section **Programs**, and only then; `Ctrl+P` finds
+  them; in the simple view and on a phone they are under **Graph**. A project without such files looks as before. **Open an example atto program** in the command palette
+  and four links in the documentation show examples without a file.
+- **Every type that an edit changes is shown**, also in lines that nobody touched, compared with what you have seen. The language allows a later line to decide a
+  type on that condition.
+- **A program cannot hold the page or the server.** Checking runs in a worker and ends after 10 seconds; a pipe, an endless device, a huge file or a link out of the
+  project is listed with the reason and not read. New routes `GET /api/atto`, `GET /api/atto/file`, message `{type: 'atto'}`; none writes.
+- **An error stands where two types meet**, with the lines that brought them and a conversion that would do. The details of a line say with which types its calls are called and
+  what its conversions can lose. Long names, deep blocks and thousands of parameters keep their place, on a phone too. If one version breaks the drawing, the next one is drawn again.
+- `Ctrl+P` also finds the functions of the programs that are open.
+- The checker is a copy of the language's own (`src/shared/atto/core/`, with its license), taken by `scripts/atto-core.mjs` and held to its hashes by a test.
+
 ### The agent
 
 - **halugraph says "Agent connected", not the name of a program** (asked for: 'it says "Claude code connected" even tho i'm using halugraph ai. i

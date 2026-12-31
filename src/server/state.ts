@@ -1,5 +1,5 @@
 /**
- * ServerState assembly (spec §5.4) and what it includes from git: the short HEAD sha, and whether graphs, node types or
+ * ServerState assembly (spec §5.4) and what it includes from git: the short HEAD sha, and whether graphs, node types, atto programs or
  * `.hlg` have changes no commit has.
  *
  * Both are read from git asynchronously, so they are cached: refreshed at startup, after every save and change of the
@@ -63,10 +63,10 @@ export class HeadTracker extends Tracker<string | null> {
   }
 }
 
-/** *(graphs by default, spec §5.5)* Does git see a change in the graphs, the node types or `.hlg`? false without git. */
+/** *(graphs by default, spec §5.5)* Does git see a change in the graphs, the node types, the atto programs or `.hlg`? false without git. */
 export class UncommittedTracker extends Tracker<boolean> {
   constructor(git: Pick<Git, 'uncommitted'>) {
-    super(false, async () => (await git.uncommitted(['graphs', 'nodes', '.hlg']).catch(() => new Set())).size > 0);
+    super(false, async () => (await git.uncommitted(['graphs', 'nodes', 'atto', '.hlg']).catch(() => new Set())).size > 0);
   }
 }
 

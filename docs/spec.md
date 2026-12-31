@@ -1349,6 +1349,7 @@ contract left open are given here.
 | `POST /api/graph-changes/undo` | UI | *(graphs by default)* `{ids}` (`GraphChangeUndoRequest`, ids of `ServerState.graphChanges`) → `{change}` (`GraphChangeUndoResponse`), the undo, a graph change itself (§5.5 “Graph changes”). Only for the user: 403 from the agent (the socket or its header). An id that is not listed → 404; already undone, too old to undo, `undo-conflict` or `undo-nothing` → 409; nothing is written then. One `files` message and one log line, as for an edit |
 | `GET/PUT/DELETE /api/node?name=` | any | same for node types (NodeResponse) |
 | `POST /api/save` | UI | delete listed, write graphs/nodes given, merge a (partial) `hlg` into `.hlg`, commit (§5.5) → SaveResponse; *(safe saves)* `base` = what the sender last saw on disk: changed since → 409, code `stale`, with `stale: {graphs?, nodes?, hlg?}` and nothing written (§5.5). Default message `Save: <summary>` (e.g. `Save: graphs main, synth/voice; nodes ui/slider`). Nothing changed → `commit: null`. Broadcasts `saved`. |
+| `GET /api/atto`, `GET /api/atto/file?name=` | UI | *(atto view, §15.1)* the atto programs in `atto/` / the text of one; read-only |
 | `GET /api/history?limit=` | UI | `{commits}` — git log (default 50, at most 1000) |
 | `GET /api/validate[?graph=]` | any | `{diagnostics}` — yaml + server + validator diagnostics from disk; with `graph` narrowed to that graph's closure (§5.6); invalid graph name → 400, unknown → 404 |
 | `GET /api/resolved?name=[&compile=]` | agent | `resolveProjectGraph` from disk or from the compile's snapshot (404 when the graph or snapshot is missing); *(M3)* attachments with file facts from `assets/` or the snapshot's `input/assets/`, invalid paths left out (§12) |
@@ -1470,7 +1471,7 @@ first, exited ones until deleted) and every session change schedules a broadcast
   (`watcher.ts` `windowsPollingReason`).
   *(M3)* Files directly in `assets/` (not dot / temp files, not sub-folders) are watched too. They produce
   no `files` message: a change (debounced like the others) makes the server re-read the asset listing and
-  broadcast `state` when it changed.
+  broadcast `state` when it changed. *(atto view)* The same goes for `atto/**/*.atto`, with a message of its own (§15.1).
 * **Echo suppression**: watcher events caused by the server's own writes are not broadcast. *(M2)* Every
   own write (or delete) of a path within the last 2 s counts (at most 16 per path), so a read that lands
   between two quick server writes (PUT → PUT → DELETE) is no phantom change. A suppressed echo is re-read
@@ -16861,6 +16862,257 @@ halugraph's packages are not code-signed. What each check protects:
 * Linux distribution packages (`.deb`, `.rpm`, Flatpak, AppImage), and other CPU architectures. They would run
   terminals through the python helper (§11.5), and `install.sh` warns.
 * A highlighted "your computer" platform on the landing page (the fixed order is enough).
+
+## 15. atto programs: a read-only view *(atto view)*
+
+Asked for: "rewrite the editor to be just another graph view in halugraph", "looking at the textual format is nice, but the graph
+nature of atto is also preserved, right?", "i want both, with the ability to zoom in in a function and it expands / draws in place,
+or the ability to open it as a "subgraph"". atto is a graph language with its own checker; its repository is orgasm, and
+`atto2/docs/language.md` there defines it (11.7 the checker's record, 15 the drawing). This section is the first step: halugraph
+**shows** atto programs. It changes none.
+
+It is done when the worked examples of the language are drawn right, and a person who did not write them can say what `x` needs.
+Contract types: `src/shared/atto/contract.ts` (files, worker, state) and `viewContract.ts` (tab ↔ drawing).
+
+### 15.1 Files
+
+* **Place.** `atto/<name>.atto` in the project, folders allowed. `<name>` follows the rules of graph names (§3.2). Not in `graphs/`:
+  everything there is YAML that halugraph writes. The folder is not seeded; it is there once the agent or the user makes a file.
+* **Git.** The files are sources and are tracked, also when an agent generated them: a save commits them (§5.5 `git add -A -- .`), and
+  `ServerState.uncommitted` counts `atto/`. Generated C++, objects and wasm are not tracked. This version makes none; a later
+  build writes them to `agents/tmp/atto/`, which the `.gitignore` of every existing project already excludes.
+* **The server only reads.** `src/server/atto.ts` lists and reads; no route writes. It opens a file without waiting, refuses what
+  is no regular file after opening it, or is a link that leads out of the project, and reads at most `fileBytes` + 1 bytes: a pipe or an endless device
+  cannot hold it. A folder in `atto/` that is a link is not followed. The walk looks at 20,000 entries at most.
+
+  | route | answer |
+  |---|---|
+  | `GET /api/atto` | `AttoListResponse`: name, path, size and `version` (start of the sha256) of at most 1,000 files, and how many were left out |
+  | `GET /api/atto/file?name=` | `AttoFileResponse` with the text; a refused file has `refused` and no text; unknown → 404, invalid name → 400 |
+
+  The path is looked at once more after the file is open: the open file must still be the one at that path, inside the project, so a link put there in between is not read (not on Windows).
+  A file is hashed again only when its size, time or inode changed, or the watcher named it. A file over 256 KiB (`large`), with a NUL
+  or invalid UTF-8 (`not-text`) or not readable is listed and not opened.
+* **Live.** The watcher also watches `atto/**/*.atto` (§5.5, polling included) and calls back like for `assets/`. The server then reads
+  the listing again and, if it changed, sends it whole: `{type: 'atto', files, left}`. No events of single files: after a lost
+  connection the page asks for the same listing, so there is one path. After the last event the server looks once more (250 ms later than the debounce), because of two quick writes
+  the second may bring no event. A change of a file beyond the 1,000 of the listing also sends the message, so a tab that shows it follows. The page fetches the text of the files it shows whose `version` changed.
+* **Renamed on disk.** When a shown file is gone and within 1.5 s (`UNLINK_GRACE_MS`) a file with the same `version` is new, the tab
+  follows with everything that was open in it. Otherwise the tab stays and says *Program not found*, as a graph's does (§7.2), and
+  shows the file when it comes back.
+* **Cloud.** Nothing new: both routes are ordinary `api/…` reads behind the session and the project's access list (§13.6), the answers are JSON, and
+  the message comes on the same socket. Previews cannot reach them (§5.3). Reading is not agent activity. The user's own
+  assistants (§13.19) get no tool for it.
+* An older server answers 404: the UI shows nothing of this section.
+* A new folder in `atto/` makes the server look at the listing again after 0.2 s and after 2 s: the file watcher does not tell of a file written between its first look at a new folder and the start of the watch.
+
+### 15.2 The checker's source
+
+* **A copy** in `src/shared/atto/core/`, byte for byte: `syntax number names solve check print report` `.ts` and the license of their repository. Not a
+  package (none is published, and builds are offline) and not a submodule (`.zip` downloads, release checkouts and Windows would each need care).
+* `src/shared/atto/core/SOURCE.json`: `{repository, path, commit, files: {<file>: <sha256>}}`.
+* `node scripts/atto-core.mjs --from <checkout> [--commit <id>]` takes the files with `git show`, writes `SOURCE.json`, and writes the examples (15.9)
+  again. `--check` compares and changes nothing. No network. `--working-tree` takes the files as they lie there, for a core that is not committed yet: `SOURCE.json`
+  then has `"uncommitted": true` beside the commit it stands on. Before a release the copy is taken from a commit; with equal files only `SOURCE.json` changes.
+* `core.test.ts` (always, offline): the files are exactly the ones in `SOURCE.json` with these hashes; they import only each other; nothing of Node or the DOM;
+  the programs of `examples/` give the reports stored there. **Nobody edits the copy**: a fault is mended in its repository, then the
+  script runs. The root `tsconfig.json` gets `allowImportingTsExtensions`, because the copy's imports end in `.ts`.
+* The interpreter and the C++ generator are not copied: nothing runs here.
+* Measured with the copy: 23 KB gzipped, passes this repository's `tsc`, and also works with half the usual stack.
+
+### 15.3 Checking
+
+* **Only in a worker** of the page (`checkWorker.ts`, a chunk of its own, `worker-src 'self'`, §13.6), never on the server and never in the page's thread. The core
+  counts its limits and not time: refusing a program without an end can take 26 s.
+* **One worker, one file at a time.** The visible tab first; files without a tab are not checked, so the Explorer shows no error count. 150 ms after
+  the last change the newest text is checked. A newer text, a closed tab or the end of the budget **terminates** the worker; the next check starts a new one.
+* **Two answers.** `shape` after some milliseconds: functions, lines as a tree, expressions with their places in the text, wires. Then `report`: types, needs, uses, errors,
+  changed types. The old drawing stays until the report is there, at most 300 ms; after that the new shape is drawn, with *Finding the types…*.
+* **Budget 10 s.** After that the program is drawn without types and a line says so, with **Try again** (60 s). The same text is not tried again by itself. If the checker breaks
+  down, the line says that this is a fault of the checker and not of the program. A file that hangs one tab hangs no other.
+* Loading the worker's code does not count: the time runs from when it is ready. If it does not load within 30 s, that is told like a broken checker.
+* **What crosses to the page is capped in counts** (`ATTO_LIMITS`), and each cut is said where it shows. This is needed: a program of 1 KB made a report of 9 MB, nearly all of it needs.
+* `shape` comes from the copy's own parser (`src/shared/atto/shape.ts`). A test holds its lines, wires and texts equal to those of the core's `report` (which joins the heads of an `if` in one text). The page computes no type. If two types meet in another line than the one the checker names, the record says where (`meets`), and the drawing shows the error there: *area wants one type for w and h, and here are two: float and int*.
+* **Keys** (`keys.ts`) name lines across versions, because the checker's numbers shift with every inserted line. From the version on screen to the new one: a function by its `@id`, else its name, else an
+  equal text; in each block a line by its `@id`, else by equal text in the longest common row, else by the same kind and declared name, else, between the same matched neighbours, by the same
+  kind in order. A part of an expression is its line's key and its way from the root. What finds no partner gets a new key: `k<n>` in the first check of a page,
+  `k<run>_<n>` later, so no key ever stands for two things. A line keeps its key when it cannot be read for a while, and when it moves with its block, for example into an `if`. A function that is not on screen but was
+  in the seen version gets its key from there.
+* **Changed types** (`changes.ts`; the language lets a later line decide a type, on the condition that the view shows it). Compared are parameters, declared names, results and, for a line that declares nothing, its value, by key: against
+  the version the person has seen. That is the one from when this page opened the file, or the last one marked with **Seen**; several edits of an agent add up. A name counts once and not at each reader. A function with an error in it is left out until it can be read
+  again. New and removed things are no changed types. A line or function that came after the seen version is compared from the first version that had it (`seenLater`). A type that was open is told by what fitted
+  then (*any whole number*, `beforeOpen`) and not with the parameter names of today. A number that each use decides is told with the types of its uses. A function that could not be read in the seen version is compared from its first readable version on (`carrySeen`). In a line whose
+  declaration does not say it, the outermost part with another type is told, unless a change that is already told explains it: `print(sum * 2)` is not told again when `sum` changed. In memory only: a reload starts over.
+
+### 15.4 Finding and opening
+
+* **Explorer**: a section **Programs** between the other two, only while the project has atto files; folders, keys and type-ahead as in the others. Enter or double-click opens; the menu has *Open* and *Copy
+  path*. No create, rename, move or delete. A refused file is grey with the reason. Quick open (Ctrl+P) lists programs too, and the functions of the programs that are open: one leads to its card in the program. **Problems** and
+  the empty Inspector say that a program shows its errors and details in its own drawing.
+* **Tabs.** Editor kind `atto`: `atto:<name>` is the whole program, `atto:<name>#<function>` one function (`#` cannot stand in a name). One tab for each function, whatever led there, as for graphs. The choice of a
+  use and the way in belong to the view state and not to the id. Titles: `env`, `average`. `workbench.openAtto(name, fn?)`.
+* A function that gets another name in the file is still shown in its tab, by its key. One that is gone: *Function not found*, with a way to the program.
+* **Examples.** `example:<name>` (`:` cannot stand in the name of a file) is a program that comes with halugraph (`src/shared/atto/programs/`), read by the page and in no project. *Open an example atto
+  program* in the command palette opens `example:same`; links `atto:<program>` in the documentation open others. So a person can see the view without a file, and a project without one looks as before.
+* The path at the top of a function's tab is the way the person came: `env › main › average (float, u64)`. Each step opens its place; without a way in it is `env › average`. Ctrl+Up goes one step up: to the tab of
+  the function that led there if that is open, else to the program with that function selected. It never makes a new tab.
+* **Simple view**: an atto file makes the **Graph** part available (§7.2 `availableParts`), and opening a program turns it on, without the Inspector. Atto files do not end "new project" (`isNewProject`): the listing comes after the page chose its view, so the choice must not hang on it. **Graph** opens a program instead of the main graph while no graph has a
+  real node (`programToOpen`). `activeGraph`, the Inspector, Compile and *Follow the agent* know only halugraph graphs and ignore these tabs.
+* The view state (`AttoViewState`) is kept for each tab until the page goes, also while the tab is closed. Stored layouts keep the tabs; an older halugraph takes such a layout for invalid and shows the default one.
+
+### 15.5 The drawing
+
+**One canvas, the file from top to bottom.**
+
+* The outline is a column with one card for each function, in the order of the file, so that the text beside it reads the same and an edit never reshuffles it. A card: name, parameters with their types, result, *used in 4 places*, its first need, a count
+  of errors, a mark for changed types. Selecting it lights the cards it calls and is called by; no wires between cards. A closed card names as many parameters as fit, then *and 7 more*. A name that is too long ends in `…`; the details have all of it.
+* **A function opens in place**: with its triangle, Enter or a double-click, and then stays open; or by zooming in on it (from zoom 1.5, the spot under the pointer stays where it is), and then it closes again below 1.2. The cards below move down.
+* **A call opens in place**, below its line, with the types of this use. The frame says *This is the one function “average”, used in 2 places*. Calls in it open the same way. A call that leads
+  back to a use that is already open around it is a small frame *same as above*, which leads there. **Open in a tab** is on each frame.
+* **A tab for one function** is the same drawing with that function open and alone.
+
+**Inside a function.**
+
+* **A line is a node** with its text as in the file; colours as in the text. No node for each operator: that would be ten times as many. **Order runs down** along a rail at the left edge of each block, with the file's line numbers. **Data runs across**, from the
+  right edge of the line that makes a value to the word that reads it.
+* Double-click or Space opens **the expression as a tree** in the same node, the type on every edge. At most 200 parts, then the text says so.
+* `if` with its `elif`s and `else` is one frame with its arms one below the other. `while`, `for` and an opened `${ }` are frames too. What a frame reads from outside stands as a port at its left inside edge, also the variable of a
+  `for` and the values of a lambda. From the third level on the ports stand in a row above the lines if that is at most 560 px wide: deep blocks would go far to the right otherwise. A `var` that is changed inside and read later leaves at the bottom. A frame folds to one line.
+* A reader of a `var` is wired to the last line before it that set it, or to the port of the loop. That follows from the order of lines; nothing is computed about types.
+* **A wire or a chip.** A name is a wire when at most 4 places in the same block read it and a way is free: out of the right edge and down into the word, through the gap to the row below, or through at most 8 lanes left of the rail. A wire never runs behind a box. What finds no way is a **chip**: the word itself, in the colour of the name. Selecting a chip, a wire or a declaration lights all of them. A name of a function is always a chip.
+* **Conversions** `to<float>(n)` stay in the text. If a wire ends in one, it also has a bead there, *to float*. Filled: a value can get lost (`int` to `u8`, `int` to `float`). Hollow: it cannot (`u8` to `int`). Half: it depends on the use. From afar only filled ones are drawn. The word `to` itself is marked the same way and can be selected, also where no wire ends.
+* `note` is a sticky without a place on the rail.
+
+**Types and needs.**
+
+* Every parameter shows its type at its port; a line shows the type of what it declares. The rest shows on hover, on selection and in the tree.
+* **What a parameter needs** stands under its name, in words (15.6), the first two and *3 more*. Selecting a need lights the part that asks for it. If that is in another function, the way there is listed, and each step opens it.
+* The details of a line say what its calls are called with and give, and what its conversions can lose, without opening anything. An opened call whose use has an error shows the types that stand at the call.
+* **Show types for** in the frame of a function with open types: *any type*, or one use: *int, 3 places*. The whole frame then has the real types of that use. The file does not change. At a call the use is given. A use that differs only in a lambda names it by its line.
+* A lambda with several uses has the same choice. The port of a function parameter says with what it is called.
+
+**Errors.** Red at the exact part of the text, on the wire that leads to it, and on every closed card or frame around it. The selected error is told below the text (without the text in a corner of the drawing, on a phone in the sheet) with the sentence, *because of* with each line that brought a type, and *on the way from*
+with the calls; each is a button. A dashed line leads to each cause that is on screen. An error that only one use has is shown in the open function too, and at the call. A function that cannot be read is a frame with its text as in the file and the bad line marked; the others stay
+as they are. A file that does not start as an atto file has only its text and the error.
+
+**Changed types.** A line above the drawing: *2 types changed: sum in mix was int, now float*, with a button for each and **Seen**. In the drawing: a dot, and *float was int* until seen, and the words are marked if only a part of the line has another type. *This line was not edited* when that is so. From the tab of
+  another function a change leads to its place in the program.
+
+**Layout** (`layout.ts`, pure, no DOM, no random start, the same input gives the same places).
+
+* Sizes come from the text: a fixed width per character, lines of 48 characters, at most 3, then `…`; box widths in steps of 80 px. So no measuring, and no jump after the first frame.
+* Each line has a row of its own. Its left edge is 0, or so far to the right that the word that reads stands right of the box that makes the value, at most 264 px for one wire. At most 4 steps to the right and 720 px; a line that would stand further starts at 0, and its wires go through the lanes.
+* So an edit moves only what stands below it, and to the side only its readers. Tests: an edit within a width step moves nothing; an inserted line moves what is below by its height, and nothing above.
+* After a new version the selected line, else the topmost line on screen, keeps its place on the screen.
+* Below 600 px of width: one column, everything at 0, all names as chips. Deep blocks move less to the right, and a box is at least 180 px wide; if that is wider than the window, the drawing gets smaller. Nobody has to pan sideways to read.
+* At first sight the drawing is at least at zoom 0.8, so that it can be read, and what is wider goes on at the right. **Fit** shows the whole width, down to 0.55. Until a person moves it, the drawing follows the size of its window.
+* What gets selected comes in sight, with the lines that caused its error if there is room, and never under the details.
+
+**Size.** Only boxes in or near the window are mounted, and **never more than 150**: if more would be, the deepest frames in it are drawn folded with *12 lines, zoom in*, the selected thing and its way last. At most 5,000 boxes are laid out; then opening more
+is refused with *Open it in a tab*. Lines beyond the caps of 15.3 are drawn without what is in them; a line above the drawing says how many, and counts of uses then say *or more*. Below zoom 0.45 texts become bars; places do not change. Budgets (`cpuMs`, §9.2): model and layout of 5,000 boxes 50 ms, a pan step 8 ms.
+
+**The text beside it**: the file in the read-only editor of §7.3's Source view with atto's colours and line numbers. Shown by default from 1,100 px of the tab's width, at the right with 38 %; a button **Text** shows or hides it. Selecting a line, name or part marks it
+in the text and brings it into view; the caret in the text selects the smallest part around it and opens what is closed around it. Where a file is not written as the printer would, the whole line is marked. Only the side that was not touched moves.
+
+**Look**: the tokens of `theme.palette.hlg`, dark and light, brands included. Types, errors and changes are never told by colour alone.
+
+### 15.6 Words
+
+For somebody who does not know type theory. The page never says *generic, instance, polymorphic, infer, constraint, arity, AST*. All sentences are in `view/words.ts`.
+
+| the checker says | the page says |
+|---|---|
+| `T1`, for `x` alone | *any type* |
+| `T`, for several things | *any type, the same as n and the result* |
+| `int`, `float` | the same, also where the file says `s32`, `f32`. On hover: *whole number, 32 bits*, *fraction, 32 bits* |
+| `option<int>` | `option<int>`. On hover: *an int, or nothing* |
+| `void` | *gives nothing* |
+| `lambda main#4` | *the function written in line 24* |
+| `T1 == 3`, `-T1` | *x == 3 must work*, *-x must work* |
+| `T1 * T1` without a line of only names | *values of the type of x can be multiplied* |
+| `T1 is a whole number` | *x must be a whole number* |
+| `T1 holds 300` | *300 must fit in x* |
+| `option<T1>` | *x must be a number, or true or false* |
+| `to<T>(T1)` | *n must be a number, it becomes the type of sum* |
+| `print(T1)` | *x can be printed* |
+| `T1(T3) gives T4` | *f can be called with y* |
+| `print(T1(T2))` | *f can be called with x, and the result can be printed* |
+| `T1 is a value` | *it must give a value* |
+| an instance | *a use* |
+| nothing decides the type | *Nothing says which type this has. Write one.* |
+
+* A type name stands for the parameter that has it, the first one if several do. If no parameter has it, the sentence says *what f gives*. Where the line that asks
+  has only names and numbers in that place, as `x <= k`, it is shown as written; a name that is no parameter is explained: *hits < limit must work (hits has the type of n)*.
+* A need that fits no row is shown as the checker wrote it, never dropped. A test runs all needs of all examples and of the core's random programs through the table and counts those: none in the examples.
+* An error keeps the checker's sentence, with `lambda main#4` replaced as above, and gets one line of help by its code, for example `two-types`: *Two things that must have the same type do not. Convert one of them, for example with to<float>(width).*
+* **Read-only is said**: a label **Read only** in the toolbar, on a phone in the bar's second line. Its text: *You can look at this program here, not change it. Ask the agent, or edit atto/env.atto in your own editor; the drawing follows.* A key that edits in a graph (typing, Delete, F2)
+  says the same in the live region, once.
+
+### 15.7 Keyboard, screen reader, phone
+
+* The drawing is one stop of the Tab key, `role="tree"` with `aria-activedescendant`; its rows are functions, lines, blocks and opened calls, in the order of the file, with level, position and open or closed. Folding to fit 150 nodes changes nothing for a screen reader: rows that are not mounted are in a
+  hidden list, at most 200 around the current one.
+
+  | key | does |
+  |---|---|
+  | Up, Down | the row before, after |
+  | Right, Left | open, then into; close, then out |
+  | Home, End | first, last row |
+  | Enter | open or close in place; on a line, its first call |
+  | Ctrl+Down, Ctrl+Up | the function or call in its own tab; one step up the path (as in a graph) |
+  | Space | the expression as a tree, then Left and Right walk its parts |
+  | E, Shift+E | next, former error |
+  | C, Shift+C | next, former changed type |
+  | N | walk through what the current parameter needs |
+  | U | choose the use |
+  | T | show or hide the text |
+  | F, Ctrl+0 | fit |
+  | Alt+arrows, wheel, drag with any button | pan, zoom; nothing here can be dragged, so the left button pans too |
+  | Esc | clear the selection |
+
+* A row is read as text, type and marks: *line 5, return x == 3, gives bool, error: …*. A polite live region says what opened, a new version (*The file changed, 2 types changed*), and the end of a long check. With reduced motion nothing slides.
+* **By touch**: one finger pans, two zoom, a tap selects, a double tap opens, targets are 44 px. Zooming in with two fingers opens as with a wheel.
+* **Phone form**: under **Graph** in the bottom bar. The top bar has the way up and the name (opens the Explorer); a second line switches **Drawing** | **Text**, has the count of errors and says **Read only**. One side at a time, one column. What is selected
+  shows in a sheet: type, needs, error, *Open*, *Open in a tab*. Back closes the sheet, then goes one step up the path, then to the chat. The text is as large as in the graph's sheets, wraps, and is never an input field, so no keyboard comes up.
+* **Simple view**: the same as in a small window; nothing of it needs the menu bar.
+
+### 15.8 Not in this version
+
+Editing, creating, renaming and deleting in the app; places of nodes that a person moved (`x.atto.layout`); running a program, C++ and wasm; links from concept nodes to functions and a way from a graph to its program; programs of several units; errors in the
+**Problems** panel; checks of files without a tab; comparing with an older commit; tools for the agent to check a program (it can use atto's own command line where that is installed) and a word about `atto/` in the seeded manual.
+
+### 15.9 The build in two parts
+
+They share the two contract files and nothing else. A change to a contract is agreed by both and written here.
+
+| | DATA | CANVAS |
+|---|---|---|
+| owns | `scripts/atto-core.mjs`, `src/shared/atto/` (but for `examples/`' use), `src/server/atto.ts`, `src/ui/state/atto.ts`, `src/ui/editors/atto/*` (`AttoEditor.tsx`, `checkWorker.ts`, `checkClient.ts`), `src/ui/panels/explorer/ProgramsSection.tsx`, `docs/user/programs.md`, `e2e/atto.spec.ts` | `src/ui/editors/atto/view/**` (`AttoView.tsx`, `model.ts`, `layout.ts`, `mounted.ts`, `words.ts`, `TextPane.tsx`, nodes and wires), `e2e/atto-view.spec.ts` |
+| changes in shared files | `api.ts` (`WsMessage`), `http.ts`, `server.ts`, `watcher.ts`, `state.ts`; `api/client.ts`, `api/ws.ts` (`KNOWN_TYPES`), `state/view.ts`, `state/workbench.ts`, `layout/**`, `QuickOpen.tsx`, `Explorer.tsx`, `explorer/prefs.ts`, `tsconfig.json`, CHANGELOG, the repository map, this section | `help/shortcuts.ts` |
+| gives | `AttoFileState`, `AttoViewState` and `AttoViewActions` as props | `AttoView` |
+
+* CANVAS works from `src/shared/atto/examples/*.json` (`AttoExample`). DATA's script makes them with the core it copies, and a test holds them equal to what that core says.
+
+  | example | for |
+  |---|---|
+  | `same` | needs, three uses, the choice of a use |
+  | `tour` | a lambda with two types, a conversion with two uses, a loop with a `var`, a function that calls itself |
+  | `blocks` | every kind of line, blocks in blocks, `@id`s, a lambda in a lambda, a conversion that can lose a value |
+  | `nested` | calls in calls, a lambda that calls itself with other types, a name with many readers |
+  | `errors` | six errors, one with causes and a way through two calls |
+  | `clock`, `curves`, `mandelbrot`, `primes`, `root`, `synth` | the programs of the language's own examples |
+  | `broken`, `no-header` | lines, and a file, that cannot be read |
+  | `change-before`, `change-after` | the same keys in two versions, a line put in, two changed types on lines nobody edited |
+
+* **Changed in the contract while building**: lines and blocks of the kind `bad` (a line that cannot be read keeps its place, and `broken` says that a function has one); `tag`; `reads` and `changes` of a line with blocks; `kind` of a wire, with
+  `update` for `x += 1`; a report for each lambda; `open`, `conversions` and `ports`; `exact`; a call whose target has an error has no `id` for it; `part` of a changed type; limits for the steps of ways and the letters of a text.
+* **Order.** DATA: core copy and its test; shape, keys, changes; server and watcher; worker; state and tabs; Explorer, quick open, phone and simple view. CANVAS: model; layout; frames, lines and wires; needs, uses, words; errors and changes; text pane; keyboard and phone; the limit of 150.
+* **DATA is done when**: a file written, changed, renamed and deleted by another program shows within a second, natively and with `--poll`; a program that runs over the budget, a pipe, a file of 1 GB and a link to `/etc` leave the page usable (measured on the main thread); shape equals the
+  core's report on the examples and on 1,000 random programs; keys and changes pass properties (an edit of one line keeps all other keys); the worker runs under the cloud's page policy.
+* **CANVAS is done when**: each example is drawn right in dark and light, at 1600×1000, 1280×800 and 390×844, looked at as pictures and checked in the model (each reader has its wire or chip, each call its target, each error its part); the layout properties of 15.5 hold on random programs; 150 is never passed at any zoom
+  in a program of 1,000 functions; all of 15.7 works without a mouse.
+* **Together**: `e2e/atto.spec.ts` opens `same.atto`, reads what `x` needs, picks *float*, opens a call in place and in a tab, sees an agent's edit and its changed type, and does it again on a phone. **The person's test is not a program's**: somebody who does not know the examples is shown `same`, `average` and `total` and says what `x`, `n` and
+  `sum` need. If they cannot, the words and the ports are redesigned before anything is added.
 
 ## Appendix A — Diagnostic codes
 

@@ -36,6 +36,7 @@ right on your nodes.
 | understand compiles, builds and the preview | [Compiling and preview](compiling-and-preview.md) |
 | browse the built-in nodes or make your own | [The node library](node-library.md) · [Node reference](docs:node-reference) |
 | reuse a patch inside another one | [Subgraphs](subgraphs.md) |
+| look at an atto program as a graph | [Programs](programs.md) |
 | read or edit the files by hand | [File formats](file-formats.md) |
 | go back to an earlier version, or push your project to GitHub | [Git and history](git-and-history.md) |
 | use halugraph in the browser on halugraph.com | [halugraph.com](cloud.md) |

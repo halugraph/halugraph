@@ -22,6 +22,7 @@
  * their Fetch Metadata (403), responses say `Cross-Origin-Resource-Policy: same-origin`, and the UI may
  * only be framed by itself (`frame-ancestors 'self'`).
  */
+import type { AttoMessage } from './atto/contract';
 import type { ConversationEntry, ConversationFrom } from './conversation';
 import type {
   AgentTask,
@@ -917,7 +918,8 @@ export type WsMessage =
   | { type: 'files'; changes: FileChange[] }
   | { type: 'notification'; notification: NotificationEntry }
   | { type: 'saved'; commit: string | null; message: string }
-  | { type: 'compile'; compile: CompileRecord };
+  | { type: 'compile'; compile: CompileRecord }
+  | AttoMessage;
 
 // ---------------------------------------------------------------------------
 // Push, pull and activity (M7, spec §13.8, §13.4) — the same routes locally and in the cloud
