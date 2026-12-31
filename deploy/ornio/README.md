@@ -31,6 +31,10 @@ and 8).
 | `systemd/halugraph-ws.slice` | `/etc/systemd/system/` | the cgroup of every workspace and job: `MemoryMax=22G`, `MemoryHigh=20G`, `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` |
 | `systemd/halugraph-ai.service` | `/etc/systemd/system/` (only when the owner turns halugraph AI on: "halugraph AI") | the halugraph AI broker (spec §13.17): user `halugraph-ai`, not in group `halugraph`; credentials `gemini-api-key` and a copy of `cloud.yaml`; its sockets in wsd's run folder (`ws/<n>/ai/gemini.sock`) and `/run/halugraph-ai/control.sock` (the gateway's); `LimitCORE=0`, `MemoryMax=1G`; exactly the block of spec §13.17 |
 | `tmpfiles/halugraph.conf` | `/etc/tmpfiles.d/halugraph.conf` (with halugraph AI: "halugraph AI") | makes `/run/halugraph-wsd` (0751 root:halugraph) and its `ws/` at boot with wsd's own modes, before wsd and the broker start — exactly the block of spec §13.17 |
+| `tmpfiles/halugraph-local.conf` | `/etc/tmpfiles.d/halugraph-local.conf` (only with `ai.local`: "A local model") | makes `/run/halugraph-local` (0770 halugraph-ai:halugraph-local) at boot, the folder of the tunnel's socket |
+| `sshd/halugraph-local.conf` | `/etc/ssh/sshd_config.d/00-halugraph-local.conf` (only with `ai.local`) | sshd's rules for the tunnel's account `halugraph-local`: unix sockets only; no shell, no command, no TCP |
+| `local-model/halugraph-tunnel.service` | `/etc/systemd/system/` **on the model computer** | the tunnel from the site's socket to the model server; `<SITE-SSH>` is yours to fill in |
+| `local-model/model-server.conf` | `/etc/systemd/system/<MODEL-UNIT>.d/halugraph.conf` **on the model computer** | a drop-in for the model server's own unit: its own account, no network but the computer itself, a memory limit |
 | `release.sh` | run from the copied build | installs a release: checks the pins, asks wsd whether volume maintenance runs (refuses while it does; `--force`), copy, image build (every pin of `deploy/workspace/versions.env` as a `--build-arg`), smoke container, switch, restart, health check; `--rollback` (first asks the target release's own doctor whether it can read `cloud.yaml` and `acl.yaml`; refuses a release that caps the uplink through an IFB while `net_up_mbit` is set) |
 
 `scripts/deploy-blocks.test.ts` (in the repository) checks that `cloud.yaml`, `acl.yaml`, `acl-password.yaml` and the
@@ -1511,6 +1515,273 @@ release refuses them, and `release.sh --rollback` says so.
 would deny every login. `release.sh --rollback` refuses while the unit is enabled and the target has no broker, and
 asks the target's doctor about the rest ("Rollback", step 7 above). The older wsd sets its run folder back to 0750 at its
 start (harmless without the broker).
+
+---
+
+## A local model
+
+halugraph AI can offer one model that runs on a computer of yours beside the Gemini models (`ai.local`, spec §13.17 *The local model*). The
+broker talks to it through a unix socket on the site, `/run/halugraph-local/llm.sock`, which that computer holds open with an SSH
+tunnel. The computer signs in to the site; nothing signs in to the computer, and neither needs a new open port. It may be
+off at any time: people then read that the model cannot be reached, and Gemini goes on.
+
+Before you begin: halugraph AI runs (above), the site has a release that knows `ai.local`, the model computer reaches the site over SSH, and its
+model server speaks OpenAI's chat API and answers `/ready`. **Steps 1 to 4 change nothing for users**; step 5 turns it on. To take it all out, do
+the undos from step 5 back to step 1. Put your own values for:
+
+| placeholder | what |
+|---|---|
+| `<MODEL-UNIT>` | the model server's systemd unit on the model computer, with `.service` |
+| `<MODEL-USER>` | a new system account for it, for example `model-server` |
+| `<MEMORY>` | a little above the ordinary memory the model server uses at its peak (step 1 shows how to read it) |
+| `<SITE-SSH>` | the site's name for SSH: its own, not one behind Cloudflare |
+| `<YOU>` | your login on the site |
+
+**1. Model computer: a wall around the model server.** It will read other people's text and pictures, so it gets an account that owns nothing, a memory
+limit and no network but the computer itself. **Other computers that use this server lose it.** Copy `deploy/ornio/local-model/` of the release to the model computer and work
+in that folder. The new account needs all that the server used under yours, or it does not start:
+
+* the program and the model's files, readable: where they are in your home, move them, for example to `/opt` and `/srv/models`, and change the unit's paths;
+* a folder it may write to, if the server keeps data: the drop-in's `StateDirectory=` and `HOME` lines (its home is `/nonexistent` otherwise);
+* the groups of the GPU's devices, if the unit does not name them: the drop-in's `SupplementaryGroups=` line.
+
+For `<MEMORY>`, first use the server with a long request, then read its peak in bytes. The limit counts ordinary memory only. **Memory that a GPU driver holds is not counted**, even where
+it is the computer's own RAM, so the limit does not promise that the computer never runs out.
+
+```sh
+systemctl show -p MemoryCurrent -p MemoryPeak <MODEL-UNIT>
+```
+
+Then the wall. **Needs the host owner's approval.**
+
+```sh
+sudo useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin <MODEL-USER>
+sudo install -D -m 0644 model-server.conf /etc/systemd/system/<MODEL-UNIT>.d/halugraph.conf
+sudoedit /etc/systemd/system/<MODEL-UNIT>.d/halugraph.conf    # fill in <MODEL-USER> (twice) and <MEMORY>; the lines with # if you need them
+sudo systemctl daemon-reload
+sudo systemctl restart <MODEL-UNIT>
+```
+
+*Check:* the unit is `active (running)` and stays so (else `journalctl -u <MODEL-UNIT>` names what the account cannot read or write; the undo brings the old state back), the account and a number for
+`MemoryMax` (`infinity`: not filled in), the denied addresses, a server that is `ready` and listens on `127.0.0.1` only, and a last line that **fails** (it shows that this computer enforces
+the network rule). While the model loads, `curl` may say that it could not connect: repeat it. **Needs the host owner's approval.**
+
+```sh
+systemctl status --no-pager <MODEL-UNIT>
+systemctl show -p User -p MemoryMax -p IPAddressDeny -p IPAddressAllow <MODEL-UNIT>
+curl -sS http://127.0.0.1:8080/ready; echo
+ss -ltn 'sport = :8080'
+sudo systemd-run -q --pipe --wait -p IPAddressDeny=any -p IPAddressAllow=localhost curl -sS --max-time 5 https://example.com
+```
+
+*Undo.* **Needs the host owner's approval.**
+
+```sh
+sudo rm /etc/systemd/system/<MODEL-UNIT>.d/halugraph.conf
+sudo systemctl daemon-reload
+sudo systemctl restart <MODEL-UNIT>
+sudo userdel <MODEL-USER>
+sudo rm -rf /var/lib/model-server                # only if you used the StateDirectory= line
+```
+
+**2. Model computer: the tunnel's account and key.** The key is the only secret, and it never leaves this computer. The tunnel must know the right site from its first
+connection, so first print the site's own key **on the site**, not on the model computer. (SSH on another port than 22: write `[<SITE-SSH>]:<port>` there.)
+
+```sh
+awk '{print "<SITE-SSH>", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+The rest **on the model computer**. **Needs the host owner's approval.**
+
+```sh
+sudo useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin halugraph-tunnel
+sudo install -d -o root -g halugraph-tunnel -m 0750 /etc/halugraph-tunnel
+sudo ssh-keygen -q -t ed25519 -N '' -C halugraph-tunnel -f /etc/halugraph-tunnel/key
+sudo chown halugraph-tunnel: /etc/halugraph-tunnel/key
+sudo chmod 0400 /etc/halugraph-tunnel/key
+sudo sh -c 'cat > /etc/halugraph-tunnel/known_hosts'                          # paste the site's line, Enter, Ctrl+D
+sudo chmod 0644 /etc/halugraph-tunnel/known_hosts
+```
+
+*Check:* the key is `-r--------`, the tunnel's. The last line is what step 3 needs. **Needs the host owner's approval.**
+
+```sh
+sudo ls -l /etc/halugraph-tunnel
+sudo sed 's/^/restrict,port-forwarding /' /etc/halugraph-tunnel/key.pub
+```
+
+*Undo.* **Needs the host owner's approval.**
+
+```sh
+sudo rm -r /etc/halugraph-tunnel
+sudo userdel halugraph-tunnel
+```
+
+**3. Site: the account, the folder, sshd.** The folder lets in the broker (its owner) and the tunnel's account (its group), and nobody else: **never put
+another account into group `halugraph-local`**, the gateway's user least of all, or it reaches the model server without the broker's checks. The password `*` matches nothing; an
+account that `useradd` leaves locked could be refused by sshd. **Keep this session open until a second one has signed in, after the reload.** **Needs the host owner's approval.**
+
+```sh
+sudo useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin halugraph-local
+sudo usermod -p '*' halugraph-local
+sudo install -m 0644 /opt/halugraph/current/deploy/ornio/tmpfiles/halugraph-local.conf /etc/tmpfiles.d/halugraph-local.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/halugraph-local.conf
+sudo sh -c 'cat > /etc/ssh/halugraph-local.keys'                              # paste step 2's last line, Enter, Ctrl+D
+sudo chmod 0644 /etc/ssh/halugraph-local.keys
+sudo sshd -T -C user=<YOU>,host=x,addr=192.0.2.1 | sudo tee /root/sshd-before > /dev/null
+sudo install -m 0644 /opt/halugraph/current/deploy/ornio/sshd/halugraph-local.conf /etc/ssh/sshd_config.d/00-halugraph-local.conf
+```
+
+*Check, before sshd reads it.* `sshd -t` and `diff` print nothing: the file is valid and changes nothing for you. The last command prints `maxsessions 0`, `permitlisten none`,
+`allowtcpforwarding remote`, `allowstreamlocalforwarding remote`, `streamlocalbindmask 0111`, `streamlocalbindunlink yes`, `disableforwarding no` and the
+keys' file. **If any of these is different, do not reload**: run the undo below and look in `/etc/ssh` for what sets it. (The file's name begins with `00-` because sshd takes the first `Match` block that
+sets an option.) `allowusers` or `allowgroups` lines, if there are any, must let the account in: add it to the line that is there, and **never add a first such line**, which would lock
+everybody else out. `denyusers` and `denygroups` must not name it. **Needs the host owner's approval.**
+
+```sh
+sudo sshd -t
+sudo sshd -T -C user=<YOU>,host=x,addr=192.0.2.1 | sudo diff /root/sshd-before -
+sudo sshd -T -C user=halugraph-local,host=x,addr=192.0.2.1 | grep -E '^(maxsessions|permitlisten|allow|deny|streamlocal|disableforwarding|authorizedkeysfile)'
+```
+
+Only then the reload. It ends no session. **Needs the host owner's approval.**
+
+```sh
+sudo systemctl reload ssh
+sudo ls -ld /run/halugraph-local                 # drwxrwx--- halugraph-ai halugraph-local
+```
+
+**Now open a second SSH session to the site as `<YOU>`, and close the first one only when that worked.** If it does not, run the undo in the first one.
+
+*Undo.* If step 4 is done, undo it first: a tunnel that goes on trying is refused every 10 seconds, and a guard such as fail2ban may then ban its address, which can be yours too. If `userdel` says that the
+account is in use, repeat it after 10 seconds. **Needs the host owner's approval.**
+
+```sh
+sudo rm /etc/ssh/sshd_config.d/00-halugraph-local.conf /etc/ssh/halugraph-local.keys
+sudo sshd -t && sudo systemctl reload ssh
+sudo loginctl terminate-user halugraph-local    # "not logged in" is fine
+sudo pkill -u halugraph-local
+sudo rm -r /etc/tmpfiles.d/halugraph-local.conf /run/halugraph-local
+sudo userdel halugraph-local
+```
+
+**4. Model computer: the tunnel.** In the folder of step 1. The unit starts at boot and tries again every 10 seconds for as long as it takes.
+**Needs the host owner's approval.**
+
+```sh
+sudo install -m 0644 halugraph-tunnel.service /etc/systemd/system/halugraph-tunnel.service
+sudoedit /etc/systemd/system/halugraph-tunnel.service         # fill in <SITE-SSH>; another SSH or model port if yours differ
+sudo systemctl daemon-reload
+sudo systemctl enable --now halugraph-tunnel.service
+```
+
+*Check, on the model computer:* `active`, and no error in the journal ("remote port forwarding failed" or "Permission denied": step 3; run this step's undo while you look, because a guard such as fail2ban may ban an address that is refused again and again). The last command must **fail** with "open failed": the key runs nothing on the site.
+**Needs the host owner's approval.**
+
+```sh
+systemctl is-active halugraph-tunnel; journalctl -u halugraph-tunnel -n 20 --no-pager
+sudo -u halugraph-tunnel ssh -F none -o BatchMode=yes -o IdentitiesOnly=yes -i /etc/halugraph-tunnel/key -o UserKnownHostsFile=/etc/halugraph-tunnel/known_hosts -p 22 halugraph-local@<SITE-SSH> id
+```
+
+*Check, on the site:* the socket is `srw-rw-rw- halugraph-local halugraph-local`, the broker's user gets the server's `ready`, and the other two get **"Permission denied"**
+or "Could not connect". If one of them gets an answer, undo step 4, then step 3. **Needs the host owner's approval.**
+
+```sh
+sudo ls -la /run/halugraph-local
+sudo -u halugraph-ai curl -sS --max-time 10 --unix-socket /run/halugraph-local/llm.sock http://localhost/ready; echo
+for u in halugraph www-data; do sudo -u "$u" curl -sS --max-time 10 --unix-socket /run/halugraph-local/llm.sock http://localhost/ready; done
+```
+
+*Undo.* **Needs the host owner's approval.**
+
+```sh
+sudo systemctl disable --now halugraph-tunnel.service
+sudo rm /etc/systemd/system/halugraph-tunnel.service
+sudo systemctl daemon-reload
+```
+
+**5. Site: turn it on.** In a copy of `cloud.yaml`, add these lines at the end of the `ai:` block, with exactly these spaces, and fill them in: the name the server serves the model under, the name people see,
+and at most the context size the server was started with.
+
+```yaml
+  local:
+    model: <served name>
+    name: "<what people see>"
+    context_tokens: <number>
+```
+
+Doctor reads the copy first and may fail nothing; `ai-local` warns that the broker runs without `ai.local`, which is right until the restart.
+**Restarting the broker also ends requests to Gemini that are not finished after 30 seconds**, so choose a quiet moment. Workspaces keep running.
+**Needs the host owner's approval.**
+
+```sh
+sudo install -m 0600 /etc/halugraph/cloud.yaml /root/cloud-local-model.yaml
+sudoedit /root/cloud-local-model.yaml            # the four lines above, at the end of ai:
+sudo halugraph-cloud doctor --no-probe --config /root/cloud-local-model.yaml
+sudo diff /etc/halugraph/cloud.yaml /root/cloud-local-model.yaml
+sudo install -o root -g halugraph -m 0640 /root/cloud-local-model.yaml /etc/halugraph/cloud.yaml
+sudo systemctl restart halugraph-ai.service      # Gemini requests get 30 s to finish
+sudo systemctl restart halugraph-gateway.service
+sudo halugraph-cloud doctor --no-probe           # ai-local: pass, "… ready"
+```
+
+*Check:* restart your own workspace; the Agent panel lists the model last. Let it read a file and run a command, then stop the tunnel: within a minute the panel says that the model
+cannot be reached, and Gemini still answers. Start the tunnel again.
+
+*Undo:* the same steps with a copy without the four lines; it restarts the broker too, with the same 30 seconds. Sessions on the local model are then refused. **Do this
+before a rollback to a release from before `ai.local`**: that release refuses the key. **Needs the host owner's approval.**
+
+```sh
+sudo install -m 0600 /etc/halugraph/cloud.yaml /root/cloud-local-model.yaml
+sudoedit /root/cloud-local-model.yaml            # take the four local: lines out
+sudo halugraph-cloud doctor --no-probe --config /root/cloud-local-model.yaml
+sudo install -o root -g halugraph -m 0640 /root/cloud-local-model.yaml /etc/halugraph/cloud.yaml
+sudo systemctl restart halugraph-ai.service
+sudo systemctl restart halugraph-gateway.service
+```
+
+**Afterwards.** Turn the model computer off whenever you like; `ai-local` then warns and never fails for it. When the network breaks, both ends notice within about a minute and the tunnel comes back by itself.
+
+**If the tunnel's key is stolen**, its holder can take the socket over, read what people send to the local model and answer in its place. An answer can hold tool calls, so the holder can **run commands and change
+files in the workspace of everybody who uses the local model**. The key itself gives no shell, no command, no file and no TCP connection on the site. sshd cannot tie it to the one socket: the
+holder can also make sockets in other folders that the account may write to, such as `/tmp`; no part of halugraph uses those.
+
+First stop your own tunnel on the model computer, so that it is not refused again and again. If you cannot reach that computer, go on without it. **Needs the host owner's approval.**
+
+```sh
+sudo systemctl stop halugraph-tunnel.service
+```
+
+On the site, at once: no key opens the account any more, and a tunnel that is open ends. **Needs the host owner's approval.**
+
+```sh
+sudo truncate -s 0 /etc/ssh/halugraph-local.keys
+sudo pkill -u halugraph-local
+```
+
+Then have everybody who used the local model restart their workspace, which ends its sessions, and look through what those sessions changed and pushed.
+
+A new key, on the model computer. The last line prints what the site needs. **Needs the host owner's approval.**
+
+```sh
+sudo rm /etc/halugraph-tunnel/key /etc/halugraph-tunnel/key.pub
+sudo ssh-keygen -q -t ed25519 -N '' -C halugraph-tunnel -f /etc/halugraph-tunnel/key
+sudo chown halugraph-tunnel: /etc/halugraph-tunnel/key
+sudo chmod 0400 /etc/halugraph-tunnel/key
+sudo sed 's/^/restrict,port-forwarding /' /etc/halugraph-tunnel/key.pub
+```
+
+On the site. **Needs the host owner's approval.**
+
+```sh
+sudo sh -c 'cat > /etc/ssh/halugraph-local.keys'                              # paste that line, Enter, Ctrl+D
+```
+
+On the model computer again, then step 4's checks. **Needs the host owner's approval.**
+
+```sh
+sudo systemctl start halugraph-tunnel.service
+```
 
 ---
 

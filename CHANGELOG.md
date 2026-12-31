@@ -20,6 +20,10 @@
 - **The Agent panel offers it** last under **Model**, with where it runs, whether it can be reached and what goes where; the note for Gemini says there that a session started with Gemini goes on sending its
   titles to Google. Try again, a terminal's Restart and one click stay with the model chosen, or say why it cannot start. A problem of Google's stops Gemini's sessions only and names the local model as a way
   on; where a terminal may have been switched, the notice says "Gemini stopped", not "Agent stopped". Its tab has the model's name. The choice is remembered per project (`halugraph.launcher.aiLocal.v1`); while it is, Gemini does not start by itself there. The dashboard's card has a line for it.
+- **How to connect the model's computer**: runbook "A local model", with a check and an undo for each step; `ai.local` is in the example `cloud.yaml` as comments. New in `deploy/ornio`: a tmpfiles file
+  for the socket's folder, an sshd block for an account that can open unix sockets and nothing else, the tunnel's unit, and a drop-in that gives the model server its own account, no network and a memory limit.
+  `release.sh` notes when an installed one of the site's two files differs from the release's.
+- **`doctor` has `ai-local`**: it fails when somebody but the broker and the tunnel can enter the socket's folder, or the socket is not one, and only warns while the computer is off.
 - `npm run dev:cloud -- --local-model` tries it against a fake model server.
 - **A request body in tiny chunks no longer costs the broker gigabytes**, on Gemini's route too: small pieces are copied together as they arrive.
 - Inside: reading a body and the log of refusals moved from `broker.ts` to `requestParts.ts`, for both routes.

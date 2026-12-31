@@ -67,3 +67,7 @@ ai:                                     # halugraph AI (§13.17): Gemini for Ope
     - { model: gemini-4-carbon, from: 2027-01-12, input: 4.00, output: 20.00, cached_input: 0.20, cache_write: 5.00 }
                                         # Gemini 4 Neon instead of Carbon: 3.00 / 15.00 / 0.15 from 2026-11-18, and
                                         # cache_write: 3.75 from 2027-01-12
+  # local:                              # a model on a computer of yours beside the Gemini ones; how: README.md, "A local model"
+  #   model: qwen4-35b-a3b              # the name the model server serves
+  #   name: "Qwen4 35B"                 # what people see
+  #   context_tokens: 524288            # at most what the server was started with; before a rollback to a release without it: remove
