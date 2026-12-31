@@ -88,6 +88,9 @@ test('an error comes in sight with the lines that caused it, and the details nev
   await expect(wrong).toContainText('area wants one type for w and h');
   const details = view.getByTestId('atto-details');
   await expect(details).toContainText('for example with to<float>(wide)');
+  // where the drawing comes to rest counts, not what is passed on the way
+  const place = () => view.locator('.react-flow__viewport').getAttribute('style');
+  await expect.poll(async () => { const was = await place(); await page.waitForTimeout(300); return was === (await place()); }).toBe(true);
   for (const text of ['let int wide', 'let float high', 'area(wide, high)']) await expect(line(view, text)).toBeInViewport({ ratio: 0.9 });
   const apart = async (l: Locator) => {
     const [a, b] = [(await l.boundingBox())!, (await details.boundingBox())!];

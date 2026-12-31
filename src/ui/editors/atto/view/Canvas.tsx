@@ -20,6 +20,8 @@ export const CLOSE_ZOOM = 1.2;
 /** The first sight can be read; what is wider goes on at the right. **Fit** goes down to the second one. */
 const FIRST_ZOOM = 0.8;
 const FIT_ZOOM = 0.55;
+/** What is brought in sight can still be read. */
+const REVEAL_ZOOM = 0.7;
 const MARGIN = 24;
 
 export interface CanvasHandle {
@@ -173,7 +175,7 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(prop
         let card = item;
         while (card.parent !== null && layout.byId.has(card.parent)) card = layout.byId.get(card.parent)!;
         if (wide && !phone && (card.w * v.zoom > room || card.x * v.zoom + v.x < 0)) {
-          const zoom = Math.max(Math.min(v.zoom, 0.7), Math.min(v.zoom, room / card.w));
+          const zoom = Math.max(Math.min(v.zoom, REVEAL_ZOOM), Math.min(v.zoom, room / card.w));
           v = { x: MARGIN - card.x * zoom, y: v.y + item.y * (v.zoom - zoom), zoom };
         }
         // what belongs to it comes along, the nearest first, while all of it has room
@@ -195,9 +197,19 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(prop
         // nothing stands above the first function
         next.y = Math.min(next.y, Math.max(MARGIN, now.current.y));
         if (!phone) {
-          const [dx, dy] = offCard({ x: item.x * next.zoom + next.x, y: item.y * next.zoom + next.y, w: item.w * next.zoom, h: Math.min(item.h * next.zoom, size.h * 0.5) });
+          const at = { x: item.x * next.zoom + next.x, y: item.y * next.zoom + next.y, w: item.w * next.zoom, h: Math.min(item.h * next.zoom, size.h * 0.5) };
+          const [dx, dy] = offCard(at);
           next.x += dx;
           next.y += dy;
+          // moved up over the card, what belongs to the item would leave at the top: a little smaller, all of it has room
+          const least = item.y + at.h / next.zoom;
+          const floor = at.y + at.h + dy;
+          const zoom = (floor - 8) / (least - top);
+          if (dy < 0 && top < item.y && top * next.zoom + next.y < 4 && zoom >= REVEAL_ZOOM && zoom < next.zoom) {
+            next.x += item.x * (next.zoom - zoom);
+            next.y = floor - least * zoom;
+            next.zoom = zoom;
+          }
         }
         if (next.x === now.current.x && next.y === now.current.y && next.zoom === now.current.zoom) return;
         auto.current = null;
