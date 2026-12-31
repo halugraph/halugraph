@@ -1236,6 +1236,74 @@ describe('ai: halugraph AI (spec §13.17 Configuration)', () => {
     });
   });
 
+  describe('local: a model on a computer of the operator (spec §13.17 The local model)', () => {
+    const LOCAL = 'model: qwen4-35b-a3b, name: Qwen4 35B, context_tokens: 524288';
+    const parsed = { model: 'qwen4-35b-a3b', name: 'Qwen4 35B', contextTokens: 524_288 };
+    const MODEL_NAME = '"ai.local.model" must be the name the model server serves (lower-case letters, digits, dots and hyphens; at most 58 characters; not gemini-… or local-…)';
+    const NAME = '"ai.local.name" must be a text of 1 to 40 characters without control characters or outer spaces';
+
+    it('reads the block; everything else of ai: is as without it', () => {
+      const c = parse(EXAMPLE_AI + '  local:                                # a model on a computer of yours\n    model: qwen4-35b-a3b\n    name: "Qwen4 35B"\n    context_tokens: 524288\n');
+      expect(c.ai).toEqual({ ...parse(EXAMPLE_AI).ai, local: parsed });
+      expect(cloudConfigProblem(c)).toBeNull();
+    });
+
+    it('absent, null or all commented out: no key in the result', () => {
+      for (const text of ['{}', '{ local: null }', '{ local: }', '\n  thinking: medium\n  local:\n#   model: x']) {
+        const { ai } = parse(AI(text));
+        expect(ai).toEqual(DEFAULTS);
+        expect(ai).not.toHaveProperty('local');
+      }
+    });
+
+    it('takes the ends of the ranges', () => {
+      const long = 'a'.repeat(58);
+      expect(parse(AI(`{ local: { model: ${long}, name: ${'n'.repeat(40)}, context_tokens: 65536 } }`)).ai?.local).toEqual({ model: long, name: 'n'.repeat(40), contextTokens: 65_536 });
+      expect(parse(AI('{ local: { model: x, name: Ü, context_tokens: 2097152 } }')).ai?.local).toEqual({ model: 'x', name: 'Ü', contextTokens: 2_097_152 });
+    });
+
+    it.each([
+      ['5', '"ai.local" must be a mapping (key: value)'],
+      ['[x]', '"ai.local" must be a mapping (key: value)'],
+      ['{}', '"ai.local.model" is required'],
+      [`{ ${LOCAL}, modle: x }`, 'unknown key "ai.local.modle"'],
+      // no address, no secret, no setting of version 1's constants
+      [`{ ${LOCAL}, url: "http://127.0.0.1:1" }`, 'unknown key "ai.local.url"'],
+      [`{ ${LOCAL}, key: secret }`, 'unknown key "ai.local.key"'],
+      [`{ ${LOCAL}, users: [a] }`, 'unknown key "ai.local.users"'],
+      [`{ ${LOCAL}, thinking: true }`, 'unknown key "ai.local.thinking"'],
+      [`{ ${LOCAL}, max_output_tokens: 1024 }`, 'unknown key "ai.local.max_output_tokens"'],
+      ['{ name: Q, context_tokens: 65536 }', '"ai.local.model" is required'],
+      ['{ model: 3, name: Q, context_tokens: 65536 }', '"ai.local.model" must be a non-empty text'],
+      ...['Qwen4', 'org/qwen', 'gemini-3.8-flash', 'local-qwen', '"a b"', 'a'.repeat(59)].map((m) => [`{ model: ${m}, name: Q, context_tokens: 65536 }`, MODEL_NAME] as [string, string]),
+      ['{ model: x, context_tokens: 65536 }', '"ai.local.name" is required'],
+      [`{ model: x, name: ${'n'.repeat(41)}, context_tokens: 65536 }`, NAME],
+      ['{ model: x, name: " Q", context_tokens: 65536 }', NAME],
+      ['{ model: x, name: "a\\u001bb", context_tokens: 65536 }', '"ai.local.name" contains a control character'],
+      ['{ model: x, name: "a\\nb", context_tokens: 65536 }', '"ai.local.name" contains a control character'],
+      ...['Qwen 500B', 'Qwen Rate Limit', 'Too Many Tokens', '"\\udc500"'].map((n) => [`{ model: x, name: ${n}, context_tokens: 65536 }`, '"ai.local.name" must not hold words or digits that make OpenCode repeat or compact a request (such as 429, 500 or "timeout"): refusals name the model'] as [string, string]),
+      ['{ model: x, name: Q }', '"ai.local.context_tokens" is required'],
+      ['{ model: x, name: Q, context_tokens: 65535 }', '"ai.local.context_tokens" must be at least 65536'],
+      ['{ model: x, name: Q, context_tokens: 2097153 }', '"ai.local.context_tokens" must be at most 2097152'],
+      ['{ model: x, name: Q, context_tokens: 65536.5 }', '"ai.local.context_tokens" must be a whole number'],
+      ['{ model: x, name: Q, context_tokens: "65536" }', '"ai.local.context_tokens" must be a number'],
+    ])('refuses %j, naming the key', (text, message) => {
+      expect(() => parse(AI(`{ local: ${text} }`))).toThrow(new CloudConfigError(message));
+    });
+
+    it('cloudConfigProblem holds one built in code to the same rules', () => {
+      const problem = (local: unknown) => cloudConfigProblem({ ...parse(DEV), ai: aiConfig({ local } as Partial<AiConfig>) });
+      expect(problem(parsed)).toBeNull();
+      expect(problem(undefined)).toBeNull();
+      const shape = '"ai.local" must be a mapping (model, name, contextTokens)';
+      for (const v of [null, 'x', [], 5]) expect(problem(v), JSON.stringify(v)).toBe(shape);
+      for (const model of [undefined, 'gemini-x', 'local-x', 'A']) expect(problem({ ...parsed, model })).toBe(MODEL_NAME);
+      for (const name of [undefined, '', ' x', 'a\nb', 'n'.repeat(41)]) expect(problem({ ...parsed, name })).toBe(NAME);
+      expect(problem({ ...parsed, name: 'Qwen 500B' })).toContain('"ai.local.name" must not hold');
+      for (const contextTokens of [undefined, '65536', 65_535, 65_536.5, 2_097_153, Number.NaN]) expect(problem({ ...parsed, contextTokens })).toBe('"ai.local.context_tokens" must be a whole number from 65536 to 2097152');
+    });
+  });
+
   it('cache_write: optional, in pico-USD; the price of the day changes at 2027-01-12', () => {
     const helium = (rest: string) => `{ model: gemini-helium, ${rest}, input: 1.5, output: 7.5, cached_input: 0.075 }`;
     const { prices } = parse(AI(`{ prices: [ ${helium('from: 2026-12-18')}, ${helium('from: 2027-01-12, cache_write: 1.875')} ] }`)).ai!;

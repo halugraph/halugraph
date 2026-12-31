@@ -7189,14 +7189,15 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 
   | verb | request | answer |
   |---|---|---|
-  | `hello` | `{}` | `{protocol: 1, version, state: {on: true} \| {on: false, reason}, model, models?: string[], day}` |
+  | `hello` | `{}` | `{protocol: 1, version, state: {on: true} \| {on: false, reason}, model, models?: string[], day, local?: {state: ready \| starting \| off}}` |
   | `sync` | `{workspaces: [{userId, login, seq, aiKey, budgetMicroUsd}] (≤ 10 000), ackEvents?}` | `{events: AiEvent[] (≤ 500, seq > ackEvents), listening: [{userId, ok, why?}]}` |
-  | `user` | `{userId, budgetMicroUsd}` | `{usedMicroUsd, reservedMicroUsd, requests, problem?: {code: budget-user \| budget-total \| off, text}, blocked?: [{model, by: user \| total}], lastError?: {code, text, at}}` |
+  | `user` | `{userId, budgetMicroUsd}` | `{usedMicroUsd, reservedMicroUsd, requests, problem?: {code: budget-user \| budget-total \| off, text}, blocked?: [{model, by: user \| total}], lastError?: {code, text, at}, local?: {state: ready \| starting \| off, lastError?: {code, text, at}}}` |
   | `overview` | `{}` | `{state, model, models?: [{model, thinking, microUsd, requests}] (≤ 16), day, totalBudgetMicroUsd, usedMicroUsd, reservedMicroUsd, requests, users, chargedAsReserved: {requests, microUsd}, estimateBelowActual, upstreamProblem?: {at, text}, rows: [{userId, usedMicroUsd, requests, listening}]}` |
 
   `model` is the day's default model. `hello.models` are the ones offered today, `model` first (1 to 4, none twice; absent when none is).
   `overview.models` has the use of each model today: the offered ones, then others that were used. `user.blocked` names the offered models whose
-  smallest reservation no longer fits, while a cheaper one may still work. An older broker sends none of the three.
+  smallest reservation no longer fits, while a cheaper one may still work. An older broker sends none of the three. `hello.local` and `user.local` are
+there only with `ai.local` (§13.17 The local model): the last known state, never waited for; `user.local` only for a user who may use it.
 
   Every field is checked on both sides (`parseControlRequest`, `parseControlAnswer`): safe integers ≥ 0, `aiKey` 43
   base64url characters, `login` per `LOGIN_RE`, texts ≤ 500 characters without control characters, arrays bounded,
@@ -9795,7 +9796,8 @@ of them. Its budgets, $10 per user and $25 in all, are the owner's of 2026-12-30
 5 and 15. Google's Tier 1 pauses the whole billing account at $250 a month, Tier 2 at $2,000. The example lists two models, each with
 today's price and the one from 2027-01-12, when Google starts to bill cache writes; the owner adds an entry when Google's prices
 change. A running site keeps its single `model:` until its owner changes the file. A release older than halugraph AI refuses `ai:`,
-one from before 0.1.0-f748f3d refuses the list (§13.17 Upgrades and rollbacks).
+one from before 0.1.0-f748f3d refuses the list (§13.17 Upgrades and rollbacks). The optional `ai.local`, a model on a computer of the operator's,
+is not in the example (§13.17 The local model); a release from before it refuses the key.
 
 **Secrets** are systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`), never in
 `cloud.yaml`, never in an environment variable (children and `/proc/<pid>/environ` would see them), never
@@ -10413,6 +10415,10 @@ in `deploy/ornio/`.
   generated launcher with a scratch `HOME` against the fake: fail-closed when the config is gone or a project config
   names another provider, the 413 compaction, Content-Length or chunked); `scripts/deploy-blocks.test.ts` (the unit,
   the tmpfiles snippet and `ai:` against the quoted blocks; the gateway unit unchanged; `release.sh` against stubs).
+  **The local model** (§13.17): never a real model server. The upstream is the fake one (`src/cloud/testing/fakeLocalModel.ts`) on a unix socket
+  in the test's own folder: a slow start with heartbeats, silence, loading, a full queue, the context error, a cut, an error event. The body check has
+  its table, a seeded fuzz and a CPU ceiling (`chatBody.test.ts`); the broker's tests hold that Google's fake, key and usage file see
+  nothing of a local request, that a Gemini stream goes on beside stuck, large, refused and crashing ones, and what the broker holds of the bodies (`local.test.ts`).
 * **Platform split.** Gateway, wsd and supervisor tests skip on Windows with "cloud mode is Linux-only (spec
   §13)" in the title; the counterpart, `cloudPlatformProblem('win32')`, runs everywhere.
 
@@ -14228,7 +14234,8 @@ workspace's next start.
   gateway's client `src/cloud/gateway/aiClient.ts`; the workspace's `src/cloud/workspace/aiForward.ts` and
   `aiOpencode.ts`; wsd's `ai/` in `src/cloud/wsd/core.ts`; the launcher in `src/server/terminal/agents.ts` and
   `src/ui/launcher/`; the cards in `src/dashboard/`; the fake `src/cloud/testing/fakeGemini.ts`; types in
-  `src/shared/cloudApi.ts`, `types.ts`, `api.ts` and `src/cloud/contracts.ts`.
+  `src/shared/cloudApi.ts`, `types.ts`, `api.ts` and `src/cloud/contracts.ts`. The local model: `src/cloud/ai/chatBody.ts` and `local.ts` (with `requestParts.ts`, shared by both routes),
+  the fake `src/cloud/testing/fakeLocalModel.ts` (The local model, below).
 
 **The path.**
 
@@ -14274,6 +14281,7 @@ container hlg-ws-<n> (uid uid_base+n, CapDrop ALL, read-only root)              
 | the real key leaks | Only in the broker's memory and the TLS request to Google; never logged; Google's texts redacted; redirects never followed; restricted at Google to the Generative Language API and ornio's IPv6 network (its /64); `LimitCORE=0`. |
 | a budget overrun | A sound bound, one synchronous reservation made durable before forwarding, early ends charged in full. |
 | a broker compromise | Gets the Gemini key (useless outside ornio's /64), AI traffic and usage files — not sessions, the ACL, workspace keys or wsd (it is not in group `halugraph`). |
+| the local model: a user reads another's prompts, or uses the operator's network | A text of its own at the start of each user's prompt; pictures only inside the request; the body is written anew; a folder only the broker and the tunnel enter (The local model). |
 | a journal flood | The rate bucket first, refusals aggregated; journald limits are per unit. |
 
 **Configuration** (`cloud.yaml` `ai:`; the example in §13.9 has `access`, the two budgets, `models`, `upstream_ip` and `prices`; parsed by `parseAi` in
@@ -14294,6 +14302,7 @@ container hlg-ws-<n> (uid uid_base+n, CapDrop ALL, read-only root)              
 | `max_request_mb` | whole MiB 1 … 100 | 50 | one request's body; also a user's body bytes in flight |
 | `concurrency_per_user` | whole 1 … 16 | 4 | requests in flight per user |
 | `concurrency_total` | whole 1 … 64 | 12 | requests in flight in all |
+| `local` | `{model, name, context_tokens}` | none: no local model | a model on a computer of the operator's (The local model, below) |
 
 An unknown key, value or shape is a startup error naming its path (`ai.thinkng`, `unknown key "ai.prices[0].cache"`).
 An `ai:` without `prices`, or without an entry for its model, parses and is off; so does a bare `ai:` whose lines are all
@@ -14324,7 +14333,7 @@ micro-USD, 0 = none: 0 without `ai`, for a user the ACL does not allow, or with 
 `ai_daily_usd: default` gives the default; with `access: acl` only an entry's amount above 0 counts; with `everyone` an
 entry without the key gets the default and `ai_daily_usd: 0` turns it off for that user (§13.3 for the key). A per-user
 budget above the total is allowed (the total still caps; doctor warns). `aiNoBudgetCode` answers `off` when the default
-is 0, else `not-allowed`. `aiState` is the broker's state for a day; the first failing condition wins: `no ai: in
+is 0, else `not-allowed`. `aiLocalFor(ai, budget)` is the local model for a user whose budget is above 0, else null. `aiState` is the broker's state for a day; the first failing condition wins: `no ai: in
 cloud.yaml` · `daily_usd_per_user is 0` · `no gemini-api-key credential` · `the gemini-api-key credential is malformed`
 · the store's reason (a newer schema, a full disk, read-only) · `no price for <model> on <day>`, with several models `no price
 for any of <a>, <b> on <day>`. On, it carries the offered models. In every off state the
@@ -14610,6 +14619,7 @@ header, `Origin` refused, `OPTIONS` 405, never CORS.
    `/v1beta/models/<model>:generateContent` (no query). `key=` anywhere in the query → 400 `request` ("halugraph AI
    takes its key in the x-goog-api-key header only.", never logged);
    a model that is not configured → 404 `model`; anything else (`countTokens`, files, cached contents, interactions …) → 404 `route`.
+   With `ai.local`, exactly `/local/v1/chat/completions` (no query) leaves this list here, after the `key=` check: The local model, below.
 6. **Key:** `x-goog-api-key` must match the listener's key (`aiKeyMatches`) → else 403 `key`.
 7. **Content-Type:** `application/json`, optionally `; charset=utf-8`, else 400 `request` ("halugraph AI takes
    application/json only.").
@@ -15056,6 +15066,124 @@ and minute as `ai: <login> #<n> refused <code> (<http>)`, the rest as one line a
 refused N more in the last minute (<code>×k, …)`; at most 60 refusal lines a minute in all, then one summary line per
 minute.
 
+**The local model.** `ai.local` adds one model that runs on a computer of the operator's, not at Google. It costs nothing, spends no
+budget, and that computer may be off at any time. It is for everyone who has halugraph AI, never the default, and never takes a Gemini model's place without
+being chosen. Without `ai.local` every file, answer and refusal is byte for byte as if this part did not exist. **This version has the site's half**: the
+configuration, the broker's route and the control answers. The workspace's files, the launcher and the pages do not offer it yet.
+
+```yaml
+ai:
+  # … as above
+  local:                                # a model on a computer of yours; absent = off
+    model: qwen4-35b-a3b                # the name the model server serves
+    name: "Qwen4 35B"                   # what people see
+    context_tokens: 524288              # at most what the server was started with
+```
+
+| key | type, range | notes |
+|---|---|---|
+| `model` | `^[a-z0-9]+(?:[.-][a-z0-9]+)*$`, ≤ 58 characters, not `gemini-…` or `local-…` (`AI_LOCAL_SERVED_RE`) | sent to the model server; users and files name it `local-<model>` |
+| `name` | 1 to 40 characters, no control characters or outer spaces | refusals name it, so a name that matches one of OpenCode's retry or overflow patterns (Errors) is a startup error |
+| `context_tokens` | whole 65536 … 2097152 | at least twice the fixed output of 32000 tokens (`AI_LOCAL_MAX_OUTPUT_TOKENS`) |
+
+All three are required, an unknown key fails with its path (`ai.local.modle`), and `local:` with all its lines commented out is absent. There is no address and no
+secret here: the broker connects to a unix socket at a fixed path, `/run/halugraph-local/llm.sock`, which `runAiBroker` alone gives it (tests pass
+their own; a broker with `ai.local` and no path does not start). `AiConfig.local?: {model, name, contextTokens}` is set only when the block is there.
+
+* **Ids** (`src/shared/halugraphAi.ts`). OpenCode's provider is `halugraph-local`, the model's id `local-<model>` (`AI_LOCAL_MODEL_RE`, ≤ 64 characters, safe in a shell
+  word). No id is both Gemini's and local. `isAiChoiceId` takes either and is only for what a person chose (a launch, a terminal's model, the page's pick);
+  everything about Gemini (`models`, prices, the scanner's route, `/me`'s list) takes `isAiModel`, which refuses a local id.
+* **Who:** `aiLocalFor`, a budget above 0. The budget says only who has halugraph AI: one that is used up changes nothing here, and `ai_daily_usd: 0`
+  or `daily_usd_per_user: 0` turns the local model off too. Neither Google's key, prices nor the usage store decide about it.
+* **The path.** `POST /local/v1/chat/completions` on the workspace's own broker socket, OpenAI's chat format in and out. The body is checked and written anew; the
+  answer's bytes are passed on without being read. **That is right only for a model without a bill**: nothing in the answer decides about money. A paid model must
+  not be put behind this route.
+
+*A request*, after steps 1 to 4 above and the `key=` check (`local.ts`):
+
+1. `Authorization: Bearer <the workspace's halugraph AI key>` (`aiKeyMatches`) → else 403 `key`; `Content-Type` as in step 7 → else 400 `request`.
+2. `aiLocalFor` → else 403 `not-allowed`.
+3. State `off` → 403 `off`; `starting` → 503 `busy`, `Retry-After: 15`. Before the first probe has answered, the request is tried.
+4. **Room, before the body:** a `Content-Length` over 8 MiB → 413 `too-big`; 2 requests per user, 4 in all; the user's MiB in a rate limiter of its own (the numbers of
+   `ai-bytes`) → else 503 `busy`, `Retry-After` (the limiter's, ≤ 30; slots: 10). All of it is apart from Gemini's slots, bytes and buckets, so neither side takes room from the other.
+   Only the request rate (the `ai` bucket, the first step of *One request*) is shared.
+5. The body, at most 8 MiB, with the deadline of step 12 (late → 408 `busy`). After the first 64 KiB its pieces (chunks as they arrive) must hold 64 bytes on
+   average, else 400 `request`: each piece costs time, however small. Both routes copy pieces under 4 KiB together, so a body costs memory for its bytes, not for its pieces.
+6. The body check (below) → 400 `request` with a fixed sentence, or 404 `model`. The received bytes are released before the new body is written.
+7. **A turn.** At most two requests run at the model server. A free turn goes first to a user who has none running. When one user has both and a user with none
+   has waited 30 s, the newer of the two is ended for them: 503 `busy`, `Retry-After: 15` before its headers, a cut after them (OpenCode asks again and waits its turn).
+   A request without a turn 4 minutes after it began, its body included, gets 503 `busy`, `Retry-After: 15`: OpenCode gives up on one without headers after 5.
+   The state (3) is looked at once more when the turn comes.
+8. Forward. Slots and turns are released in a `finally`, also when the code throws.
+
+*The body* (`chatBody.ts`, pure). A first pass over the bytes bounds the work with the limits of `AI_SCAN_LIMITS` (depth 64, 2 MiB outside strings, 500 000 structural
+tokens, valid UTF-8) and 1000 members in one object; `JSON.parse` then decides what is valid. Allowed members are copied into new objects, so a duplicate key or an odd spelling hides nothing.
+
+| member | rule |
+|---|---|
+| `model` | `local-<model>`, else 404 `model`; replaced by the served name |
+| `stream` | must be `true`; the broker sets `stream_options: {include_usage: true}` |
+| `messages` | 1 to 20 000; roles `system`, `user`, `assistant`, `tool`; `content` a string, null (`assistant`) or a list of `text` and `image_url` parts; `reasoning_content`, `name`, `tool_call_id` strings |
+| `image_url.url` | only `data:image/png`, `jpeg` or `webp` in base64, well formed, whose first bytes match the type; in `user` and `tool` messages only; at most 20 in a request. **Never an address**: the model server would fetch it from the operator's network |
+| `tool_calls` | `id`, `type: function`, `function.name`, `function.arguments` (strings) |
+| `tools` | functions with `name`, `description`, `parameters`; `strict` is dropped, so a schema guides the server and is not enforced to the letter. The server still limits a call to the declared names and shapes its arguments, whatever `tool_choice` says: what it compiles for that is bounded by the server, not here |
+| `tool_choice` | `auto`, `none`, `required` or a named function; dropped without tools |
+| `max_tokens`, `max_completion_tokens` | the smaller one, at most 32000, and 32000 when absent; sent as `max_tokens` |
+| `temperature`, `top_p`, `seed`, `stop` | kept in their usual ranges, else dropped |
+| any other | dropped; the journal line names it |
+
+The broker sets `chat_template_kwargs: {enable_thinking}`: true with tools, false without (OpenCode's titles). It is otherwise constant, because a change makes the
+server read the whole conversation again.
+
+*The marker.* The model server keeps prompts it has read and reuses the longest common beginning, for everybody; its answers carry how much was reused. Without a
+measure, a user could send guesses and learn what others wrote. So the prompt of each user begins with a short line of its own, `Reference <marker>.`: 24 hex digits of an HMAC-SHA-256
+of the user's id with the broker's `safety-salt`, under a label of its own (`aiLocalMarker`; never the id Google gets), the same in every request of that user. No two users' prompts share a beginning
+beyond it. The server's template puts the tools before the system message, so the marker stands at the start of the **first tool's** `description`, which is
+written before that tool's `name`; without tools it stands at the start of the leading system message, and one is added where there is none. With `tool_choice: none` it stands in both
+places, because a template may leave the tools out. *What remains:* the numbers in the last event
+count the whole server's cache, and the time to the first word depends on others' use. They tell that somebody is active, not what was written. The broker does not parse the stream to remove them.
+
+*Forwarding.* A new connection to the socket per request, with only `content-type`, `content-length`, `user-agent: halugraph-ai/<version>` and `connection: close`: never the
+workspace's key, a login or a header of the client's. Times: 5 s to connect; 60 s to send the body; 60 s to the headers and 30 minutes in all, both counted from the moment the body was sent (the 30 minutes from the answer's start, if that comes first); 300 s between
+chunks (the server sends a comment line every 15 s while it reads a long prompt; the broker adds none); 30 s for a client that does not read. A 200 is answered with headers of our own, `content-type:
+text/event-stream` and those of *One request*; none of the server's is passed on. A client that goes away closes the connection to the server, which then stops. A cut after the 200
+destroys the client's connection, as with Gemini. An answer with neither a length nor chunked encoding ends with its connection, so HTTP cannot tell a cut one: it
+is whole only when its last bytes are `data: [DONE]`. A client is gone when its connection is, also for a second request sent on the same connection.
+
+*Errors.* At most 64 KiB of an answer that is no 2xx is read; it is never passed on or logged. The body is `aiErrorBody`'s, with the codes of *Errors* and no new one.
+
+| the model server | ours |
+|---|---|
+| no socket, refused, closed before the headers | 503 `busy`, `Retry-After: 15`, and a probe at once. Only when that probe fails too is the state `off` |
+| 400 with code `context_length_exceeded`; 413; 507 (the prompt can never fit in its memory) | 413 `too-big` ("This session is longer than <name> takes."): OpenCode compacts |
+| 429, 503 | 503 `busy`, `Retry-After: 15` |
+| another 5xx, no headers in time | 503 `upstream-busy` |
+| another 4xx, a 3xx (never followed) | 400 `upstream-invalid`, "<name> did not accept this request." |
+
+| code | text |
+|---|---|
+| `off` | "<name> cannot be reached right now: the computer it runs on may be off. Choose another model with /models." |
+| `not-allowed` | "<name> is not available to your account." |
+| `busy`, `upstream-busy` | "<name> is busy." / "<name> is not answering right now.", then "OpenCode retries a few times; if it stops, send your message again in a minute." |
+| `model` | "This model is not offered here. Choose another model with /models." |
+
+They follow the texts' rules above, and a brand's name for its AI replaces "halugraph AI" (§13.18).
+
+*State.* `GET /ready` over the socket every 30 s, 5 s at most: `ready` (a 200 that says so), `starting` (any other answer) or `off` (none). A connection that is refused is `off` at once; silence for 5 s is asked
+again and is `off` only when that is silent too, because the tunnel may be full of an upload. A failed connection asks at once. Requests a client aborts, a
+drain or a closed listener never change it. The control answers give the last known one, `starting` before the first, and never wait for it: the gateway allows a `user` answer 1 s.
+`user.local.lastError` follows the rules of `lastError`, in a memory of its own.
+
+*Kept apart from Gemini.* No reservation, no price, nothing in the usage store or the admin overview. Refusals of this path, from the first step on, are
+counted for the journal in a count of their own (`ai: <login> #<n> local refused <code> (<http>)`), so that a flood of them hides none of Gemini's, and are no audit events. A forwarded
+request's line: `ai: <login> #<n> local → <status>[ <code>][ (server <status>)] <bytes in> <bytes out> <s> s[ <why it was cut short>][ dropped: …]`, the seconds counted from the moment the
+body was sent, the server's status only when it refused, the reason one of `client-closed`, `timeout`, `backpressure`, `cut`, `gave-way` (step 7), `shutdown` and `reconcile`. A change of the state is a line too. A drain or a removed
+workspace ends local requests as it ends Gemini's.
+
+*The link.* The operator's computer holds the socket open with an SSH tunnel, so that neither machine opens a port and no secret is on the site. `/run/halugraph-local` is `0770
+halugraph-ai:halugraph-local`: the broker enters as its owner, the tunnel's account through the group, and the gateway's user, a member of group `halugraph-ai`, not at all. The server behind it is
+trusted no more than a workspace: whoever holds the tunnel's key can read local prompts and answer them.
+
 **Upgrades and rollbacks.** The release comes first: nothing changes until `ai:` is configured; once user
 `halugraph-ai` exists, new workspace starts get `ai/` and the forwarder; wsd's folder modes become 0751 / 0711. Then the owner's steps at Google, the user and group,
 the tmpfiles snippet, the credential, the unit, `ai:`, doctor, the unit enabled and the gateway restarted (runbook
@@ -15077,10 +15205,11 @@ gateway. A release alone changes nothing: a single `model:` stays valid. A proje
 last start, so if its model is no longer listed, its next step is refused (`model`) until the workspace restarts; a new list that still names
 the old model avoids that, so the old one is taken out some days later. Back is the old file and the same two restarts, which refuses the sessions on
 the new models in the same way; the day's spending goes on, and a remembered choice is dropped without a message. **A rollback** to a release from before 0.1.0-f748f3d: one `model:` instead of `models:`, no
-`cache_write` (its rate goes into `input`), no `thinking` of `minimal` or `xhigh`, first; that release refuses them.
+`cache_write` (its rate goes into `input`), no `thinking` of `minimal` or `xhigh`, first; that release refuses them. The same holds for `ai.local` and a
+release from before it. It leaves no data behind. Adding or removing it needs a restart of `halugraph-ai` and the gateway, which also cuts Gemini requests that are not done after 30 s.
 
 **Not in this version:** desktop and local mode (halugraph.com only: the 409 says so); other agents than OpenCode; other
-models or APIs (embeddings, images, live, files, cached contents, batch); explicit caching; Google-side tools (Search,
+models than Gemini and one local model, or other APIs (embeddings, images, live, files, cached contents, batch); explicit caching; Google-side tools (Search,
 Maps, URL context, code execution, file search, MCP servers, computer use); per-part media resolution; sound and video
 through OpenCode's own tools (OpenCode 1.18.34 never sends them: Gemini sees text, pictures and PDFs only);
 admin buttons (such as resetting a budget); a budget, an access rule or output limits per model; the use per user and model; thinking

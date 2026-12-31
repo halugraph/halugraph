@@ -59,7 +59,9 @@
  *     bytes), `concurrency_per_user`, `concurrency_total` (`AI_LIMITS`). Unknown keys are refused with their path —
  *     there is no key or upstream URL among them; a release older than halugraph AI refuses `ai:` itself.
  *     `cloudConfigProblem` holds an `AiConfig` built in code to the same rules (`aiProblem`), `aiConfig(over)` and
- *     `aiPrice(usd)` build one for the harness and `halugraph-cloud dev`;
+ *     `aiPrice(usd)` build one for the harness and `halugraph-cloud dev`. *(the local model)* `local`: `model`
+ *     (`AI_LOCAL_SERVED_RE`), `name` (1 to 40 characters, none of OpenCode's retry or overflow words) and `context_tokens`, all
+ *     required; set in the result only when written; no address among its keys, and a release from before it refuses the key;
  *   - *(spec §13.3 Sign-up with a CD-Key, §13.9)* `signup:` → `CloudConfig.signup` (absent or null: no sign-up, `null`):
  *     `open` (true), the ACL's limit keys with its bounds (`quota_gb` default 5), `publish`, `ai_daily_usd`,
  *     `reserved_logins` (at most 200 logins). Refused with `auth: github`. `cloudConfigProblem` holds a `SignupConfig` built in
@@ -87,12 +89,12 @@ import { parseDocument } from 'yaml';
 import { RESERVED_TEMPLATE_ID } from '../shared/cloudApi';
 import { isValidBranchName, isValidSlug, normalizeLogin, previewHostId } from '../shared/cloudNames';
 import { FEATURED_MAX_DEFAULT, FEATURED_MAX_LIMIT } from '../shared/featured';
-import { AI_DEFAULT_MODEL, AI_THINKING_LEVELS, isAiModel, isAiText, isAiThinking, isUtcDay, type AiPrice, type AiThinking } from '../shared/halugraphAi';
+import { AI_DEFAULT_MODEL, AI_LOCAL_SERVED_RE, AI_THINKING_LEVELS, isAiModel, isAiText, isAiThinking, isUtcDay, opencodeRetriesOrCompacts, type AiPrice, type AiThinking } from '../shared/halugraphAi';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
 import { ACL_LIMIT_MIN, ACL_LIMITS, aiDailyUsdProblem, NET_MBIT_BOUND, type LimitSpec } from './aclLimits';
 import { assistantsProblem } from './assistants/clients';
-import type { AiConfig, AiModelConfig, AssistantsConfig, CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig, SignupConfig } from './contracts';
+import type { AiConfig, AiLocalConfig, AiModelConfig, AssistantsConfig, CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig, SignupConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { isLoopbackHost, LABEL_RE } from './loopback';
 import { isTemplatePlaceholder, templateRepoProblem } from './templateRepo';
@@ -584,10 +586,15 @@ export const AI_LIMITS = {
   prices: { max: 40 },
   /** A price in USD per 1M tokens: above 0, at most this. */
   priceUsd: { max: 1000 },
+  /** `ai.local.name`, in characters. */
+  localName: { max: 40 },
+  /** `ai.local.context_tokens`: at least twice the fixed output (`AI_LOCAL_MAX_OUTPUT_TOKENS`). */
+  localContextTokens: { min: 65_536, max: 2_097_152 },
 } as const;
 export const AI_ACCESS = ['everyone', 'acl'] as const;
 export const AI_UPSTREAM_IP = ['ipv6', 'ipv4'] as const;
-const AI_KEYS = ['access', 'daily_usd_per_user', 'daily_usd_total', 'model', 'models', 'thinking', 'upstream_ip', 'prices', 'max_output_tokens', 'context_tokens', 'max_request_mb', 'concurrency_per_user', 'concurrency_total'] as const;
+const AI_KEYS = ['access', 'daily_usd_per_user', 'daily_usd_total', 'model', 'models', 'thinking', 'upstream_ip', 'prices', 'max_output_tokens', 'context_tokens', 'max_request_mb', 'concurrency_per_user', 'concurrency_total', 'local'] as const;
+const AI_LOCAL_KEYS = ['model', 'name', 'context_tokens'] as const;
 const AI_MODEL_KEYS = ['model', 'thinking', 'note'] as const;
 const AI_MODELS_LIST = `"ai.models" must be a list of ${AI_LIMITS.models.min} to ${AI_LIMITS.models.max} models (${AI_MODEL_KEYS.join(', ')})`;
 const aiNoteProblem = (where: string) => `"${where}" must be a text of 1 to ${AI_LIMITS.note.max} characters without control characters`;
@@ -597,6 +604,20 @@ const AI_PRICES_LIST = `"ai.prices" must be a list of prices (${AI_PRICE_KEYS.jo
 const AI_PRICES_MANY = `"ai.prices" may list at most ${AI_LIMITS.prices.max} prices`;
 const aiModelProblem = (where: string) => `"${where}" must be a Gemini model name such as ${AI_DEFAULT_MODEL} (gemini- and lower-case letters, digits, dots and hyphens; at most 64 characters)`;
 const aiFromProblem = (where: string) => `"${where}" must be a date YYYY-MM-DD (the first UTC day of the price)`;
+
+/** Why `ai.local`'s model or name cannot be used, or null. */
+function aiLocalNamesProblem(model: unknown, name: unknown): string | null {
+  if (typeof model !== 'string' || !AI_LOCAL_SERVED_RE.test(model)) {
+    return '"ai.local.model" must be the name the model server serves (lower-case letters, digits, dots and hyphens; at most 58 characters; not gemini-… or local-…)';
+  }
+  if (!isAiText(name, AI_LIMITS.localName.max) || name === '' || name !== name.trim()) {
+    return `"ai.local.name" must be a text of 1 to ${AI_LIMITS.localName.max} characters without control characters or outer spaces`;
+  }
+  if (opencodeRetriesOrCompacts(name, JSON.stringify(name))) {
+    return '"ai.local.name" must not hold words or digits that make OpenCode repeat or compact a request (such as 429, 500 or "timeout"): refusals name the model';
+  }
+  return null;
+}
 
 /**
  * A cloud.yaml amount with at most `decimals` decimals, times 10^6, exactly — micro-USD for a budget in USD, pico-USD per
@@ -688,6 +709,17 @@ function parseAiModels(raw: unknown, thinking: AiThinking): AiModelConfig[] {
   });
 }
 
+/** `ai.local` → the local model; absent or null (all its lines commented out) → none. Every key is required. */
+function parseAiLocal(a: Obj): AiLocalConfig | null {
+  if (a.local === undefined || a.local === null) return null;
+  const l = section(a, 'local', 'ai.local', AI_LOCAL_KEYS);
+  const model = str(l, 'model', 'ai.local.model');
+  const name = str(l, 'name', 'ai.local.name');
+  const problem = aiLocalNamesProblem(model, name);
+  if (problem) fail(problem);
+  return { model, name, contextTokens: num(l, 'context_tokens', 'ai.local.context_tokens', undefined, { ...AI_LIMITS.localContextTokens, int: true }) };
+}
+
 /**
  * `ai:` of cloud.yaml → `CloudConfig.ai` (spec §13.17 Configuration). Absent or null (a bare `ai:` whose lines are
  * commented out) → null: halugraph AI off. With `models:` the result's `model` and `thinking` are the first one's. Unknown keys are refused with their path (`ai.thinkng`); money becomes
@@ -706,6 +738,7 @@ function parseAi(root: Obj): AiConfig | null {
   const listed = a.models !== undefined && a.models !== null;
   if (listed && a.model !== undefined && a.model !== null) fail('"ai.model" and "ai.models" cannot both be set: list every model in ai.models');
   const models = listed ? parseAiModels(a.models, thinking) : null;
+  const local = parseAiLocal(a);
   return {
     access: oneOf(a, 'access', 'ai.access', 'everyone', AI_ACCESS),
     dailyBudgetMicroUsd: usd('daily_usd_per_user', L.dailyUsdPerUser),
@@ -720,6 +753,7 @@ function parseAi(root: Obj): AiConfig | null {
     maxRequestBytes: whole('max_request_mb', L.maxRequestMb) * MIB,
     concurrencyPerUser: whole('concurrency_per_user', L.concurrencyPerUser),
     concurrencyTotal: whole('concurrency_total', L.concurrencyTotal),
+    ...(local ? { local } : {}),
   };
 }
 
@@ -806,6 +840,14 @@ function aiProblem(ai: unknown): string | null {
     }
     if (p.cacheWritePico !== undefined && !whole(p.cacheWritePico, 1, L.priceUsd.max * 1e6)) return `"${where}.cache_write" must be whole pico-USD per token from 1 to ${L.priceUsd.max * 1e6} (cacheWritePico)`;
     if (i > 0 && byModelThenFrom(prices[i - 1] as AiPrice, p as unknown as AiPrice) >= 0) return `"${where}" must come after "ai.prices[${i - 1}]": prices sorted by model, then from, each (model, from) once`;
+  }
+  if (ai.local !== undefined) {
+    const local: unknown = ai.local;
+    if (!isObj(local)) return '"ai.local" must be a mapping (model, name, contextTokens)';
+    const names = aiLocalNamesProblem(local.model, local.name);
+    if (names) return names;
+    const { min, max } = L.localContextTokens;
+    if (!whole(local.contextTokens, min, max)) return `"ai.local.context_tokens" must be a whole number from ${min} to ${max}`;
   }
   const bounded = (v: unknown, key: string, r: { min: number; max: number }) => (whole(v, r.min, r.max) ? null : `"ai.${key}" must be a whole number from ${r.min} to ${r.max}`);
   return (

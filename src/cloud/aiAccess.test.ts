@@ -3,7 +3,7 @@
  */
 import type { CloudLimits } from '../shared/cloudApi';
 import type { AiPrice } from '../shared/halugraphAi';
-import { aiBudgetFor, aiDefaultModel, aiMinReserve, aiModelsOf, aiNoBudgetCode, aiOffered, aiState } from './aiAccess';
+import { aiBudgetFor, aiDefaultModel, aiLocalFor, aiMinReserve, aiModelsOf, aiNoBudgetCode, aiOffered, aiState } from './aiAccess';
 import type { AclDecision, AiConfig, AiModelConfig } from './contracts';
 
 const LIMITS: CloudLimits = { quotaBytes: 1, cpus: 1, memoryBytes: 1, pids: 1, maxProjects: 1, maxRunningProjects: 1, maxAttachmentBytes: 1 };
@@ -65,6 +65,45 @@ describe('aiBudgetFor (spec §13.17 Who may use it): the full matrix', () => {
 
   it('an entry above the total is kept (the total still caps, in the broker)', () => {
     expect(aiBudgetFor(config({ totalBudgetMicroUsd: 1_000_000 }), allowed(7_500_000))).toBe(7_500_000);
+  });
+});
+
+describe('aiLocalFor (spec §13.17 The local model): everyone who has halugraph AI', () => {
+  const local = { model: 'qwen4-35b-a3b', name: 'Qwen4 35B', contextTokens: 524_288 };
+  const of = (ai: AiConfig | null | undefined, decision: AclDecision) => aiLocalFor(ai, aiBudgetFor(ai, decision));
+
+  it.each([
+    ['everyone', undefined, true],
+    ['everyone', 0, false],
+    ['everyone', 'default', true],
+    ['acl', undefined, false],
+    ['acl', 0, false],
+    ['acl', 7_500_000, true],
+  ] as const)('access %s × ai_daily_usd %s → %s', (access, own, has) => {
+    expect(of(config({ access, local }), allowed(own))).toBe(has ? local : null);
+  });
+
+  it('not without ai: or ai.local, not for a denied user, not with daily_usd_per_user 0', () => {
+    expect(of(null, allowed())).toBeNull();
+    expect(of(undefined, allowed())).toBeNull();
+    expect(aiLocalFor(null, 5_000_000)).toBeNull();
+    expect(of(config(), allowed())).toBeNull();
+    expect(of(config({ local }), denied)).toBeNull();
+    expect(of(config({ local, dailyBudgetMicroUsd: 0 }), allowed('default'))).toBeNull();
+  });
+
+  it("Google's part does not matter: no price that day, a total used up", () => {
+    expect(of(config({ local, prices: [], totalBudgetMicroUsd: 1 }), allowed())).toBe(local);
+  });
+
+  it("the local model is never among Google's: the models, the offered ones, the default and the state are as without it", () => {
+    for (const ai of [config(), two()]) {
+      const plus = { ...ai, local };
+      expect(aiModelsOf(plus)).toEqual(aiModelsOf(ai));
+      expect(aiOffered(plus, '2026-12-31')).toEqual(aiOffered(ai, '2026-12-31'));
+      expect(aiDefaultModel(plus, '2026-12-31')).toBe(aiDefaultModel(ai, '2026-12-31'));
+      for (const key of ['ok', 'missing'] as const) expect(aiState({ config: plus, key, store: 'ok', day: '2026-12-31' })).toEqual(aiState({ config: ai, key, store: 'ok', day: '2026-12-31' }));
+    }
   });
 });
 

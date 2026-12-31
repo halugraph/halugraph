@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### A local model for halugraph AI (the site's half)
+
+- **`ai.local` in `cloud.yaml` names a model on a computer of the operator's**, beside the Gemini models (asked for: "can we make a halugraph ai mode that uses this server?
+  make an option in addition to the other models halugraph can use"). Spec §13.17 *The local model*. It is for everyone who has halugraph AI, costs nothing and is never
+  the default. Workspaces, the launcher and the pages do not offer it yet; without the key nothing changes. A release from before it refuses the key. New: `isAiChoiceId`,
+  `isAiLocalModel`, `aiLocalFor`.
+- **The broker's route for it**, `POST /local/v1/chat/completions` on a workspace's own socket, to a model server behind `/run/halugraph-local/llm.sock`. The body is checked and
+  written anew (pictures only inside the request, bounded output), the answer passes as it comes. Two requests per user and four in all, two running at once, a free turn first to
+  whoever has none; a user who holds both gives the newer one up when somebody else has waited 30 s. Each user's prompt starts with a secret text of its own, so nobody can probe another's through the server's cache. A failed connection
+  asks the server again before the model counts as off. `hello.local` and `user.local` give the gateway its state. No slot, budget, usage file or journal count is
+  shared with Gemini.
+- **A request body in tiny chunks no longer costs the broker gigabytes**, on Gemini's route too: small pieces are copied together as they arrive.
+- Inside: reading a body and the log of refusals moved from `broker.ts` to `requestParts.ts`, for both routes.
+
 ### atto programs
 
 - **halugraph shows atto programs as graphs** (asked for: "rewrite the editor to be just another graph view in halugraph", "i want both, with the

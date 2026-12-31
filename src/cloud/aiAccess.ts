@@ -12,9 +12,11 @@
  *   listed model. In every off state the broker's listeners answer 403 `off` (they stay up).
  * * `aiModelsOf`: the configured models, the default first. `aiOffered`: those with a price that day; the others are not
  *   offered. `aiDefaultModel`: what every place shows and starts when nobody chose.
+ * * `aiLocalFor`: the local model for a user (spec §13.17 The local model). None of the functions above knows it: it has no
+ *   price and is never the default.
  */
 import { minReserveMicroUsd, priceFor, type AiPrice, type AiThinking } from '../shared/halugraphAi';
-import type { AclDecision, AiConfig, AiModelConfig } from './contracts';
+import type { AclDecision, AiConfig, AiLocalConfig, AiModelConfig } from './contracts';
 
 /** The user's budget for a day in micro-USD; 0 = no halugraph AI for this user. */
 export function aiBudgetFor(ai: AiConfig | null | undefined, decision: AclDecision): number {
@@ -29,6 +31,14 @@ export function aiBudgetFor(ai: AiConfig | null | undefined, decision: AclDecisi
 export function aiNoBudgetCode(ai: AiConfig, budget: number): 'off' | 'not-allowed' | null {
   if (budget > 0) return null;
   return ai.dailyBudgetMicroUsd === 0 ? 'off' : 'not-allowed';
+}
+
+/**
+ * The local model, when this user may use it: everyone with halugraph AI, a budget above 0 (`aiBudgetFor`). The budget only says who; the
+ * local model never spends it, so one that is used up changes nothing here. The gateway and the broker ask the same function.
+ */
+export function aiLocalFor(ai: AiConfig | null | undefined, budgetMicroUsd: number): AiLocalConfig | null {
+  return ai?.local && budgetMicroUsd > 0 ? ai.local : null;
 }
 
 /** The configured models in their order. */

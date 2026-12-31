@@ -4,7 +4,7 @@
 import { createHmac } from 'node:crypto';
 import { makeRng } from '../shared/testHelpers';
 import http from 'node:http';
-import { AI_KEY_CONTEXT, GOOGLE_KEY_MAX_BYTES, aiKeyMatches, aiKeyOf, aiSafetyId, googleKeyProblem } from './aiKey';
+import { AI_KEY_CONTEXT, GOOGLE_KEY_MAX_BYTES, aiKeyMatches, aiKeyOf, aiLocalMarker, aiSafetyId, googleKeyProblem } from './aiKey';
 import { AI_KEY_RE } from './ai/protocol';
 
 const WS_KEY = 'hlg-test-workspace-key-0123456789abcdefghijk';
@@ -59,6 +59,20 @@ describe('aiKeyMatches (spec §13.17 One request, step 6)', () => {
     // an empty expected key never matches anything, not even an empty given one
     expect(aiKeyMatches('', '')).toBe(false);
     expect(aiKeyMatches('', undefined)).toBe(false);
+  });
+});
+
+describe('aiLocalMarker (spec §13.17 The local model)', () => {
+  const salt = new Uint8Array(32).fill(7);
+  it('24 hex digits, constant per salt and user, different for another user or salt', () => {
+    const a = aiLocalMarker(salt, 42);
+    expect(a).toMatch(/^[0-9a-f]{24}$/);
+    expect(aiLocalMarker(new Uint8Array(32).fill(7), 42)).toBe(a);
+    expect(aiLocalMarker(salt, 43)).not.toBe(a);
+    expect(aiLocalMarker(new Uint8Array(32).fill(8), 42)).not.toBe(a);
+  });
+  it('is not the id Google gets, so neither gives the other away', () => {
+    expect(aiSafetyId(salt, 42)).not.toContain(aiLocalMarker(salt, 42));
   });
 });
 

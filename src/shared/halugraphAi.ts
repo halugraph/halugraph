@@ -3,7 +3,8 @@
  * The rules every side shares — the broker, the gateway, the workspace's forwarder, the project server, the UI and
  * the dashboard: names and paths, the refusal codes and their texts (spec §13.17 Errors), Google's error shape
  * (`aiErrorBody`), the meter's arithmetic in integers (§13.17 Metering: prices pico-USD per token, money
- * micro-USD), UTC days, the model rule and the `/me` shape check.
+ * micro-USD), UTC days, the model rule and the `/me` shape check. *(the local model, §13.17 The local model)* Its provider id, path and
+ * model ids; `isAiChoiceId` takes a Gemini or a local id, every other check only its own kind.
  *
  * The product name is "halugraph AI", with a lower-case "halugraph" everywhere, also at the start of a sentence.
  *
@@ -48,6 +49,38 @@ export function isAiModel(v: unknown): v is string {
 /** The models a workspace's files offer: 1 to 4 model ids, none twice, `first` (the default) first. */
 export function isAiModelList(v: unknown, first: string): v is string[] {
   return Array.isArray(v) && v.length >= 1 && v.length <= 4 && v.every(isAiModel) && v[0] === first && new Set(v).size === v.length;
+}
+
+// The local model (spec §13.17 The local model)
+
+/** The local model's OpenCode provider id (`halugraph-local/<model id>`). */
+export const AI_LOCAL_PROVIDER_ID = 'halugraph-local';
+/** The one path of the local model on a workspace's broker socket: OpenAI's chat format, exactly this, without a query. */
+export const AI_LOCAL_PATH = '/local/v1/chat/completions';
+/** The clamp of a local request's output, and its value when the request names none. */
+export const AI_LOCAL_MAX_OUTPUT_TOKENS = 32_000;
+/** The name a model server knows its model by (cloud.yaml `ai.local.model`): so short that `local-` + it is a model id. */
+export const AI_LOCAL_SERVED_RE = /^(?=[a-z0-9.-]{1,58}$)(?!gemini-|local-)[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+/**
+ * A local model's id: `local-` + the served name. No id matches this and `AI_MODEL_RE`, and it is as safe in a shell word.
+ */
+export const AI_LOCAL_MODEL_RE = /^(?=[a-z0-9.-]{1,64}$)local-(?!gemini-|local-)[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+
+export function isAiLocalModel(v: unknown): v is string {
+  return typeof v === 'string' && AI_LOCAL_MODEL_RE.test(v);
+}
+
+/** The id users and files name the local model by. */
+export function aiLocalModelId(served: string): string {
+  return `local-${served}`;
+}
+
+/**
+ * A model a person can choose: Gemini or local. Only for a choice (the launch request, a terminal's model, the page's
+ * pick); a list of Gemini models, a price and the broker's Gemini route take `isAiModel`.
+ */
+export function isAiChoiceId(v: unknown): v is string {
+  return isAiModel(v) || isAiLocalModel(v);
 }
 
 /** Gemini's thinking levels. Not every model has every level; the broker sends the configured one as it is. */
@@ -176,7 +209,8 @@ export const AI_BUDGET_TOTAL_TEXT = "halugraph AI has used today's budget for ev
 const OFF_TEXT = 'halugraph AI is off on this site right now. You can still use your own AI.';
 /** `/me`'s problem when the broker does not answer the gateway (spec §13.17 The gateway's side) = the `off` text. */
 export const AI_OFF_TEXT = OFF_TEXT;
-const RETRIED_TAIL = 'OpenCode retries a few times; if it stops, send your message again in a minute';
+/** The end of every refusal OpenCode retries. */
+export const RETRIED_TAIL = 'OpenCode retries a few times; if it stops, send your message again in a minute';
 const MIB = 1024 * 1024;
 
 /** `text`, unless a model's name in it (a digit run such as `0524` or `500`) would make OpenCode retry: then `plain`. */

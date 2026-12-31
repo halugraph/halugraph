@@ -119,6 +119,7 @@ works** are live too: administrators pin published works to `https://halugraph.c
 | `0.1.0-6d20570` | 2026-12-30 | halugraph AI starts by itself, the terminal has a Hide button (PR 20) |
 | `0.1.0-1fe3423` | 2026-12-30 | people choose the Gemini model; example configuration and runbook for Gemini Helium and Gemini 4 Carbon (PR 21). The site switched to the two models the same day |
 | `0.1.0-fa9134f` | 2026-12-30 | "Agent connected" instead of the name of the program behind it, `sign-release` turns the echo off before it asks (PR 22) |
+| `0.1.0-9ef8df6` | 2026-12-31 | read-only graph view of atto programs (PR 23) |
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
   systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1; util-linux's `nsenter` runs
@@ -314,6 +315,9 @@ works** are live too: administrators pin published works to `https://halugraph.c
     from 2027-01-01, which needs its own line. Any later change: an entry with its `model` and `from`. A listed model without a
     price today is not offered; doctor fails when none has one, and warns when a `cache_write` is missing or the newest entry
     is over a year old.
+  * **A local model** *(spec §13.17 The local model; optional, absent in the shipped `cloud.yaml`)*: `ai.local` with `model`, `name` and
+    `context_tokens`, a model on a computer of the operator's that the broker reaches through `/run/halugraph-local/llm.sock`. Do not set it yet: workspaces and pages do
+    not offer it in this version, and the host's steps are not written. A release from before it refuses the key: remove it before a rollback.
   * **Rollback** to a release from before 0.1.0-f748f3d: one `model:` instead of `models:`, no `cache_write` (its rate goes into
     `input`), no `thinking` of `minimal` or `xhigh`, first.
   * **Rollback** to a release without halugraph AI: stop and disable `halugraph-ai.service`, remove `ai:` from

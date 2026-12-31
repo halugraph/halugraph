@@ -11,6 +11,8 @@
  * * **The safety id** sent to Google as `labels.safety_identifier` = "hlg-" + the first 24 hex digits of
  *   HMAC-SHA-256(salt, String(user id)) — pseudonymous, stable per user, keyed by the broker's own random salt
  *   (`safety-salt` in its state folder), never the gateway's session key.
+ * * **The marker of a user's local prompts** (spec §13.17 The local model): from the same salt under a label of its own, so there is no
+ *   further secret to keep.
  * * **Google's key** in the credential `gemini-api-key` (spec §13.17 Secrets and environment): `googleKeyProblem` is
  *   the one rule the broker, its loader (`ai/server.ts`) and doctor apply — trimmed; empty, a control character, a
  *   character above U+00FF (no HTTP header carries it) or more than 512 bytes is not a key (the broker runs, off). It
@@ -39,6 +41,13 @@ export function aiKeyMatches(expected: string, given: string | undefined): boole
 /** `labels.safety_identifier` for a user: "hlg-" + 24 hex digits (≤ 63 characters, Google's label limit). */
 export function aiSafetyId(salt: Uint8Array, userId: number): string {
   return 'hlg-' + createHmac('sha256', salt).update(String(userId)).digest('hex').slice(0, 24);
+}
+
+export const AI_LOCAL_MARKER_CONTEXT = 'halugraph local model marker v1';
+
+/** The user's marker at the start of a local model's prompt (chatBody.ts): 24 hex digits, never the safety id Google gets. */
+export function aiLocalMarker(salt: Uint8Array, userId: number): string {
+  return createHmac('sha256', salt).update(`${AI_LOCAL_MARKER_CONTEXT}\0${userId}`).digest('hex').slice(0, 24);
 }
 
 /** The most UTF-8 bytes Google's key may have (spec §13.17 Secrets and environment). */
