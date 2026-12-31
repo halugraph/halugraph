@@ -58,6 +58,8 @@ export interface ProjectServerAi {
   model: string;
   /** Every model the two files offer, `model` first; absent: only that one. */
   models?: string[];
+  /** *(the local model)* The files offer it too: its id and name; absent: not. */
+  local?: { model: string; name: string };
   opencodeConfig: string;
   launcher: string;
 }

@@ -21,6 +21,10 @@
  * terminal (`/models`, `/new`), so **Open terminal** is the main button and also hides the notice; for a model that is not offered
  * any more it is **Restart workspace**.
  *
+ * *(the local model)* A terminal started with Gemini may have been switched to it, and nobody tells the page: there the notice says whose
+ * refusal it was, "Gemini stopped" (model.ts `aiStoppedTitle`), and never closes a terminal over the local model's. When the local model could go
+ * on, it says so (`aiStoppedHint`) and leads to the terminal; it never switches by itself.
+ *
  * Hosted pages only: a local page has no `me`, and no terminal runs with halugraph AI there.
  */
 import { useEffect } from 'react';
@@ -39,7 +43,7 @@ import { activeCompiles } from '../state/selectors';
 import { useStore } from '../state/store';
 import { notify, updateToast, useUi, type ToastAction } from '../state/ui';
 import { closeTerminal } from '../terminal/terminals';
-import { AI_STOPPED_TITLE, AI_SWITCHED_TEXT, aiStoppedOf, saveAiChoice, type AiModelsOffered, type AiStopped, type AiStoppedDismissed } from './model';
+import { AI_SWITCHED_TEXT, aiStoppedHint, aiStoppedOf, aiStoppedTitle, saveAiChoice, type AiModelsChosen, type AiStopped, type AiStoppedDismissed } from './model';
 import { showConnect } from './connect';
 import { aiModelsNow, offerNow, openAgentTerminal, startAgent, useAiModels, useOffer } from './state';
 
@@ -74,11 +78,14 @@ export function useAiStoppedNotice(): AiStopped | null {
 }
 
 /** What leads on: the terminal, a restart of the workspace, or (as everywhere without a list of models) another AI. */
-function wayOn(stopped: AiStopped, models: AiModelsOffered | null, terminal: TerminalInfo | undefined): 'terminal' | 'restart' | 'other' {
+function wayOn(stopped: AiStopped, models: AiModelsChosen | null, terminal: TerminalInfo | undefined): 'terminal' | 'restart' | 'other' {
+  if (stopped.local ? stopped.code !== 'model' || stopped.side !== undefined : aiStoppedHint(stopped, models?.local) !== null) return 'terminal';
   if (stopped.code === 'budget-request' && models !== null && models.models.length > 1) return 'terminal';
   if (stopped.code === 'model' && (models?.listed || terminal?.aiModel !== undefined)) return 'restart';
   return 'other';
 }
+/** *(the local model)* Its refusal may be no concern of that terminal's: no button that closes it. */
+const mayClose = (stopped: AiStopped) => !stopped.local || stopped.side === undefined;
 const terminalOf = (terminals: readonly TerminalInfo[] | undefined, stopped: AiStopped) => terminals?.find((t) => t.id === stopped.terminalId);
 const restart = () => void restartWorkspace({ reason: 'ai-models' });
 
@@ -96,9 +103,12 @@ function retireToast(stopped: AiStopped | null): void {
 function dismiss(stopped: AiStopped | null, ai: CloudAiInfo | undefined): void {
   retireToast(stopped);
   useAiStopped.setState((s) => {
-    const at = ai?.lastError?.at ?? null;
-    const errorAt = at !== null && (s.dismissed.errorAt === null || Date.parse(at) > Date.parse(s.dismissed.errorAt)) ? at : s.dismissed.errorAt;
-    return { dismissed: { errorAt, problem: ai?.problem?.code ?? (stopped?.key.startsWith('problem:') ? stopped.code : s.dismissed.problem) }, switched: null };
+    // the other side's error was not shown yet, or is older
+    const at = (stopped?.local ? ai?.local : ai)?.lastError?.at;
+    const last = s.dismissed.errorAt;
+    const errorAt = at !== undefined && (last === null || Date.parse(at) > Date.parse(last)) ? at : last;
+    // Google's problem was not what the local model's notice was about
+    return { dismissed: { errorAt, problem: stopped?.local ? s.dismissed.problem : ai?.problem?.code ?? (stopped?.key.startsWith('problem:') ? stopped.code : s.dismissed.problem) }, switched: null };
   });
 }
 
@@ -135,8 +145,8 @@ function toastActions(stopped: AiStopped): ToastAction[] {
     ...(way === 'restart' ? [{ label: RESTART_TITLE, run: restart }] : []),
     { label: OPEN_TERMINAL, run: () => openStopped(stopped, way) },
     ...(compiling ? [{ label: CANCEL_COMPILE, run: cancelCompile }] : []),
-    ...(ownListed(offerNow().shown) ? [{ label: USE_OWN_AI, run: () => void switchToOwnAi(stopped) }] : []),
-    ...(otherListed(offerNow().shown) ? [{ label: CHOOSE_OTHER, run: showConnect }] : []),
+    ...(mayClose(stopped) && ownListed(offerNow().shown) ? [{ label: USE_OWN_AI, run: () => void switchToOwnAi(stopped) }] : []),
+    ...(mayClose(stopped) && otherListed(offerNow().shown) ? [{ label: CHOOSE_OTHER, run: showConnect }] : []),
   ];
 }
 
@@ -154,7 +164,7 @@ export function useAiStoppedWatch(): void {
   useEffect(() => {
     if (!stopped) return;
     // the id makes it once per notice (a second notify with it is ignored)
-    notify(stopped.text, 'warning', { id: toastId(stopped), title: AI_STOPPED_TITLE, actions: toastActions(stopped), persist: true });
+    notify([stopped.text, aiStoppedHint(stopped, aiModelsNow()?.local)].filter((x) => x !== null).join(' '), 'warning', { id: toastId(stopped), title: aiStoppedTitle(stopped), actions: toastActions(stopped), persist: true });
     // once per notice (its key), not per poll
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -174,6 +184,7 @@ export function AiStoppedNotice() {
   if (!shown) return null;
   const after = !stopped && switched !== null;
   const way = wayOn(shown, models, terminalOf(terminals, shown));
+  const hint = aiStoppedHint(shown, models?.local);
   const other = way === 'other' ? 'contained' : 'outlined';
   return (
     <Box
@@ -196,7 +207,8 @@ export function AiStoppedNotice() {
       <WarningAmberOutlined />
       <Box sx={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
         <Typography variant="body2" component="div" sx={{ overflowWrap: 'anywhere' }}>
-          <b>{AI_STOPPED_TITLE}:</b> {shown.text}
+          <b>{aiStoppedTitle(shown)}:</b> {shown.text}
+          {!after && hint !== null && ` ${hint}`}
         </Typography>
         {after && (
           <Typography variant="body2" component="div">
@@ -219,12 +231,12 @@ export function AiStoppedNotice() {
               {CANCEL_COMPILE}
             </Button>
           )}
-          {!after && own && (
+          {!after && own && mayClose(shown) && (
             <Button size="small" variant={other} onClick={() => void switchToOwnAi(shown)}>
               {USE_OWN_AI}
             </Button>
           )}
-          {!after && otherListed(offered) && (
+          {!after && otherListed(offered) && mayClose(shown) && (
             <Button size="small" variant={other} onClick={showConnect}>
               {CHOOSE_OTHER}
             </Button>

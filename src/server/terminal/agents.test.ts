@@ -69,6 +69,7 @@ import {
   HALUGRAPH_AI_SHELL_REFUSAL,
   HALUGRAPH_AI_TERMINAL_TITLE,
   halugraphAiFilesReady,
+  halugraphAiConfigLocal,
   halugraphAiConfigModels,
   halugraphAiLaunchCommand,
   halugraphAiModelRefusal,
@@ -2536,6 +2537,91 @@ describe('(halugraph AI, spec §13.17) a workspace that offers several models', 
     const gone = await launch(one.app, BODY);
     expect([gone.status, gone.body]).toEqual([409, halugraphAiModelRefusal(FLASH)]);
     expect(one.sessions).toHaveLength(2);
+  });
+});
+
+describe('(the local model, spec §13.17) a workspace that offers it too', () => {
+  const GEMINI = AI_DEPS.model;
+  const LOCAL = 'local-test-35b';
+  const local = { model: LOCAL, name: 'Test 35B' };
+  const BODY = { agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 };
+  const launch = (a: express.Express, body: object) => request(a).post('/api/agents/launch').send({ ...BODY, ...body });
+  /** A project server that knows `known`, with a workspace whose files offer `inFiles`. */
+  async function world(o: { known?: Partial<HalugraphAiDeps>; inFiles?: string[]; over?: Parameters<typeof app>[0] } = {}) {
+    const dir = await tmp();
+    const deps: HalugraphAiDeps = { model: GEMINI, local, opencodeConfig: path.join(dir, 'opencode.json'), launcher: '/tmp/halugraph-ai/opencode', ...o.known };
+    const ids = o.inFiles ?? [GEMINI, LOCAL];
+    const models = (of: (id: string) => boolean) => ({ models: Object.fromEntries(ids.filter(of).map((id) => [id, {}])) });
+    await file(deps.opencodeConfig, JSON.stringify({ provider: { halugraph: models((id) => !id.startsWith('local-')), 'halugraph-local': models((id) => id.startsWith('local-')) } }), 0o600);
+    return app({ hosted: true, loginHints: true, halugraphAi: deps, files: [deps.opencodeConfig, deps.launcher], defaultShell: 'bash', ...o.over });
+  }
+
+  it('GET /available names it apart from the Gemini models', async () => {
+    const agents = (await request((await world()).app).get('/api/agents/available')).body.agents as AgentCliInfo[];
+    expect(agents.map((a) => a.halugraphAi)).toEqual([undefined, undefined, { model: GEMINI, local }]);
+  });
+
+  it('GET /available leaves it out while the files have it no more, or another one', async () => {
+    for (const inFiles of [[GEMINI], [GEMINI, 'local-other']]) {
+      const agents = (await request((await world({ inFiles })).app).get('/api/agents/available')).body.agents as AgentCliInfo[];
+      expect(agents.at(-1)!.halugraphAi, inFiles.join()).toEqual({ model: GEMINI });
+    }
+  });
+
+  it('a malformed name: the 400 speaks of the local model only where there is one', async () => {
+    const said = async (known: Partial<HalugraphAiDeps>) => (await launch((await world({ known })).app, { aiModel: 'x y' })).body;
+    expect(await said({})).toMatchObject({ error: '"aiModel" must be the name of a Gemini model or of the local one', hint: expect.stringContaining('"local"') });
+    const before = await said({ local: undefined });
+    expect(before.error).toBe('"aiModel" must be a Gemini model name');
+    expect(before.hint).not.toContain('local');
+  });
+
+  it('a single Gemini model and the local one asked for: the local one, by name, in the line, the terminal and the answer', async () => {
+    const w = await world();
+    const res = await launch(w.app, { aiModel: LOCAL });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(w.sessions.map((s) => s.typed)).toEqual([`/tmp/halugraph-ai/opencode --halugraph-model=${LOCAL} --prompt ${PROMPT_DQ}`]);
+    expect(res.body).toMatchObject({ aiModel: LOCAL, terminal: { ai: 'halugraph', aiModel: LOCAL, title: 'OpenCode · halugraph AI, Test 35B' } });
+  });
+
+  it.each<[string, Parameters<typeof world>[0], string, string]>([
+    ['this server does not know it', { known: { local: undefined } }, LOCAL, LOCAL],
+    ['the files no longer have it', { inFiles: [GEMINI] }, LOCAL, 'Test 35B'],
+    ['the site has another one now', { inFiles: [GEMINI, 'local-other'] }, LOCAL, 'Test 35B'],
+    ['one nobody offers', {}, 'local-other', 'local-other'],
+  ])('%s → 409 and nothing starts: never Gemini in its place', async (_name, o, aiModel, said) => {
+    const w = await world(o);
+    const res = await launch(w.app, { aiModel });
+    expect([res.status, res.body]).toEqual([409, halugraphAiModelRefusal(said)]);
+    expect(w.sessions).toEqual([]);
+  });
+
+  it('no model named, or a Gemini one: never the local one', async () => {
+    for (const inFiles of [[GEMINI, LOCAL], [LOCAL]]) {
+      const w = await world({ inFiles });
+      expect((await launch(w.app, {})).body.terminal).not.toHaveProperty('aiModel');
+      expect((await launch(w.app, { aiModel: GEMINI })).status).toBe(200);
+      for (const s of w.sessions) expect(s.typed).toBe(AI_LINE);
+    }
+    expect(halugraphAiStart({ model: GEMINI, local }, null, LOCAL)).toEqual({ refused: LOCAL });
+  });
+
+  it('it never starts by itself and leaves the one start untaken; started by hand it keeps Gemini from starting by itself later, Gemini by hand allows it again', async () => {
+    const kept: boolean[] = [];
+    const w = await world({ over: { autoStart: { agentSeen: () => false, allowed: async () => true, setAllowed: async (v) => void kept.push(v) } } });
+    expect((await launch(w.app, { auto: true, aiModel: LOCAL })).status).toBe(409);
+    expect(w.sessions).toEqual([]);
+    expect((await launch(w.app, { auto: true })).status).toBe(200);
+    expect(kept).toEqual([]);
+    expect((await launch(w.app, { aiModel: LOCAL })).status).toBe(200);
+    expect((await launch(w.app, {})).status).toBe(200);
+    expect(kept).toEqual([false, true]);
+  });
+
+  it('halugraphAiConfigLocal: the one id of its provider, null for anything else', () => {
+    const text = (models: object) => JSON.stringify({ provider: { 'halugraph-local': { models } } });
+    expect(halugraphAiConfigLocal(text({ [LOCAL]: {} }))).toBe(LOCAL);
+    for (const t of [null, '', 'null', '{}', text({}), text({ [GEMINI]: {} }), text({ [LOCAL]: {}, 'local-b': {} })]) expect(halugraphAiConfigLocal(t), String(t)).toBeNull();
   });
 });
 

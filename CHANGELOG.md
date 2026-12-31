@@ -2,17 +2,25 @@
 
 ## Unreleased
 
-### A local model for halugraph AI (the site's half)
+### A local model for halugraph AI
 
 - **`ai.local` in `cloud.yaml` names a model on a computer of the operator's**, beside the Gemini models (asked for: "can we make a halugraph ai mode that uses this server?
   make an option in addition to the other models halugraph can use"). Spec §13.17 *The local model*. It is for everyone who has halugraph AI, costs nothing and is never
-  the default. Workspaces, the launcher and the pages do not offer it yet; without the key nothing changes. A release from before it refuses the key. New: `isAiChoiceId`,
+  the default. Without the key nothing changes. A release from before it refuses the key. New: `isAiChoiceId`,
   `isAiLocalModel`, `aiLocalFor`.
 - **The broker's route for it**, `POST /local/v1/chat/completions` on a workspace's own socket, to a model server behind `/run/halugraph-local/llm.sock`. The body is checked and
   written anew (pictures only inside the request, bounded output), the answer passes as it comes. Two requests per user and four in all, two running at once, a free turn first to
   whoever has none; a user who holds both gives the newer one up when somebody else has waited 30 s. Each user's prompt starts with a secret text of its own, so nobody can probe another's through the server's cache. A failed connection
   asks the server again before the model counts as off. `hello.local` and `user.local` give the gateway its state. No slot, budget, usage file or journal count is
   shared with Gemini.
+- **A workspace offers it to OpenCode** as a second provider, `halugraph-local`, whose heading in `/models` says "not at Google". `POST /api/agents/launch` starts it with
+  `aiModel: 'local-…'`. There is no silent change between it and Gemini: a local model that is not there is a 409, a start without a name is Gemini's default, it never starts by itself,
+  and a session started with it stays with it, titles too: OpenCode opens an older session with the model that one used last, so such a run has no Gemini provider at all. Where a site has one, `/tmp/halugraph-ai/opencode --continue` asks for `--halugraph-model=<model>` first, and the session then goes there and nowhere else. `/me` says `ai.local` with its state;
+  a budget used up at Google does not touch it. An older workspace ignores it until it restarts.
+- **The Agent panel offers it** last under **Model**, with where it runs, whether it can be reached and what goes where; the note for Gemini says there that a session started with Gemini goes on sending its
+  titles to Google. Try again, a terminal's Restart and one click stay with the model chosen, or say why it cannot start. A problem of Google's stops Gemini's sessions only and names the local model as a way
+  on; where a terminal may have been switched, the notice says "Gemini stopped", not "Agent stopped". Its tab has the model's name. The choice is remembered per project (`halugraph.launcher.aiLocal.v1`); while it is, Gemini does not start by itself there. The dashboard's card has a line for it.
+- `npm run dev:cloud -- --local-model` tries it against a fake model server.
 - **A request body in tiny chunks no longer costs the broker gigabytes**, on Gemini's route too: small pieces are copied together as they arrive.
 - Inside: reading a body and the log of refusals moved from `broker.ts` to `requestParts.ts`, for both routes.
 

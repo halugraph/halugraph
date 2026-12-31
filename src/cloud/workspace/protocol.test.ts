@@ -280,6 +280,15 @@ describe('untrusted answers are shape-checked', () => {
       expect(asStartOptions({ ...START, ai: { ...AI, models } }, 'my-synth')).toEqual({ ok: true, value: { ...START, ai: { ...AI, models } } });
       expect(asStartOptions({ ...START, ai: { ...AI, models: models.map((m) => ({ ...m, extra: 1 })) } }, 'my-synth')).toEqual({ ok: true, value: { ...START, ai: { ...AI, models } } });
     });
+    it('a local model: only the known fields; a malformed one is dropped and never stops the project', () => {
+      const local = { model: 'local-test-35b', name: 'Test 35B', contextTokens: 524_288, maxOutputTokens: 32_000 };
+      expect(asStartOptions({ ...START, ai: { ...AI, local: { ...local, extra: 1 } } }, 'my-synth')).toEqual({ ok: true, value: { ...START, ai: { ...AI, local } } });
+      for (const bad of [null, [], 'x', { ...local, model: AI.model }, { ...local, model: "local-x'" }, { ...local, name: '' }, { ...local, name: 'a\nb' }, { ...local, contextTokens: 1 }, { ...local, maxOutputTokens: '32000' }]) {
+        expect(asStartOptions({ ...START, ai: { ...AI, local: bad } }, 'my-synth'), JSON.stringify(bad)).toStrictEqual({ ok: true, value: { ...START, ai: AI } });
+      }
+      // never in the list of Gemini's
+      expect(asStartOptions({ ...START, ai: { ...AI, models: [{ model: AI.model, thinking: 'medium' }, { model: local.model, thinking: 'medium' }] } }, 'my-synth').ok).toBe(false);
+    });
     it('several models: the error names the entry and its field', () => {
       const first = { model: AI.model, thinking: 'medium' };
       const other = { model: 'gemini-helium', thinking: 'medium' };

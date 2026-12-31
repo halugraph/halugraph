@@ -53,7 +53,8 @@
  * Helium, the default, and Gemini 4 Carbon; everyone, $5 a day): the broker runs in process against the strict fake Gemini, whose reply says "halugraph-cloud dev: this is the fake Gemini — no model was asked."
  * (`DEV_GEMINI_TEXT`; the banner's `AI:` line) — never a real Google call or key: dev refuses to start when
  * `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` is set in its environment (`geminiKeyEnvProblem`,
- * which the harness checks too). In a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI.
+ * which the harness checks too). In a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI. `--local-model` also offers the
+ * local model (spec §13.17): the harness's fake model server, which says `DEV_LOCAL_TEXT` — never a real model server.
  *
  * The gateway serves the project UI and the dashboard from this installation's `dist/ui` and `dist/dashboard`
  * (`npm run build`). Ctrl+C stops everything it started (workspaces, project servers).
@@ -65,7 +66,7 @@ import { isPasswordUserId } from './auth/passwords';
 import { addBatch, hashCdKey, newCdKey, nextBatchId, updateSignup } from './auth/signupStore';
 import { readBrandPack } from './brandPack';
 import { publishConfig, signupConfig } from './config';
-import type { AiConfig, CloudConfig } from './contracts';
+import type { AiConfig, AiLocalConfig, CloudConfig } from './contracts';
 import type { HarnessTemplate } from './testing/harness';
 import { appRoot as defaultAppRoot } from './entry';
 import { formatCdKey } from '../shared/cdKey';
@@ -74,6 +75,9 @@ import { geminiDisplayName } from '../shared/halugraphAi';
 
 /** *(halugraph AI, spec §13.17)* What the fake Gemini of `halugraph-cloud dev` answers to every request. */
 export const DEV_GEMINI_TEXT = 'halugraph-cloud dev: this is the fake Gemini — no model was asked.';
+
+/** *(the local model)* What the fake model server of `--local-model` answers. */
+export const DEV_LOCAL_TEXT = 'halugraph-cloud dev: this is the fake local model — no model was asked.';
 
 /** *(halugraph AI)* Variables that may carry a Gemini key: their presence refuses `halugraph-cloud dev` and the harness. */
 export const GEMINI_KEY_ENV_NAMES: readonly string[] = Object.freeze(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY']);
@@ -162,6 +166,8 @@ export interface DevHarnessOptions {
   ai?: AiConfig;
   /** *(halugraph AI)* The fake Gemini's reply: `DEV_GEMINI_TEXT`. */
   geminiReply?: { chunks: string[] };
+  /** *(the local model)* The fake model server's reply: `DEV_LOCAL_TEXT`. */
+  localReply?: { chunks: string[] };
 }
 
 export interface DevHarness {
@@ -239,6 +245,7 @@ export interface DevDeps {
 
 export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
                            [--og-dir <dir>] [--downloads-dir <dir>] [--signup] [--brand <dir>] [--fake-agents]
+                           [--local-model]
 
 Cloud mode on this machine for trying it out: a gateway with the process backend on
 http://hlg.localhost:<port>/ and a fake GitHub (or, with --auth password, password
@@ -260,6 +267,7 @@ sign-in) — development only (no isolation).
                     after a change to the pack, start again
   --fake-agents     workspaces find only the fake claude / codex / opencode of e2e/fake-agents, for
                     npm run assistant:try -- <url> --talk (from a source checkout)
+  --local-model     halugraph AI also offers a local model: a fake model server, no real one
   -h, --help        this text`;
 
 /** What makes a workspace use the fake agents of a source checkout, whatever is installed on this machine. */
@@ -268,7 +276,7 @@ export function fakeAgentsEnv(root: string, path: string | undefined): Record<st
   return { HALUGRAPH_AGENT_PATH: dir, PATH: [dir, ...(path ? [path] : [])].join(delimiter), HLG_FAKE_NODE: process.execPath, HLG_FAKE_TALKS: '1' };
 }
 
-type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null; downloadsDir: string | null; signup: boolean; brandDir: string | null; fakeAgents: boolean };
+type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null; downloadsDir: string | null; signup: boolean; brandDir: string | null; fakeAgents: boolean; localModel: boolean };
 
 function parseArgs(argv: readonly string[]): Parsed | string {
   let port: number | null = null;
@@ -280,6 +288,7 @@ function parseArgs(argv: readonly string[]): Parsed | string {
   let signup = false;
   let brandDir: string | null = null;
   let fakeAgents = false;
+  let localModel = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -310,11 +319,12 @@ function parseArgs(argv: readonly string[]): Parsed | string {
     } else if (a === '--preview-same-site') previewSameSite = true;
     else if (a === '--signup') signup = true;
     else if (a === '--fake-agents') fakeAgents = true;
+    else if (a === '--local-model') localModel = true;
     else if (a.startsWith('-')) return `unknown option ${a}`;
     else return `unexpected argument ${a}`;
   }
   if (signup && auth !== 'password') return '--signup needs --auth password (with GitHub there is no sign-up)';
-  return { help: false, port, dataDir, auth, previewSameSite, ogDir, downloadsDir, signup, brandDir, fakeAgents };
+  return { help: false, port, dataDir, auth, previewSameSite, ogDir, downloadsDir, signup, brandDir, fakeAgents, localModel };
 }
 
 function waitForSignal(): Promise<void> {
@@ -343,7 +353,7 @@ async function devCdKeys(dataDir: string): Promise<string[]> {
   return keys.map(formatCdKey);
 }
 
-async function importHarness(): Promise<{ startCloudHarness: (o: DevHarnessOptions) => Promise<DevHarness>; harnessAiModels: () => AiConfig }> {
+async function importHarness(): Promise<{ startCloudHarness: (o: DevHarnessOptions) => Promise<DevHarness>; harnessAiModels: (over?: Partial<AiConfig>) => AiConfig; HARNESS_AI_LOCAL: AiLocalConfig }> {
   return (await import('./testing/harness')) as unknown as Awaited<ReturnType<typeof importHarness>>;
 }
 
@@ -441,6 +451,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     ...(parsed.fakeAgents ? { workspaceEnv: fakeAgentsEnv(root, (deps.env ?? process.env).PATH) } : {}),
     // (halugraph AI, spec §13.17) the fake Gemini says what it is; the models (`ai`) come with the harness, below
     geminiReply: { chunks: [DEV_GEMINI_TEXT] },
+    ...(parsed.localModel ? { localReply: { chunks: [DEV_LOCAL_TEXT] } } : {}),
   };
   // (installers) the gateway's verdict on --downloads-dir is shown: a set it refuses (a test key not in
   // HALUGRAPH_UPDATE_KEYS, say) would otherwise only show as 404s for /install.sh and /_/download
@@ -457,7 +468,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   let harness: DevHarness;
   try {
     const mod = await importHarness();
-    options.ai = mod.harnessAiModels();
+    options.ai = mod.harnessAiModels(parsed.localModel ? { local: mod.HARNESS_AI_LOCAL } : {});
     harness = await (deps.startHarness ?? mod.startCloudHarness)(options);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -510,6 +521,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   const models = (options.ai?.models ?? []).map((m) => geminiDisplayName(m.model)).join(' or ');
   out(`  AI:       halugraph AI with the fake Gemini (it answers "this is the fake Gemini — no model was asked") — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI → ${models}`);
+  if (options.ai?.local) out(`  Local:    the local model "${options.ai.local.name}" is a fake model server too — the last one of the same list`);
   if (parsed.brandDir !== null) out(`  Brand:    ${brandName}, from ${parsed.brandDir} (start again after a change)`);
   out(`  MCP:      ${base}/_/mcp — try it: npm run assistant:try -- ${base}${passwordMode ? ` --password ${DEV_PASSWORD_USERS[1].password}` : ''}`);
   if (parsed.fakeAgents) out(`  Agents:   only the fake ones of e2e/fake-agents — a whole conversation: npm run assistant:try -- ${base} --talk${passwordMode ? ` --password ${DEV_PASSWORD_USERS[1].password}` : ''}`);

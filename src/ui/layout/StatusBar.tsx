@@ -63,8 +63,8 @@ import MarkChatUnreadOutlined from '@mui/icons-material/MarkChatUnreadOutlined';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { AgentCli, AgentPresence, StatusEntry } from '../../shared/types';
-import { AGENT_LABEL, HALUGRAPH_AI_STATUS_LABEL, agentTerminals, cliStatus, isAgentCli, launchPhase, terminalsOf } from '../launcher/model';
-import { chooseLauncherOption, opencodeOneClick, openAgentTerminal, startAgent, startOpenCodeOneClick, useAgentsAvailable, useLauncher, useLauncherChoice, useOffer, useOfferedChoices } from '../launcher/state';
+import { AGENT_LABEL, agentTerminals, cliStatus, isAgentCli, launchPhase, terminalsOf } from '../launcher/model';
+import { chooseLauncherOption, halugraphAiStatusLabel, opencodeOneClick, openAgentTerminal, startAgent, startOpenCodeOneClick, useAgentsAvailable, useLauncher, useLauncherChoice, useOffer, useOfferedChoices } from '../launcher/state';
 import { useNow } from '../panels/compiles/CompileStateChip';
 import { useHosted } from '../cloud/hosted';
 import { useCloudMe } from '../cloud/usage';
@@ -358,7 +358,7 @@ function StartAgentItem({ busy }: { busy: boolean }) {
           const Icon = MENU_ICON[id];
           // *(halugraph AI)* what one click would start
           const oneClick = id === 'opencode' ? opencodeOneClick() : null;
-          const label = oneClick && 'start' in oneClick && oneClick.start === 'halugraph' ? HALUGRAPH_AI_STATUS_LABEL : AGENT_LABEL[id];
+          const label = oneClick && 'start' in oneClick && oneClick.start === 'halugraph' ? halugraphAiStatusLabel() : AGENT_LABEL[id];
           const secondary = runningOf(id)
             ? 'Running in a terminal tab — show it'
             : status === 'checking'

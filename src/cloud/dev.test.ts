@@ -8,10 +8,10 @@ import { SAMPLE_PACK } from './testing/samplePack';
 import { findKey, hashCdKey, readSignup } from './auth/signupStore';
 import { signupConfig } from './config';
 import { removeTree } from '../server/testSpawn';
-import { DEV_AUTH_FILE, DEV_GEMINI_TEXT, DEV_PASSWORD_USERS, DEV_PUBLISH_DOMAIN, DEV_TEMPLATES, DEV_USERS, fileDataDirAuth, GEMINI_KEY_ENV_NAMES, geminiKeyEnvProblem, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
+import { DEV_AUTH_FILE, DEV_GEMINI_TEXT, DEV_LOCAL_TEXT, DEV_PASSWORD_USERS, DEV_PUBLISH_DOMAIN, DEV_TEMPLATES, DEV_USAGE, DEV_USERS, fileDataDirAuth, GEMINI_KEY_ENV_NAMES, geminiKeyEnvProblem, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
 import { ogHash, ogPng } from './gateway/serverTestKit';
 import type { AiConfig } from './contracts';
-import { harnessAiModels, type CloudHarnessOptions } from './testing/harness';
+import { HARNESS_AI_LOCAL, harnessAiModels, type CloudHarnessOptions } from './testing/harness';
 
 /**
  * Every option runDev hands the harness is one the real harness has (runDev imports it untyped): an option the harness
@@ -445,6 +445,20 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     expect(f.out.join('\n')).not.toMatch(/Halugraph AI/);
     f.stop();
     expect(await run).toBe(0);
+  });
+
+  it('(the local model) --local-model offers it, with a fake that says so; without the flag nothing of it', async () => {
+    for (const on of [true, false]) {
+      const f = fakeDeps();
+      const run = runDev(on ? ['--local-model'] : [], f.deps);
+      await vi.waitFor(() => expect(f.out.join('\n')).toContain('Stop:'));
+      expect((f.started[0].ai as AiConfig).local).toEqual(on ? HARNESS_AI_LOCAL : undefined);
+      expect(f.started[0].localReply).toEqual(on ? { chunks: [DEV_LOCAL_TEXT] } : undefined);
+      expect(f.out.some((l) => /^\s+Local:\s.*"Test 35B".*fake/.test(l))).toBe(on);
+      f.stop();
+      expect(await run).toBe(0);
+    }
+    expect(DEV_USAGE).toContain('--local-model');
   });
 
   it.each(GEMINI_KEY_ENV_NAMES.map((n) => [n]))('(halugraph AI) refuses to start with %s in its environment: exit 1, nothing started, the value never shown', async (name) => {

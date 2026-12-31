@@ -187,7 +187,7 @@ export const FOR_LIST: GuideEdits = {
 export const NO_SITE_AI: GuideEdits = {
   cloud: [
     [/^\* \*\*halugraph AI\*\* — where your site offers it[\s\S]*?(?=^\* )/m, ''],
-    [/OpenCode with `\/tmp\/halugraph-ai\/opencode --continue` if you used\s+halugraph AI, else `opencode --continue` \(with your own AI — without a model of your own, that is\s+OpenCode Zen's free trial model\)/, 'OpenCode with `opencode --continue`'],
+    [/OpenCode with `\/tmp\/halugraph-ai\/opencode --continue` if you used\s+halugraph AI \(where[^\n]*\), else `opencode --continue` \(with your own AI — without a model of your own, that is\s+OpenCode Zen's free trial model\)/, 'OpenCode with `opencode --continue`'],
     [/For OpenCode you can also use \*\*halugraph AI\*\*\s+\(\[below\]\(#halugraph-ai\)\), or your own provider:/, 'OpenCode needs a provider of your own:'],
     [/^## halugraph AI$[\s\S]*?(?=^## )/m, '## An AI the site pays for\n\nThis site has none: use an AI of your own.\n\n'],
     [/^\* halugraph AI requests pass through[\s\S]*?(?=^\* )/m, ''],
@@ -198,7 +198,7 @@ export const NO_SITE_AI: GuideEdits = {
 /** OpenCode is here for the site's AI only: it is a row of its own, not a choice below OpenCode. */
 export const NO_OPENCODE: GuideEdits = {
   cloud: [
-    [/OpenCode with `\/tmp\/halugraph-ai\/opencode --continue` if you used\s+halugraph AI, else `opencode --continue` \(with[\s\S]*?free trial model\)/, 'halugraph AI with `/tmp/halugraph-ai/opencode --continue`'],
+    [/OpenCode with `\/tmp\/halugraph-ai\/opencode --continue` if you used\s+halugraph AI( \(where[^\n]*\)), else `opencode --continue` \(with[\s\S]*?free trial model\)/, 'halugraph AI with `/tmp/halugraph-ai/opencode --continue`$1'],
     [/For OpenCode you can also use \*\*halugraph AI\*\*\s+\(\[below\]\(#halugraph-ai\)\), or your own provider:/, '**halugraph AI** needs no sign-in ([below](#halugraph-ai)).'],
     [/^\* \*\*OpenCode\*\* with your own AI needs a model provider of yours[\s\S]*?(?=^All of this works)/m, '\n'],
     [/choose \*\*OpenCode\*\*, then \*\*halugraph AI\*\* under \*\*Model for OpenCode\*\*, then \*\*Start\*\*/, 'choose **halugraph AI**, then **Start**'],

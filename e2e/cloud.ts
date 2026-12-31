@@ -66,7 +66,8 @@
  * real Google call or key) and the gateway process opens a control port on 127.0.0.1 to that fake (a random token in a
  * header), so a spec scripts its replies and reads what it received: `cloud.ai.script(reply)`, `cloud.ai.scriptCount`,
  * `cloud.ai.requests()` (method, path, query, lower-case headers, parsed body, status; no raw bytes). `startCloud` fails
- * at once when `ai` was asked for and the gateway has no fake Gemini. `aiModels: true` offers two models. A user's `aiDailyUsd` becomes the ACL's
+ * at once when `ai` was asked for and the gateway has no fake Gemini. *(the local model)* `ai: { local: CLOUD_AI_LOCAL }` (with `aiModels` too) offers the
+ * local model, against the harness's fake model server: `cloud.ai.local` scripts and reads it and turns its computer off and on. `aiModels: true` offers two models. A user's `aiDailyUsd` becomes the ACL's
  * `ai_daily_usd` (a number or `default`). The fake `opencode` logs its halugraph AI steps next to its launches:
  * `cloud.fakeAgentAi()` lists them, `cloud.fakeAgentLaunches()` only the launches.
  *
@@ -89,6 +90,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPasswordSync } from '../src/cloud/auth/passwords';
 import type { AiConfig, CloudConfig } from '../src/cloud/contracts';
+import type { FakeLocalModel, FakeLocalReply, FakeLocalRequest } from '../src/cloud/testing/fakeLocalModel';
 import type { FakeGemini, FakeGeminiCountReply, FakeGeminiReply, FakeGeminiRequest } from '../src/cloud/testing/fakeGemini';
 import type { FakeGithub, FakeInstallation } from '../src/cloud/testing/fakeGithub';
 import type { CloudHarness, HarnessTemplate } from '../src/cloud/testing/harness';
@@ -377,6 +379,8 @@ export interface FakeAgentAiStep {
   status: number;
   /** What halugraph AI said, or the refusal's `error.message`. */
   text: string;
+  /** *(the local model)* The step went to it. */
+  local?: true;
   /** The refusal's ErrorInfo reason, e.g. `cloud-ai-budget-request`. */
   reason?: string;
 }
@@ -384,10 +388,26 @@ export interface FakeAgentAiStep {
 /** *(halugraph AI)* A request the fake Gemini received, as the control port lists it (no raw bytes). */
 export type CloudGeminiRequest = Omit<FakeGeminiRequest, 'raw' | 'at' | 'sentAt'>;
 
+/** *(the local model)* The harness's `HARNESS_AI_LOCAL`, which a spec cannot import itself (Playwright's loader refuses the harness's JSON imports). */
+export const CLOUD_AI_LOCAL = { model: 'test-35b', name: 'Test 35B', contextTokens: 524_288 } as const;
+
+/** *(the local model)* A request the fake model server received (no raw bytes). */
+export type CloudLocalRequest = Omit<FakeLocalRequest, 'raw'>;
+
+/** *(the local model, spec §13.17)* The harness's fake model server, from the test process. */
+export interface CloudAiLocal {
+  script(next: FakeLocalReply | FakeLocalReply[]): Promise<void>;
+  requests(): Promise<CloudLocalRequest[]>;
+  /** Its state from now on. The broker notices within about a second, a page when it asks `/me` again (the gateway keeps an answer 5 s). */
+  state(s: 'ready' | 'starting' | 'off'): Promise<void>;
+}
+
 /** *(halugraph AI, spec §13.17)* The harness's fake Gemini, from the test process (through the gateway process's control port). */
 export interface CloudAi {
   /** The fake's origin, `http://127.0.0.1:<port>` (the broker's upstream). */
   geminiUrl: string;
+  /** *(the local model)* null without `ai.local`. */
+  local: CloudAiLocal | null;
   /** The default stream's text (its three chunks joined): what halugraph AI "says" unless scripted. */
   defaultText: string;
   /** Queue replies for the next generate / stream requests (`FakeGemini.script`). */
@@ -442,7 +462,7 @@ interface ServeInfo {
   /** *(spec §13.13)* The gateway's `publish_domain`, null while publishing is off. */
   publishDomain: string | null;
   /** *(halugraph AI)* The control port of the harness's fake Gemini (`http://127.0.0.1:<port>`, its token, the fake's origin and text); null without one. */
-  aiControl: { url: string; token: string; geminiUrl: string; defaultText: string } | null;
+  aiControl: { url: string; token: string; geminiUrl: string; defaultText: string; local: boolean } | null;
 }
 
 /**
@@ -726,6 +746,13 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     ? {
         geminiUrl: aiControl.geminiUrl,
         defaultText: aiControl.defaultText,
+        local: aiControl.local
+          ? {
+              script: async (next) => void (await aiCall('POST', '/local/script', next)),
+              requests: async () => (await aiCall('GET', '/local/requests')) as CloudLocalRequest[],
+              state: async (s) => void (await aiCall('POST', '/local/state', { state: s })),
+            }
+          : null,
         script: async (next) => void (await aiCall('POST', '/script', next)),
         scriptCount: async (next) => void (await aiCall('POST', '/script-count', next)),
         requests: async () => (await aiCall('GET', '/requests')) as CloudGeminiRequest[],
@@ -1338,11 +1365,12 @@ async function serve(specFile: string): Promise<void> {
   }
   const h = harness;
   // (halugraph AI) the harness's fake Gemini, reachable from the test process through a control port on 127.0.0.1
-  const gemini = (h as unknown as { ai?: { gemini?: FakeGemini } | null }).ai?.gemini ?? null;
+  const fakes = (h as unknown as { ai?: { gemini?: FakeGemini; local?: FakeLocalModel | null } | null }).ai;
+  const gemini = fakes?.gemini ?? null;
   let aiControl: { server: http.Server; info: NonNullable<ServeInfo['aiControl']> } | null = null;
   if (gemini) {
     try {
-      aiControl = await startGeminiControl(gemini);
+      aiControl = await startGeminiControl(gemini, fakes?.local ?? null);
     } catch (e) {
       console.error(`halugraph-cloud e2e: the fake Gemini's control port did not start: ${(e as Error).message}`);
       await h.close().catch(() => undefined);
@@ -1395,9 +1423,9 @@ async function serve(specFile: string): Promise<void> {
  * *(halugraph AI)* The control port of the harness's fake Gemini (gateway process side): 127.0.0.1, an ephemeral port,
  * every request with the random token in `x-hlg-e2e-control` (else 403). `GET /` → `{queued}`; `GET /requests` → the
  * requests without raw bytes; `POST /script` / `POST /script-count` (JSON, ≤ 4 MiB) → the fake's `script` /
- * `scriptCount`, 204.
+ * `scriptCount`, 204. *(the local model)* `GET /local/requests`, `POST /local/script`, `POST /local/state` `{state}`: the fake model server's.
  */
-export async function startGeminiControl(gemini: FakeGemini): Promise<{ server: http.Server; info: NonNullable<ServeInfo['aiControl']> }> {
+export async function startGeminiControl(gemini: FakeGemini, local: FakeLocalModel | null = null): Promise<{ server: http.Server; info: NonNullable<ServeInfo['aiControl']> }> {
   const token = randomBytes(24).toString('base64url');
   const answer = (res: http.ServerResponse, status: number, body?: unknown) => {
     const text = body === undefined ? '' : JSON.stringify(body);
@@ -1421,6 +1449,12 @@ export async function startGeminiControl(gemini: FakeGemini): Promise<{ server: 
         if (req.method === 'GET' && path === '/requests') return answer(res, 200, gemini.requests.map(({ raw: _raw, at: _at, sentAt: _sentAt, ...rest }) => rest));
         if (req.method === 'POST' && path === '/script') return (gemini.script(body), answer(res, 204));
         if (req.method === 'POST' && path === '/script-count') return (gemini.scriptCount(body), answer(res, 204));
+        if (local && req.method === 'GET' && path === '/local/requests') return answer(res, 200, local.requests.map(({ raw: _raw, ...rest }) => rest));
+        if (local && req.method === 'POST' && path === '/local/script') return (local.script(body), answer(res, 204));
+        if (local && req.method === 'POST' && path === '/local/state') {
+          local.ready = body.state === 'starting' ? 'loading' : 'ready';
+          return void local.power(body.state !== 'off').then(() => answer(res, 204), (e: Error) => answer(res, 500, { error: e.message }));
+        }
         answer(res, 404, { error: `no route ${req.method} ${path}` });
       } catch (e) {
         answer(res, 400, { error: (e as Error).message });
@@ -1433,7 +1467,7 @@ export async function startGeminiControl(gemini: FakeGemini): Promise<{ server: 
   });
   server.unref();
   const port = (server.address() as { port: number }).port;
-  return { server, info: { url: `http://127.0.0.1:${port}`, token, geminiUrl: gemini.url, defaultText: gemini.defaultText } };
+  return { server, info: { url: `http://127.0.0.1:${port}`, token, geminiUrl: gemini.url, defaultText: gemini.defaultText, local: local !== null } };
 }
 
 if (process.argv[2] === 'serve' && process.argv[1] && resolve(process.argv[1]) === SELF) {

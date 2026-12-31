@@ -16,7 +16,7 @@
  * client that goes away turns the model off for everybody; a probe without an answer in time is asked again before it counts. `state()` and `userAnswer` give the last known one and never wait.
  */
 import http from 'node:http';
-import { AI_LOCAL_MAX_OUTPUT_TOKENS, aiLocalModelId, aiTooBigText, RETRIED_TAIL } from '../../shared/halugraphAi';
+import { AI_LOCAL_MAX_OUTPUT_TOKENS, aiLocalModelId, RETRIED_TAIL } from '../../shared/halugraphAi';
 import { aiLocalFor } from '../aiAccess';
 import { aiKeyMatches, aiLocalMarker } from '../aiKey';
 import { createRateLimiter } from '../auth/rateLimit';
@@ -76,12 +76,13 @@ const TAIL_BYTES = 32;
 /** The refusals that name the model. The others are the broker's and `chatBody.ts`'s own. */
 export function aiLocalTexts(name: string) {
   return {
-    off: `${name} cannot be reached right now: the computer it runs on may be off. Choose another model with /models.`,
+    off: `${name} cannot be reached right now: the computer it runs on may be off. Wait until it is back, or start a Gemini model in the Agent panel.`,
     notAllowed: `${name} is not available to your account.`,
     busy: `${name} is busy. ${RETRIED_TAIL}.`,
     upstreamBusy: `${name} is not answering right now. ${RETRIED_TAIL}.`,
     invalid: `${name} did not accept this request.`,
     tooLong: `This session is longer than ${name} takes.`,
+    tooBig: `This request is bigger than the ${AI_CHAT_LIMITS.bytes / MIB} MiB ${name} takes.`,
   };
 }
 
@@ -256,7 +257,7 @@ export function createAiLocal(o: { ai: AiConfig; local: AiLocalConfig; socket: s
     const no = stateRefusal(true);
     if (no) return refuse(no);
     const length = req.headers['content-length'] === undefined ? null : Number(req.headers['content-length']);
-    if (length !== null && !(length <= AI_CHAT_LIMITS.bytes)) return refuse({ status: 413, code: 'too-big', message: aiTooBigText(AI_CHAT_LIMITS.bytes), close: true });
+    if (length !== null && !(length <= AI_CHAT_LIMITS.bytes)) return refuse({ status: 413, code: 'too-big', message: texts.tooBig, close: true });
     if ((slots.get(userId) ?? 0) >= AI_LOCAL_SLOTS.user || total(slots) >= AI_LOCAL_SLOTS.total) return refuse(busy(10, true));
     const expected = length ?? AI_CHAT_LIMITS.bytes;
     const rate = limiter.take('ai-bytes', String(userId), expected / MIB);
@@ -297,7 +298,7 @@ export function createAiLocal(o: { ai: AiConfig; local: AiLocalConfig; socket: s
     };
     const got = await readBody(ctx.req, length, AI_CHAT_LIMITS.bytes, deadline, inPieces);
     if (!got.ok) {
-      if (got.why === 'too-big') refuse({ status: 413, code: 'too-big', message: aiTooBigText(AI_CHAT_LIMITS.bytes), close: true });
+      if (got.why === 'too-big') refuse({ status: 413, code: 'too-big', message: texts.tooBig, close: true });
       else if (got.why === 'slow') refuse({ status: 408, code: 'busy', message: texts.busy, close: true });
       else if (got.why === 'busy') refuse({ status: 400, code: 'request', message: AI_BROKER_TEXTS.pieces, close: true });
       return null;

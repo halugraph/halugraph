@@ -19,13 +19,15 @@
  * **Your own AI** (`AiChoice`; preselected by `aiPreselection`, remembered per project at Start under
  * `halugraph.launcher.ai.v1`, `loadAiChoice` / `saveAiChoice`). One-click starts go through `opencodeQuickChoice`: they
  * start halugraph AI only when it is the remembered choice and offered now. Its automatic start is `autoStart.ts`. `aiStoppedOf` says when halugraph AI
- * stopped a running OpenCode. Where the site lists several Gemini models the user also chooses one (`aiModelsOffered`, `loadAiModel`). The texts (`HALUGRAPH_AI_NOTE`, …) are pinned here; budget and refusal texts come
+ * stopped a running OpenCode. Where the site lists several Gemini models the user also chooses one (`aiModelsOffered`, `loadAiModel`).
+ * *(the local model)* Where the gateway says `me.ai.local`, that model stands last beside them (`aiModelsChosen`): never preselected, remembered
+ * apart (`loadAiLocal`), and never exchanged for a Gemini model or the other way round without the user's choice. The texts (`HALUGRAPH_AI_NOTE`, …) are pinned here; budget and refusal texts come
  * from `src/shared/halugraphAi.ts`. "halugraph AI" is always written with a lower-case "halugraph".
  */
 import { AGENT_LABEL, BRAND, mayName, say } from '../brand';
 import { OFFERED_META, type AgentFilesInfo } from '../../shared/api';
-import type { CloudAiInfo, CloudAiModel, CloudMeResponse } from '../../shared/cloudApi';
-import { formatUsd, geminiDisplayName, isAiModel, isAiModelList } from '../../shared/halugraphAi';
+import type { CloudAiInfo, CloudAiLocal, CloudAiModel, CloudMeResponse } from '../../shared/cloudApi';
+import { formatUsd, geminiDisplayName, isAiLocalModel, isAiLocalNamed, isAiModel, isAiModelList, type AiRefusalCode } from '../../shared/halugraphAi';
 import { OFFERED_AI_NAMES, parseOffer, type AgentOffer, type OfferedAi } from '../../shared/offeredAgents';
 import { escapeSitePath } from '../../shared/sitePaths';
 import type { AgentCli, AgentCliInfo, AgentPresence, TerminalAvailability, TerminalInfo } from '../../shared/types';
@@ -194,8 +196,8 @@ export function parseAgentsAvailable(body: unknown): AgentCliInfo[] {
     // *(halugraph AI)* the capability (the model, a Gemini model name, and the list where the site has one) and the model / sign-in hint
     const ai = r.halugraphAi;
     if (typeof ai === 'object' && ai !== null && !Array.isArray(ai) && isAiModel((ai as { model?: unknown }).model)) {
-      const { model, models } = ai as { model: string; models?: unknown };
-      info.halugraphAi = { model, ...(isAiModelList(models, model) ? { models } : {}) };
+      const { model, models, local } = ai as { model: string; models?: unknown; local?: unknown };
+      info.halugraphAi = { model, ...(isAiModelList(models, model) ? { models } : {}), ...(isAiLocalNamed(local) ? { local: { model: local.model, name: local.name } } : {}) };
     }
     if (typeof r.modelHint === 'string') info.modelHint = r.modelHint;
     byId.set(r.id, info);
@@ -425,6 +427,9 @@ export const AI_SWITCHED_TEXT = 'Compile again once your own AI is connected.';
 /** The status bar's OpenCode entry when one click would start halugraph AI. */
 export const HALUGRAPH_AI_STATUS_LABEL = mayName('opencode') ? `OpenCode (${BRAND.aiName})` : BRAND.aiName;
 
+/** *(the local model)* The same when it would start that one. */
+export const halugraphAiLocalStatusLabel = (name: string) => (mayName('opencode') ? `OpenCode (${BRAND.aiName}, ${name})` : `${BRAND.aiName} (${name})`);
+
 /** The site the page runs on ("halugraph.com"), named by halugraph AI's texts: the page's own host, never the workspace's word. */
 export function halugraphAiSite(): string {
   return BRAND.site ?? (typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'halugraph.com');
@@ -434,15 +439,26 @@ export function halugraphAiSite(): string {
  * The note under Start and in the progress while halugraph AI is chosen (`**…**` renders bold): the model, who
  * pays, the budget, and what goes where. `site` is the page's host ("halugraph.com"), `budgetMicroUsd` this user's.
  * `choice`: only where there are several models, whose choice this one is. Google keeps cached parts of a session for hours since
- * its Gemini 4 models; an older model alone does not have that sentence.
+ * its Gemini 4 models; an older model alone does not have that sentence. `local`: the name of the site's local model, if it has one.
  */
-export function HALUGRAPH_AI_NOTE(site: string, model: string, budgetMicroUsd: number, choice?: 'yours' | 'default'): string {
+export function HALUGRAPH_AI_NOTE(site: string, model: string, budgetMicroUsd: number, choice?: 'yours' | 'default', local?: string): string {
   const whose = choice ? ` (${choice === 'yours' ? 'your choice' : 'the default'}; \`/models\` switches)` : '';
   const cached = choice || !/^gemini-[1-3][.-]/.test(model) ? 'Google may also keep parts of a session for up to 12 hours, so that repeated steps cost less. ' : '';
   return (
     `**${BRAND.aiName}** is ${geminiDisplayName(model)}${whose} on Google's Gemini API, paid for by ${site}: up to ${formatUsd(budgetMicroUsd)} a day for you, reset at 00:00 UTC. ` +
     `Everything ${mayName('opencode') ? 'OpenCode' : 'it'} works with — your messages, the files it reads, the output of its commands — goes through ${site} to Google, which keeps it for a limited time to detect abuse and does not use it to improve its products. ${cached}` +
-    `${site} records how much you used, not what you sent.`
+    `${site} records how much you used, not what you sent.` +
+    (local === undefined ? '' : ` A session started with Gemini goes on sending its titles to Google, also after a switch to ${local} with \`/models\`: to keep a session off Google, start it with ${local}.`)
+  );
+}
+
+/** The same while the local model `name` is chosen. */
+export function HALUGRAPH_AI_LOCAL_NOTE(site: string, name: string): string {
+  return (
+    `**${name}** runs on a computer of whoever runs ${site}, not at Google. ` +
+    `Everything ${mayName('opencode') ? 'OpenCode' : 'it'} works with — your messages, the files it reads, the output of its commands — goes through ${site} to that computer, which keeps it in memory for a while so that the next step is faster. ` +
+    'It is free and uses none of your budget. It is a smaller model than Gemini, a long session can take minutes before the first word, and the computer may be off. ' +
+    'Nothing of a session started with it goes to Google: `/models` has no Gemini model there, and changing to Gemini takes a new start.'
   );
 }
 
@@ -611,6 +627,84 @@ export function forgetAiModels(storage: Pick<Storage, 'removeItem'> | null = def
   }
 }
 
+// ---------------------------------------------------------------------------
+// *(the local model, spec §13.17)* A model that is not at Google, beside Gemini's. Which of the two sides a session starts on is always
+// the user's own choice: nothing here ever puts one in the other's place.
+// ---------------------------------------------------------------------------
+
+/** The group's name where it does not hold Gemini models alone. */
+export const AI_MODEL_LABEL = 'Model';
+/** Under the group: a switch takes the session along. */
+export const AI_MODELS_LOCAL_CAPTION = `${AI_MODELS_CAPTION} The whole session so far goes along.`;
+/** The same while the local model is chosen: what starts with it stays with it. */
+export const AI_LOCAL_CAPTION = `A session started with this model stays with it: /models has no Gemini model ${mayName('opencode') ? 'there' : 'in its terminal'}.`;
+/** The local model chosen for the project is not the site's any more. */
+export const AI_LOCAL_GONE = 'The model you used here, which was not at Google, is no longer offered. Choose another one.';
+
+export interface AiLocalOption extends Pick<CloudAiLocal, 'model' | 'name' | 'state'> {
+  /** This workspace has it too; else it was started before the site did. */
+  here: boolean;
+}
+
+/** `workspace`: `halugraphAiOf`. */
+export function aiLocalOffered(ai: Pick<CloudAiInfo, 'local'>, workspace: AgentCliInfo['halugraphAi'] | null): AiLocalOption | null {
+  if (!ai.local) return null;
+  const { model, name, state } = ai.local;
+  return { model, name, state, here: workspace?.local?.model === model };
+}
+
+/** Why it cannot start now; null: it can. */
+export function aiLocalStuck(l: AiLocalOption): string | null {
+  if (l.state === 'ready') return l.here ? null : `${l.name}: restart your workspace to get it`;
+  const why = l.state === 'starting' ? `${l.name} is starting. That can take a few minutes.` : `${l.name} cannot be reached right now: the computer it runs on may be off.`;
+  return l.here ? why : `${why} Your workspace also needs a restart to get it, best once it is ready.`;
+}
+
+/** Its second line: where it runs, and first what keeps it from starting. */
+export function aiLocalLine(l: AiLocalOption, site: string): string {
+  const where = `not at Google, on a computer of whoever runs ${site}`;
+  const stuck = l.state === 'starting' ? 'is starting' : l.state === 'off' ? 'not reachable right now' : l.here ? null : 'restart your workspace to get it';
+  return stuck === null ? `${where} · free · slower in long sessions` : `${stuck} · ${where}`;
+}
+
+/** The halugraph AI option's second line while the local model is chosen. */
+export const HALUGRAPH_AI_LOCAL_SECONDARY = (name: string) => `${name}, not at Google · free`;
+
+export interface AiModelsChosen extends AiModelsOffered {
+  /** null: the site has none. */
+  local: AiLocalOption | null;
+  /** Which side the user chose; `gone`: a local model that is no longer offered, so nothing starts before the user chose again. */
+  chosen: 'gemini' | 'local' | 'gone';
+  /** The group is there: also where only one model is left of the two sides, so that the user can choose it. */
+  mixed: boolean;
+  /** The Gemini model it starts with; null: none that this workspace has, or `chosen` is not `gemini`. */
+  model: AiModelOption | null;
+  /** The model a start has to name. */
+  id: string | undefined;
+}
+
+/** What a project can start and what is chosen: `pick` in this page, else the remembered local model, else the remembered Gemini model, else the default. */
+export function aiModelsChosen(ai: CloudAiInfo, workspace: AgentCliInfo['halugraphAi'] | null, o: { pick?: string; local: string | null; model: string | null }): AiModelsChosen {
+  const offered = { ...aiModelsOffered(ai, workspace), local: aiLocalOffered(ai, workspace) };
+  const wanted = o.pick ?? o.local;
+  const mixed = offered.local !== null || o.local !== null || isAiLocalModel(o.pick);
+  if (isAiLocalModel(wanted)) return { ...offered, mixed, chosen: offered.local?.model === wanted ? 'local' : 'gone', model: null, id: offered.local?.model === wanted ? wanted : undefined };
+  const model = pickAiModel(offered.models, o.pick, o.model);
+  return { ...offered, mixed, chosen: 'gemini', model, id: model?.model };
+}
+
+/** localStorage key of the chosen local model: `[root, 'local-…']` pairs, saved at Start; a start with Gemini forgets it. */
+export const AI_LOCAL_KEY = 'halugraph.launcher.aiLocal.v1';
+
+export function loadAiLocal(root: string | undefined, storage: StorageLike | null = defaultStorage()): string | null {
+  return loadPair(storage, AI_LOCAL_KEY, isAiLocalModel, root);
+}
+
+/** null forgets it. */
+export function saveAiLocal(root: string | undefined, model: string | null, storage: StorageLike | null = defaultStorage()): void {
+  savePair(storage, AI_LOCAL_KEY, isAiLocalModel, root, model);
+}
+
 /** What halugraph AI's refusal stopped: the key of what was shown, the code and text, the terminal it stopped. */
 export interface AiStopped {
   /** `problem:<code>` or `error:<at>` — shown (and dismissed) once. */
@@ -618,6 +712,25 @@ export interface AiStopped {
   code: string;
   text: string;
   terminalId: string;
+  /** *(the local model)* It was the local model's refusal. */
+  local?: true;
+  /**
+   * *(the local model)* Whose refusal it was, by name, where the terminal may be on the other side: it was started with Gemini, and
+   * `/models` may have switched it since, which nobody tells the page. Absent: the agent in that terminal was stopped.
+   */
+  side?: string;
+}
+
+/** *(the local model)* "Agent stopped" is said only where it is sure. */
+export const aiStoppedTitle = (s: AiStopped) => (s.side === undefined ? AI_STOPPED_TITLE : `${s.side} stopped`);
+
+/** *(the local model)* Refusals of Gemini that say nothing against the local model. Not `too-big`, `key`, `not-allowed` or `request`: those it would answer the same way. */
+const GEMINI_ALONE: ReadonlySet<string> = new Set<AiRefusalCode>(['budget-user', 'budget-total', 'budget-request', 'off', 'upstream-quota', 'upstream-refused', 'upstream-rate', 'upstream-busy']);
+
+/** *(the local model)* The notice's second sentence: what the refusal means for the terminal; null: nothing to add. */
+export function aiStoppedHint(s: AiStopped, local: AiLocalOption | null | undefined): string | null {
+  if (s.local) return s.side === undefined ? null : 'It matters here only if you switched to it with /models.';
+  return local && GEMINI_ALONE.has(s.code) && aiLocalStuck(local) === null ? `${local.name} still works: type /models in its terminal, if you have not switched to it already.` : null;
 }
 
 /** What the user dismissed: the newest `lastError.at` and the problem code (cleared once the problem is gone). */
@@ -631,18 +744,31 @@ export interface AiStoppedDismissed {
  * (the newest one counts): `me.ai.problem` (unless that problem was dismissed), else a `lastError` newer than that
  * terminal's start and than the last dismissed one. Times are compared as instants; one that does not parse never
  * shows.
+ *
+ * *(the local model)* A terminal started with it stays with it, so its own `lastError` stops it, never Google's `problem` or error; that
+ * comes first. One started with Gemini may have been switched: Google's `problem` and error count, and, while no terminal here was started
+ * with the local model, the local one's error if it is newer; `side` then says whose it was.
  */
 export function aiStoppedOf(ai: CloudAiInfo | null | undefined, terminals: readonly TerminalInfo[] | undefined, dismissed: AiStoppedDismissed): AiStopped | null {
   if (!ai) return null;
-  const terminal = agentTerminals(terminals, 'opencode').find((t) => t.running && t.ai === 'halugraph');
-  if (!terminal) return null;
-  if (ai.problem && dismissed.problem !== ai.problem.code) return { key: `problem:${ai.problem.code}`, code: ai.problem.code, text: ai.problem.text, terminalId: terminal.id };
-  const e = ai.lastError;
-  if (!e) return null;
-  const at = Date.parse(e.at);
-  if (!(at > Date.parse(terminal.createdAt))) return null;
-  if (dismissed.errorAt !== null && !(at > Date.parse(dismissed.errorAt))) return null;
-  return { key: `error:${e.at}`, code: e.code, text: e.text, terminalId: terminal.id };
+  const running = agentTerminals(terminals, 'opencode').filter((t) => t.running && t.ai === 'halugraph');
+  const onLocal = running.find((t) => isAiLocalModel(t.aiModel));
+  const onGemini = running.find((t) => !isAiLocalModel(t.aiModel));
+  const own = ai.local?.lastError;
+  const errorOf = (e: CloudAiInfo['lastError'], terminal: TerminalInfo): AiStopped | null => {
+    const at = Date.parse(e?.at ?? '');
+    if (!e || !(at > Date.parse(terminal.createdAt))) return null;
+    if (dismissed.errorAt !== null && !(at > Date.parse(dismissed.errorAt))) return null;
+    return { key: `error:${e.at}`, code: e.code, text: e.text, terminalId: terminal.id };
+  };
+  const stopped = onLocal ? errorOf(own, onLocal) : null;
+  if (stopped) return { ...stopped, local: true };
+  if (!onGemini) return null;
+  const google = ai.local ? { side: 'Gemini' } : {};
+  if (ai.problem && dismissed.problem !== ai.problem.code) return { key: `problem:${ai.problem.code}`, code: ai.problem.code, text: ai.problem.text, terminalId: onGemini.id, ...google };
+  const switched = !onLocal && own !== undefined && (ai.lastError === undefined || Date.parse(own.at) > Date.parse(ai.lastError.at));
+  const e = errorOf(switched ? own : ai.lastError, onGemini);
+  return e && { ...e, ...(switched ? { local: true, side: ai.local!.name } : google) };
 }
 
 // ---------------------------------------------------------------------------
@@ -680,7 +806,7 @@ export interface LaunchPending {
    * `HALUGRAPH_AI_NOTE` (never `OPENCODE_TYPE_PROMPT` / `OPENCODE_MODEL_NOTE`: the launcher brings the model).
    */
   ai?: 'halugraph';
-  /** *(halugraph AI)* The Gemini model it starts with; Try again keeps it. */
+  /** *(halugraph AI)* The model it starts with, Gemini's or the local one; Try again keeps it. */
   aiModel?: string;
   /** ms (browser clock). */
   startedAt: number;

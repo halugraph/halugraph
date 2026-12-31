@@ -531,7 +531,7 @@ export function newTerminal(opts: { shell?: TerminalShellKind; nextTo?: string }
   );
 }
 
-/** *(halugraph AI)* A start with halugraph AI; `model`: the Gemini model, only for a workspace that lists several. */
+/** *(halugraph AI)* A start with halugraph AI; `model`: the Gemini model, only for a workspace that lists several, or the local model, always (without a name Gemini starts). */
 export interface HalugraphAiStart {
   model?: string;
 }

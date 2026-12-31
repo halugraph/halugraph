@@ -22,7 +22,8 @@
  *   numbers for today with the user's budget, the next 00:00 UTC, its `problem` and `lastError`; asked with a 1 s
  *   timeout and cached 5 s per user and budget. A broker that does not answer (or refuses, or answers nonsense) gives
  *   `problem: {code: 'off', text: AI_OFF_TEXT}` and zeros. Where cloud.yaml lists `models`: also the ones offered today
- *   (`meModels`), with what the broker says is blocked for this user.
+ *   (`meModels`), with what the broker says is blocked for this user. With
+ *   `ai.local`: also the local model and its last known state (`meLocal`), whatever Gemini's `problem` is.
  * * **overview** — the admin card (`adminOverview`, 2 s, cached 5 s) and the rows (`adminRow`, from the same overview:
  *   one call for the whole users table): `service: 'unreachable'` with the reason when the broker does not answer.
  *
@@ -38,9 +39,9 @@
  * Timers are unref'd. Library code: the clock is injected (no `Date.now`).
  */
 import net from 'node:net';
-import type { AdminAiOverview, AdminAiRow, AuditEntry, CloudAiInfo, CloudAiModel } from '../../shared/cloudApi';
-import { AI_OFF_TEXT, nextUtcMidnight, utcDay, type AiPrice, type AiThinking } from '../../shared/halugraphAi';
-import { aiBudgetFor, aiDefaultModel, aiOffered } from '../aiAccess';
+import type { AdminAiOverview, AdminAiRow, AuditEntry, CloudAiInfo, CloudAiLocal, CloudAiModel } from '../../shared/cloudApi';
+import { AI_LOCAL_MAX_OUTPUT_TOKENS, AI_OFF_TEXT, aiLocalModelId, nextUtcMidnight, utcDay, type AiPrice, type AiThinking } from '../../shared/halugraphAi';
+import { aiBudgetFor, aiDefaultModel, aiLocalFor, aiOffered } from '../aiAccess';
 import { aiKeyOf } from '../aiKey';
 import { siteAi } from '../brandAgents';
 import {
@@ -139,7 +140,8 @@ const startThinking = (t: AiThinking): AiStartOptions['thinking'] => (t === 'min
  * The project start options' `ai` (spec §13.17 Start options): whenever cloud.yaml has `ai:` — the same for every
  * user (the capability; who may use it is `/me`'s and the broker's business). `model`, `thinking` and `price` are those
  * of the default model of the UTC day of `nowMs`; `price` (OpenCode's own cost display; the broker meters) is absent when
- * no model has one. `models` (every offered one) only where cloud.yaml lists `models` and one is offered.
+ * no model has one. `models` (every offered one) only where cloud.yaml lists `models` and one is offered; `local` only with `ai.local`,
+ * whatever Gemini's prices are.
  */
 export function aiStartOptionsFor(ai: AiConfig | null | undefined, nowMs: number): AiStartOptions | undefined {
   if (!ai) return undefined;
@@ -147,6 +149,7 @@ export function aiStartOptionsFor(ai: AiConfig | null | undefined, nowMs: number
   const first = offered[0];
   const { model, thinking } = first?.config ?? ai;
   const out: AiStartOptions = { model, thinking: startThinking(thinking), contextTokens: ai.contextTokens, maxOutputTokens: ai.maxOutputTokens };
+  if (ai.local) out.local = { model: aiLocalModelId(ai.local.model), name: ai.local.name, contextTokens: ai.local.contextTokens, maxOutputTokens: AI_LOCAL_MAX_OUTPUT_TOKENS };
   if (!first) return out;
   out.price = startPrice(first.price);
   if (ai.models) out.models = offered.map(({ config: c, price }) => ({ model: c.model, thinking: c.thinking, price: startPrice(price), ...(c.note !== undefined ? { note: c.note } : {}) }));
@@ -167,6 +170,15 @@ export function meModels(ai: AiConfig, day: string, blocked: UserAnswer['blocked
     const factor = Math.max(inputPico(price) / inputPico(cheapest), price.outputPico / cheapest.outputPico);
     return { model: c.model, thinking: c.thinking, ...(c.note !== undefined ? { note: c.note } : {}), costFactor: Math.round(factor * 10) / 10, ...(by ? { blocked: by } : {}) };
   });
+}
+
+/**
+ * `/me`'s `ai.local` for a user with this budget: the configuration's model with the state the broker answered (`off` without an answer, or
+ * from a broker that does not know the model yet); undefined without `ai.local`.
+ */
+export function meLocal(ai: AiConfig, budgetMicroUsd: number, answer?: UserAnswer['local']): CloudAiLocal | undefined {
+  const local = aiLocalFor(ai, budgetMicroUsd);
+  return local ? { model: aiLocalModelId(local.model), name: local.name, state: answer?.state ?? 'off', ...(answer?.lastError ? { lastError: answer.lastError } : {}) } : undefined;
 }
 
 const RESULT_OF: Record<AiEvent['type'], AuditEntry['result']> = {
@@ -385,10 +397,14 @@ export function createAiClient(o: AiClientOptions): AiClient {
       const list = meModels(ai, day, blocked);
       return list ? { models: list } : {};
     };
+    const local = (answer?: UserAnswer['local']) => {
+      const l = meLocal(ai, budget, answer);
+      return l ? { local: l } : {};
+    };
     const base = { model: aiDefaultModel(ai, day), budgetMicroUsd: budget, resetsAt: new Date(nextUtcMidnight(now)).toISOString() };
     const info = call('user', { verb: 'user', userId: user.id, budgetMicroUsd: budget }, t.userTimeoutMs).then(
-      (a): CloudAiInfo => ({ ...base, ...models(a.blocked), usedMicroUsd: a.usedMicroUsd, ...(a.problem ? { problem: a.problem } : {}), ...(a.lastError ? { lastError: a.lastError } : {}) }),
-      (): CloudAiInfo => ({ ...base, ...models(), usedMicroUsd: 0, problem: { code: 'off', text: siteRefusalText(names, 'off', AI_OFF_TEXT) } }),
+      (a): CloudAiInfo => ({ ...base, ...models(a.blocked), usedMicroUsd: a.usedMicroUsd, ...(a.problem ? { problem: a.problem } : {}), ...(a.lastError ? { lastError: a.lastError } : {}), ...local(a.local) }),
+      (): CloudAiInfo => ({ ...base, ...models(), usedMicroUsd: 0, problem: { code: 'off', text: siteRefusalText(names, 'off', AI_OFF_TEXT) }, ...local() }),
     );
     userCache.set(key, { at: now, info });
     return info;

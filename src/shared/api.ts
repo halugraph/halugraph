@@ -834,8 +834,9 @@ export interface AgentLaunchRequest {
    */
   auto?: true;
   /**
-   * *(halugraph AI)* The Gemini model to start with, one of `AgentCliInfo.halugraphAi.models`; only with `ai`. Absent: the
-   * default.
+   * *(halugraph AI)* The model to start with, one of `AgentCliInfo.halugraphAi.models` or its `local.model`; only with `ai`. Absent: the
+   * default, always a Gemini model, so whoever wants the local one has to name it. One that this workspace does not offer → 409, never
+   * another in its place; the local one together with `auto` → 409 (`auto-start-refused`).
    */
   aiModel?: string;
 }

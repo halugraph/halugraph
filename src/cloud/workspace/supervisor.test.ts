@@ -1725,6 +1725,25 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(bad.status).toBe(400);
     });
 
+    it('a local model: a second provider in both files, its id and name for the project server; malformed: the start as without it', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      const root = await fakeProject('p1');
+      const local = { model: 'local-test-35b', name: 'Test 35B', contextTokens: 524_288, maxOutputTokens: 32_000 };
+      const files = () => ['opencode.json', 'opencode'].map((f) => fs.readFileSync(path.join(aiDir(), f), 'utf8'));
+      const begin = async (ai: object) => expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai } })).status).toBe(200);
+      const gemini = { model: AI_START.model, opencodeConfig: path.join(aiDir(), 'opencode.json'), launcher: path.join(aiDir(), 'opencode') };
+      await begin({ ...AI_START, local });
+      expect(JSON.parse(files()[0]).provider['halugraph-local']).toMatchObject({ options: { apiKey: `{file:${path.join(aiDir(), 'ai.key')}}` }, models: { 'local-test-35b': { limit: { context: 524_288, output: 32_000 } } } });
+      expect(files()[1]).toContain('--halugraph-model=local-test-35b)');
+      expect(specOf(root).ai).toEqual({ ...gemini, local: { model: local.model, name: local.name } });
+      await call('POST', '/control/projects/p1/stop');
+      await begin({ ...AI_START, local: { ...local, contextTokens: 0 } });
+      const without = files();
+      expect(without.join('')).not.toContain('local-test-35b');
+      expect(specOf(root).ai).toEqual(gemini);
+    });
+
     it('the same options again → nothing rewritten (mtimes kept); another model → rewritten; a removed key file is put back', async () => {
       await hostFolders();
       await start({ ai: aiOptions() });

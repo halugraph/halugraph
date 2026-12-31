@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { diskRefusal, usageLevel } from '../../shared/cloudNames';
-import { isAiModel, isAiModelList } from '../../shared/halugraphAi';
+import { isAiLocalNamed, isAiModel, isAiModelList } from '../../shared/halugraphAi';
 import { AlreadyRunningError, StartupError, startServer, type HostedStartOptions, type RunningServer, type StartOptions } from '../../server/server';
 import type { SupervisorDiskState } from '../contracts';
 import { readAgentFilesRecord, recordPulledAgentFiles, removeAgentFilesRecord } from './agentFiles';
@@ -131,7 +131,7 @@ export function createAgentCompileGate(o: AgentCompileGateOptions): () => Promis
 
 const isSpecPath = (f: unknown): f is string => typeof f === 'string' && path.isAbsolute(f) && f.length <= 4096 && !f.includes('\0');
 
-/** *(halugraph AI, spec §13.17 Start options)* The spec's `ai` → a fresh object with only its known fields, or the problem. */
+/** *(halugraph AI, spec §13.17 Start options)* The spec's `ai` → a fresh object with only its known fields (a malformed `local` is left out), or the problem. */
 function asProjectServerAi(v: unknown): ProjectServerAi | string {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return 'ai must be an object';
   const a = v as Record<string, unknown>;
@@ -143,6 +143,7 @@ function asProjectServerAi(v: unknown): ProjectServerAi | string {
     if (!isAiModelList(a.models, a.model)) return 'ai.models must be 1 to 4 different Gemini model ids, ai.model first';
     out.models = [...a.models];
   }
+  if (isAiLocalNamed(a.local)) out.local = { model: a.local.model, name: a.local.name };
   return out;
 }
 

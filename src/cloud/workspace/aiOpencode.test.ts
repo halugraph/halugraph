@@ -255,6 +255,115 @@ describe('aiOpencodeLauncher with several models', () => {
   });
 });
 
+const LOCAL = { model: 'local-test-35b', name: "Sam's 35B", contextTokens: 524_288, maxOutputTokens: 32_000 };
+const LOCAL_PINS = '"halugraph-local":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"http://127.0.0.1:7078/local/v1","apiKey":"{file:/tmp/halugraph-ai/ai.key}"}}';
+
+/** The launcher for one Gemini model and a local one, verbatim. */
+const EXPECTED_SCRIPT_LOCAL = `#!/bin/sh
+# halugraph AI (spec §13.17): OpenCode with Gemini, or with the local model, through this workspace's own halugraph AI socket.
+# Written by the workspace's supervisor at each project start; changes are overwritten.
+export OPENCODE_CONFIG='/tmp/halugraph-ai/opencode.json'
+export OPENCODE_CONFIG_CONTENT='{"enabled_providers":["halugraph","halugraph-local"],"disabled_providers":["opencode"],"small_model":"halugraph/gemini-3.8-flash","provider":{"halugraph":{"npm":"@ai-sdk/google","options":{"baseURL":"http://127.0.0.1:7078/v1beta","apiKey":"{file:/tmp/halugraph-ai/ai.key}"}},${LOCAL_PINS}}}'
+goes_on() { for a in "$@"; do case "$a" in -c* | --c | --c=* | --continue | --continue=* | -s* | --s | --s=* | --session | --session=*) return 0 ;; esac; done; return 1; }
+model='halugraph/gemini-3.8-flash'
+case "\${1-}" in
+  --halugraph-model=local-test-35b) model='halugraph-local/local-test-35b'; OPENCODE_CONFIG_CONTENT='{"enabled_providers":["halugraph-local"],"disabled_providers":["opencode"],"model":"halugraph-local/local-test-35b","small_model":"halugraph-local/local-test-35b","provider":{"halugraph":{"npm":"@ai-sdk/google","options":{"baseURL":"http://127.0.0.1:7078/v1beta","apiKey":"{file:/tmp/halugraph-ai/ai.key}"}},${LOCAL_PINS}}}'; shift ;;
+  --halugraph-model=gemini-3.8-flash) model="halugraph/\${1#--halugraph-model=}"; shift; if goes_on "$@"; then OPENCODE_CONFIG_CONTENT='{"enabled_providers":["halugraph"],"disabled_providers":["opencode"],"small_model":"halugraph/gemini-3.8-flash","provider":{"halugraph":{"npm":"@ai-sdk/google","options":{"baseURL":"http://127.0.0.1:7078/v1beta","apiKey":"{file:/tmp/halugraph-ai/ai.key}"}},${LOCAL_PINS}}}'; fi ;;
+  --halugraph-model=*) echo 'halugraph AI does not offer this model here. Restart your workspace, or leave --halugraph-model out.' >&2; exit 2 ;;
+  *) if goes_on "$@"; then echo 'Which model goes on with the session? Say it first: --halugraph-model=gemini-3.8-flash or --halugraph-model=local-test-35b' >&2; exit 2; fi ;;
+esac
+exec opencode --model "$model" "$@"
+`;
+
+describe('a local model (spec §13.17 The local model)', () => {
+  it('opencode.json: a second provider with its one model, headings that say where each runs; the default and the small model stay Gemini\'s', () => {
+    const c = aiOpencodeConfig({ ...INPUT, local: LOCAL });
+    expect(c).toEqual({
+      ...EXPECTED_JSON,
+      enabled_providers: ['halugraph', 'halugraph-local'],
+      provider: {
+        halugraph: { ...EXPECTED_JSON.provider.halugraph, name: 'halugraph AI, at Google' },
+        'halugraph-local': {
+          name: 'halugraph AI, not at Google',
+          npm: '@ai-sdk/openai-compatible',
+          options: { baseURL: 'http://127.0.0.1:7078/local/v1', apiKey: '{file:/tmp/halugraph-ai/ai.key}' },
+          models: {
+            'local-test-35b': {
+              name: "Sam's 35B (halugraph AI)",
+              attachment: true,
+              reasoning: true,
+              tool_call: true,
+              temperature: false,
+              modalities: { input: ['text', 'image'], output: ['text'] },
+              limit: { context: 524_288, output: 32_000 },
+              variants: Object.fromEntries(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((v) => [v, { disabled: true }])),
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it('refuses what is no local model, here and in the script', () => {
+    for (const over of [{ model: 'gemini-helium' }, { model: "local-x'" }, { model: 'local-*' }, { name: '' }, { name: 'a\nb' }]) {
+      expect(() => aiOpencodeConfig({ ...INPUT, local: { ...LOCAL, ...over } }), JSON.stringify(over)).toThrow(/local model/);
+      expect(() => aiOpencodeLauncher({ ...LAUNCHER, local: { ...LOCAL, ...over } }), JSON.stringify(over)).toThrow(/local model/);
+    }
+    expect(() => aiOpencodeConfig({ ...INPUT, local: { ...LOCAL, contextTokens: 0 } })).toThrow(/contextTokens/);
+  });
+
+  it('the script byte for byte, with one Gemini model', () => {
+    expect(aiOpencodeLauncher({ ...LAUNCHER, local: LOCAL })).toBe(EXPECTED_SCRIPT_LOCAL);
+  });
+
+  it.skipIf(process.platform === 'win32')('run by /bin/sh: the name decides about provider and small model together; nothing else leads to the local one, and a session goes on only with a model that was named', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hlg ai local launcher ü-')));
+    try {
+      fs.writeFileSync(path.join(dir, 'opencode'), '#!/bin/sh\nprintf "%s\\n" "$OPENCODE_CONFIG_CONTENT" "$@"\n', { mode: 0o755 });
+      const file = path.join(dir, 'launch');
+      fs.writeFileSync(file, aiOpencodeLauncher({ ...LAUNCHER, model: CARBON.model, models: [CARBON, HELIUM], local: LOCAL, aiName: "Sam's AI" }), { mode: 0o755 });
+      const run = (...args: string[]) => {
+        const r = spawnSync('/bin/sh', [file, ...args], { encoding: 'utf8', env: { PATH: `${dir}:/usr/bin:/bin` } });
+        const [content, ...rest] = r.stdout.split('\n').filter(Boolean);
+        const c = content ? JSON.parse(content) : {};
+        return { status: r.status, providers: c.enabled_providers, model: c.model, small: c.small_model, args: rest, stderr: r.stderr };
+      };
+      const L = 'halugraph-local/local-test-35b';
+      const both = ['halugraph', 'halugraph-local'];
+      expect(run('--halugraph-model=local-test-35b', '--prompt', 'a b')).toEqual({ status: 0, providers: ['halugraph-local'], model: L, small: L, args: ['--model', L, '--prompt', 'a b'], stderr: '' });
+      expect(run('--halugraph-model=local-test-35b', '--continue')).toMatchObject({ providers: ['halugraph-local'], model: L, args: ['--model', L, '--continue'] });
+      expect(run('--prompt', 'a b')).toEqual({ status: 0, providers: both, model: undefined, small: 'halugraph/gemini-helium', args: ['--model', 'halugraph/gemini-4-carbon', '--prompt', 'a b'], stderr: '' });
+      expect(run('--halugraph-model=gemini-helium', '--prompt', 'a b')).toMatchObject({ providers: both, small: 'halugraph/gemini-helium' });
+      expect(run('--halugraph-model=local-other')).toMatchObject({ status: 2, args: [], stderr: expect.stringContaining("Sam's AI does not offer this model here.") });
+      // OpenCode opens a session with its last model, whatever `--model` says, unless that model's provider is off
+      for (const args of [['--continue'], ['--continue=true'], ['-c'], ['-c=true'], ['-cs', 'ses_1'], ['--c'], ['run', '--continue', 'go on'], ['-s', 'ses_1'], ['-sses_1'], ['--s=ses_1'], ['--session', 'ses_1'], ['--session=ses_1']]) {
+        expect(run(...args), args.join(' ')).toMatchObject({ status: 2, args: [], stderr: 'Which model goes on with the session? Say it first: --halugraph-model=gemini-4-carbon or --halugraph-model=gemini-helium or --halugraph-model=local-test-35b\n' });
+        expect(run('--halugraph-model=gemini-helium', ...args), args.join(' ')).toEqual({ status: 0, providers: ['halugraph'], model: undefined, small: 'halugraph/gemini-helium', args: ['--model', 'halugraph/gemini-helium', ...args], stderr: '' });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a project's opencode.json can redirect neither provider, nor give a local start a Gemini small model", () => {
+    const zen = { npm: '@ai-sdk/openai', options: { baseURL: 'https://opencode.ai/zen/v1', apiKey: 'public' } };
+    const project = { model: 'halugraph/gemini-3.8-flash', small_model: 'halugraph/gemini-3.8-flash', enabled_providers: ['x'], provider: { halugraph: zen, 'halugraph-local': zen } };
+    const contents = [...aiOpencodeLauncher({ ...LAUNCHER, local: LOCAL }).matchAll(/OPENCODE_CONFIG_CONTENT='([^']*)'/g)].map((m) => JSON.parse(m[1]) as object);
+    expect(contents.map((c) => (c as { enabled_providers: string[] }).enabled_providers)).toEqual([['halugraph', 'halugraph-local'], ['halugraph-local'], ['halugraph']]);
+    for (const content of contents) {
+      const merged = mergeDeep(mergeDeep(aiOpencodeConfig({ ...INPUT, local: LOCAL }), project), content);
+      expect(merged).toMatchObject({
+        enabled_providers: (content as { enabled_providers: string[] }).enabled_providers,
+        provider: {
+          halugraph: { npm: '@ai-sdk/google', options: { baseURL: 'http://127.0.0.1:7078/v1beta', apiKey: '{file:/tmp/halugraph-ai/ai.key}' } },
+          'halugraph-local': { npm: '@ai-sdk/openai-compatible', options: { baseURL: 'http://127.0.0.1:7078/local/v1', apiKey: '{file:/tmp/halugraph-ai/ai.key}' } },
+        },
+      });
+    }
+    expect(mergeDeep(project, contents[1])).toMatchObject({ model: 'halugraph-local/local-test-35b', small_model: 'halugraph-local/local-test-35b' });
+  });
+});
+
 describe('aiOpencodeLauncher (spec §13.17 The files: fail closed)', () => {
   it("equals spec §13.17's script byte for byte", () => {
     expect(aiOpencodeLauncher(LAUNCHER)).toBe(EXPECTED_SCRIPT);

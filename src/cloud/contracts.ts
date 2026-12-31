@@ -780,6 +780,11 @@ export interface AiStartOptions {
   price?: { input: number; output: number; cachedInput: number };
   /** Every model offered today, the default first, each with its real level. An older supervisor drops this field. */
   models?: { model: string; thinking: AiThinking; price?: { input: number; output: number; cachedInput: number }; note?: string }[];
+  /**
+   * *(the local model)* Only with `ai.local`; `model` is its id (`local-…`). A field of its own, because a running older supervisor drops an
+   * unknown field and refuses a start whose `models` name anything but Gemini's. A malformed one is dropped, never a refused start.
+   */
+  local?: { model: string; name: string; contextTokens: number; maxOutputTokens: number };
 }
 
 /** A template's repository as the supervisor gets it (spec §13.8 New project from a template). */

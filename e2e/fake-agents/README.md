@@ -64,6 +64,12 @@ their shape. In the cloud specs `cloud.fakeAgentLaunches()` lists the launches o
 (`e2e/cloud.ts`); `e2e/cloud/cloud-ai.spec.ts` drives it, and `client/tests/fake-agents.test.ts` checks it against the
 fake Gemini.
 
+*(the local model, spec §13.17)* With `--model halugraph-local/<model>` the same steps go to that provider's
+`<baseURL>/chat/completions` with `authorization: Bearer <key>` in OpenAI's chat format (streamed, with one tool); lines
+and log are the same, with `local: true` in `ai`. In the cloud specs `startCloud({ aiModels: true, ai: { local:
+CLOUD_AI_LOCAL } })` offers it, and `cloud.ai.local` has the fake model server's `script`, `requests` and `state`
+(`ready`, `starting`, `off`).
+
 **Use them through the harness** (`e2e/project.ts`), never by hand:
 
 ```ts

@@ -111,7 +111,7 @@ domain, else nothing of this shows and no publishing route is called; tested in 
 | admin Published sites rows | with `featured`: a pin button first (`admin-site-pin`: **Pin** `{build}` / **Unpin** with Undo, named for what it does — no `aria-pressed`; one element, so the focus stays; a double click's second click ignored; off — `aria-disabled`, focusable — with `pinRefusal`'s sentence as tooltip and description), the title above the address, the shown name in the Owner cell (at most 220 px; Size never wraps); the **Unpublish** confirmation adds `adminPinned` (N = the pin's position, the number the card shows), **Block** lists every pin of the user (`admin-confirm-pins`) |
 
 *(halugraph AI, spec §13.17)* While `me.ai` is sent (cloud.yaml has `ai:` and the user's budget is above 0), the
-dashboard shows the **halugraph AI** card right after Storage (`HalugraphAiCard`, `AI_CARD_TEXT`, test id `halugraph-ai`;
+dashboard shows the **halugraph AI** card right after Storage (`HalugraphAiCard`, `AI_CARD_TEXT`, test id `halugraph-ai`, *(the local model)* its line `halugraph-ai-local`;
 in `AccountCards.tsx`). It reads "Today: **$0.42** of $5.00 — resets at 00:00 UTC (in 5 h)." with a bar that shows the
 use (never the remainder, `aiUsedPercent`) and stops at 100 % (`aria-valuetext` "$0.42 of $5.00"; error colour with a
 problem, else warning from 80 %). Below it come the problem's text (`me.ai.problem`: used up, everyone's budget used up,

@@ -120,6 +120,7 @@ works** are live too: administrators pin published works to `https://halugraph.c
 | `0.1.0-1fe3423` | 2026-12-30 | people choose the Gemini model; example configuration and runbook for Gemini Helium and Gemini 4 Carbon (PR 21). The site switched to the two models the same day |
 | `0.1.0-fa9134f` | 2026-12-30 | "Agent connected" instead of the name of the program behind it, `sign-release` turns the echo off before it asks (PR 22) |
 | `0.1.0-9ef8df6` | 2026-12-31 | read-only graph view of atto programs (PR 23) |
+| `0.1.0-aa66eac` | 2026-12-31 | halugraph AI: the broker's half of a local model, not offered yet; request bodies in tiny pieces no longer cost gigabytes (PR 24) |
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
   systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1; util-linux's `nsenter` runs

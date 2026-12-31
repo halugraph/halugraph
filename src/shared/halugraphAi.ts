@@ -15,7 +15,7 @@
  *
  * Pure: no Node or DOM dependencies, no clock (callers pass milliseconds), no locale.
  */
-import type { CloudAiInfo, CloudAiModel } from './cloudApi';
+import type { CloudAiInfo, CloudAiLocal, CloudAiModel } from './cloudApi';
 
 export const HALUGRAPH_AI = 'halugraph AI';
 /** The OpenCode provider id of the workspace's `opencode.json` (`halugraph/<model>`). */
@@ -57,6 +57,8 @@ export function isAiModelList(v: unknown, first: string): v is string[] {
 export const AI_LOCAL_PROVIDER_ID = 'halugraph-local';
 /** The one path of the local model on a workspace's broker socket: OpenAI's chat format, exactly this, without a query. */
 export const AI_LOCAL_PATH = '/local/v1/chat/completions';
+/** The longest name of the local model people see (cloud.yaml `ai.local.name`). */
+export const AI_LOCAL_NAME_MAX = 40;
 /** The clamp of a local request's output, and its value when the request names none. */
 export const AI_LOCAL_MAX_OUTPUT_TOKENS = 32_000;
 /** The name a model server knows its model by (cloud.yaml `ai.local.model`): so short that `local-` + it is a model id. */
@@ -570,6 +572,11 @@ export function geminiDisplayName(model: string): string {
 const isMicro = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const PROBLEM_CODES: readonly string[] = ['budget-user', 'budget-total', 'off'];
 
+function isLastError(v: unknown): v is NonNullable<CloudAiInfo['lastError']> {
+  const e = v as Record<string, unknown> | null;
+  return !!e && typeof e === 'object' && isAiRefusalCode(e.code) && isAiText(e.text) && isIsoInstant(e.at);
+}
+
 /** Whether a value is a well-formed `CloudAiInfo` (a page drops a malformed `ai` and keeps the rest of `/me`). */
 export function isCloudAiInfo(v: unknown): v is CloudAiInfo {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
@@ -579,11 +586,7 @@ export function isCloudAiInfo(v: unknown): v is CloudAiInfo {
     const p = o.problem as Record<string, unknown> | null;
     if (!p || typeof p !== 'object' || !PROBLEM_CODES.includes(p.code as string) || !isAiText(p.text)) return false;
   }
-  if (o.lastError !== undefined) {
-    const e = o.lastError as Record<string, unknown> | null;
-    if (!e || typeof e !== 'object' || !isAiRefusalCode(e.code) || !isAiText(e.text) || !isIsoInstant(e.at)) return false;
-  }
-  return true;
+  return o.lastError === undefined || isLastError(o.lastError);
 }
 
 /** `/me` `ai.models`: 1 to 4 well-formed models, none twice, the first one `model`. */
@@ -602,13 +605,32 @@ function isCloudAiModels(v: unknown, model: string): v is CloudAiModel[] {
   return (v[0] as CloudAiModel).model === model;
 }
 
+const LOCAL_STATES: readonly unknown[] = ['ready', 'starting', 'off'];
+
+/** A local model's id and name, as `/me`, the start options and `AgentCliInfo.halugraphAi.local` carry them. */
+export function isAiLocalNamed(v: unknown): v is { model: string; name: string } {
+  const o = v as Record<string, unknown> | null;
+  return !!o && typeof o === 'object' && isAiLocalModel(o.model) && isAiText(o.name, AI_LOCAL_NAME_MAX) && o.name !== '';
+}
+
+/** `/me` `ai.local`. */
+function isCloudAiLocal(v: unknown): v is CloudAiLocal {
+  if (!isAiLocalNamed(v)) return false;
+  const o = v as Partial<CloudAiLocal>;
+  return LOCAL_STATES.includes(o.state) && (o.lastError === undefined || isLastError(o.lastError));
+}
+
 /**
- * `/me`'s `ai` as a page may use it: null when malformed (`isCloudAiInfo`). Malformed `models` alone are left out, so a
- * bad list never hides the budget.
+ * `/me`'s `ai` as a page may use it: null when malformed (`isCloudAiInfo`). Malformed `models` or a malformed `local` alone
+ * are left out, so neither hides the budget or the other.
  */
 export function cloudAiInfoOf(v: unknown): CloudAiInfo | null {
   if (!isCloudAiInfo(v)) return null;
-  if (!('models' in v) || isCloudAiModels(v.models, v.model)) return v;
-  const { models: _bad, ...rest } = v;
-  return rest;
+  const badModels = 'models' in v && !isCloudAiModels(v.models, v.model);
+  const badLocal = 'local' in v && !isCloudAiLocal(v.local);
+  if (!badModels && !badLocal) return v;
+  const out = { ...v };
+  if (badModels) delete out.models;
+  if (badLocal) delete out.local;
+  return out;
 }

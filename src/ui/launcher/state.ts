@@ -27,7 +27,8 @@
  *   project (`useAiChoice`; remembered in localStorage only at Start), and so the Gemini model where there are several
  *   (`useAiModels`), `startAgent('opencode', {model})` (the launch
  *   carries `ai`; `pending.ai`, never `firstPrompt: false`), and the one-click starts through `opencodeQuickChoice`
- *   (`opencodeOneClick`): halugraph AI only when it is the remembered choice and offered now.
+ *   (`opencodeOneClick`): halugraph AI only when it is the remembered choice and offered now. *(the local model)* A start with it always
+ *   names it (`aiStartOf`), since a request without a name means Gemini; remembered but unable to start, it blocks one click with the reason.
  * - *(brands, spec §13.18)* the AIs the site offers when its brand has a list (`offerNow`: the gateway's meta on the page and
  *   the server's `offered`, what is in both): the options, the selected one and the one-click starts follow it.
  */
@@ -36,6 +37,7 @@ import { create } from 'zustand';
 import { ApiRequestError, api, createApiClient, isHostedPage, type ApiClient, type FetchLike } from '../api/client';
 import type { AgentFilesInfo, AgentLaunchResponse } from '../../shared/api';
 import type { CloudMeResponse } from '../../shared/cloudApi';
+import { isAiLocalModel } from '../../shared/halugraphAi';
 import { mayLaunch, parseOffer, type AgentOffer } from '../../shared/offeredAgents';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { hostedOf, useHostedPage } from '../cloud/hosted';
@@ -52,7 +54,8 @@ import {
   AI_CHOICES,
   agentTerminals,
   aiModelBlocker,
-  aiModelsOffered,
+  aiModelsChosen,
+  aiLocalStuck,
   aiPreselection,
   autoChoice,
   cliStatus,
@@ -61,12 +64,16 @@ import {
   halugraphAiSite,
   joinOffers,
   launchPhase,
+  AI_LOCAL_GONE,
   HALUGRAPH_AI_MODELS_RESTART,
+  HALUGRAPH_AI_STATUS_LABEL,
+  halugraphAiLocalStatusLabel,
   listedAiChoices,
   listedAiPreselection,
   listedChoice,
   listedQuickChoice,
   loadAiChoice,
+  loadAiLocal,
   loadAiModel,
   loadChoice,
   nothingOfferedText,
@@ -75,17 +82,16 @@ import {
   pageOffer,
   parseAgentFiles,
   parseAgentsAvailable,
-  pickAiModel,
   quickStartBlocker,
   restartOfferText,
   saveAiChoice,
+  saveAiLocal,
   saveAiModel,
   saveChoice,
   shownOffer,
   terminalsOf,
   type AiChoice,
-  type AiModelOption,
-  type AiModelsOffered,
+  type AiModelsChosen,
   type LaunchPending,
   type LauncherChoice,
   type OpencodeQuickChoice,
@@ -117,7 +123,7 @@ interface LauncherState {
   dismissing: boolean;
   /** *(halugraph AI)* Sub-choices picked in this page, by project root (remembered in localStorage only at Start). */
   aiPicks: Record<string, AiChoice>;
-  /** *(halugraph AI)* The same for the Gemini model. */
+  /** *(halugraph AI)* The same for the model, Gemini's or the local one. */
   aiModelPicks: Record<string, string>;
 }
 
@@ -394,46 +400,60 @@ export function useAiChoice(): AiChoiceView {
   };
 }
 
-export interface AiModelsView extends AiModelsOffered {
-  /** The one shown as selected: picked in this page, else remembered, else the default; null: none that this workspace has. */
-  model: AiModelOption | null;
+export interface AiModelsView extends AiModelsChosen {
   setModel(model: string): void;
 }
 
-/** *(halugraph AI)* The Gemini models of the current project; null without `me.ai`. */
+/** *(halugraph AI)* The models of the current project and the one shown as selected (`aiModelsChosen`); null without `me.ai`. */
 export function useAiModels(): AiModelsView | null {
   const root = useStore((s) => s.server?.project.root);
   const ai = useCloudMe((s) => s.me?.ai);
   const agents = useLauncher((s) => s.agents);
   const pick = useLauncher((s) => (root !== undefined && Object.hasOwn(s.aiModelPicks, root) ? s.aiModelPicks[root] : undefined));
   const pending = useLauncher((s) => s.pending); // Start saves it
-  const remembered = useMemo(() => loadAiModel(root), [root, pending]);
+  const remembered = useMemo(() => ({ local: loadAiLocal(root), model: loadAiModel(root) }), [root, pending]);
   if (!ai) return null;
-  const offered = aiModelsOffered(ai, halugraphAiOf(agents));
   return {
-    ...offered,
-    model: pickAiModel(offered.models, pick, remembered),
+    ...aiModelsChosen(ai, halugraphAiOf(agents), { pick, ...remembered }),
     setModel: (model) => {
       if (root !== undefined) useLauncher.setState((s) => ({ aiModelPicks: { ...s.aiModelPicks, [root]: model } }));
     },
   };
 }
 
-/** The models now (outside React), and the one a click without the card starts: the remembered one, else the default. */
-export function aiModelsNow(): (AiModelsOffered & { model: AiModelOption | null }) | null {
+/**
+ * The models now (outside React), and the one a click without the card starts: the remembered one, else the default. What is only picked in
+ * the card counts when the pick or the remembered one is the local model: the click must not start the other side of the two.
+ */
+export function aiModelsNow(): AiModelsChosen | null {
   const ai = useCloudMe.getState().me?.ai;
   if (!ai) return null;
-  const offered = aiModelsOffered(ai, halugraphAiOf(useLauncher.getState().agents));
-  return { ...offered, model: pickAiModel(offered.models, loadAiModel(useStore.getState().server?.project.root)) };
+  const root = useStore.getState().server?.project.root;
+  const { agents, aiModelPicks } = useLauncher.getState();
+  const picked = root !== undefined && Object.hasOwn(aiModelPicks, root) ? aiModelPicks[root] : undefined;
+  const local = loadAiLocal(root);
+  return aiModelsChosen(ai, halugraphAiOf(agents), { pick: local !== null || isAiLocalModel(picked) ? picked : undefined, local, model: loadAiModel(root) });
 }
 
-/** `model` for the request: only a workspace that lists its models takes one. */
-export const aiStartOf = (model: string | undefined): HalugraphAiStart => (model !== undefined && halugraphAiOf(useLauncher.getState().agents)?.models ? { model } : {});
+/** *(the local model)* The user chose it for this project, here or at an earlier start: nothing may start Gemini in its place. */
+export function aiLocalWantedNow(): boolean {
+  const root = useStore.getState().server?.project.root;
+  const { aiModelPicks } = useLauncher.getState();
+  return loadAiLocal(root) !== null || (root !== undefined && Object.hasOwn(aiModelPicks, root) && isAiLocalModel(aiModelPicks[root]));
+}
+
+/**
+ * `model` for the request. A Gemini model is named only to a workspace that lists its models; the local one always, also where there is
+ * nothing else to choose, because a request without a name means Gemini.
+ */
+export const aiStartOf = (model: string | undefined): HalugraphAiStart => (model !== undefined && (isAiLocalModel(model) || halugraphAiOf(useLauncher.getState().agents)?.models) ? { model } : {});
 
 /** Why halugraph AI cannot start with one click, if it is what would. */
 function aiProblemNow(): string | undefined {
-  const problem = useCloudMe.getState().me?.ai?.problem?.text;
   const now = aiModelsNow();
+  if (now?.chosen === 'gone') return AI_LOCAL_GONE;
+  if (now?.chosen === 'local') return aiLocalStuck(now.local!) ?? undefined;
+  const problem = useCloudMe.getState().me?.ai?.problem?.text;
   if (problem !== undefined || !now) return problem;
   return now.model === null ? HALUGRAPH_AI_MODELS_RESTART : (aiModelBlocker(now.model, now.models) ?? undefined);
 }
@@ -447,6 +467,12 @@ export function opencodeOneClick(): OpencodeQuickChoice {
   const o = { offered: halugraphAiOfferedNow(), remembered: loadAiChoice(root), problem: aiProblemNow() };
   const { shown } = offerNow();
   return shown === null ? opencodeQuickChoice(o) : listedQuickChoice({ ...o, choices: listedAiChoices(shown) });
+}
+
+/** *(halugraph AI)* The status bar's OpenCode entry when one click would start halugraph AI; the local model is named. */
+export function halugraphAiStatusLabel(): string {
+  const now = aiModelsNow();
+  return now?.chosen === 'local' ? halugraphAiLocalStatusLabel(now.local!.name) : HALUGRAPH_AI_STATUS_LABEL;
 }
 
 /** A one-click start that may not start halugraph AI: OpenCode chosen in the Agent panel, which is shown, and why. */
@@ -466,7 +492,7 @@ export function startOpenCodeOneClick(): boolean {
     showAiBlocker(pick.blocked);
     return false;
   }
-  void startAgent('opencode', pick.start === 'halugraph' ? { model: aiModelsNow()?.model?.model } : undefined);
+  void startAgent('opencode', pick.start === 'halugraph' ? { model: aiModelsNow()?.id } : undefined);
   return true;
 }
 
@@ -483,8 +509,11 @@ function rememberChoice(root: string | undefined, choice: LauncherChoice): void 
   useLauncher.setState((s) => ({ picks: { ...s.picks, [root]: choice } }));
 }
 
-/** The chosen model, while the site offers several; with a single one an earlier choice is forgotten. An older workspace that has only one of several is no choice. */
+/** The chosen model, while the site offers several; with a single one an earlier choice is forgotten. An older workspace that has only one of several is no choice. *(the local model)* It is remembered beside them, until a start with Gemini. */
 function rememberAiModel(root: string | undefined, model: string | undefined): void {
+  const local = isAiLocalModel(model);
+  saveAiLocal(root, local ? model : null);
+  if (local) return;
   if ((useCloudMe.getState().me?.ai?.models?.length ?? 0) < 2) saveAiModel(root, null);
   else if (model !== undefined && (aiModelsNow()?.models.length ?? 0) > 1) saveAiModel(root, model);
 }

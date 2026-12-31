@@ -816,6 +816,43 @@ describe("createAiClient — /me's ai (spec §13.17 The gateway's side, Dashboar
     s.client.close();
   });
 
+  const LOCAL = { model: 'test-35b', name: 'Test 35B', contextTokens: 524_288 };
+  const named = { model: 'local-test-35b', name: 'Test 35B' };
+
+  it('the local model: its last known state and its own last error, whatever Gemini\'s problem is; nobody without halugraph AI gets it', async () => {
+    const s = setup({ ai: aiConfig({ local: LOCAL }) });
+    const lastError = { code: 'off' as const, text: 'x', at: '2026-10-11T09:00:00.000Z' };
+    const problem = { code: 'budget-user' as const, text: 'used up' };
+    s.broker.users.set(1, { usedMicroUsd: 5_000_000, reservedMicroUsd: 0, requests: 9, problem, local: { state: 'ready', lastError } });
+    const info = await s.client.infoFor(alice, s.acl.decide(alice));
+    expect(info).toEqual({ model: 'gemini-3.8-flash', usedMicroUsd: 5_000_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z', problem, local: { ...named, state: 'ready', lastError } });
+    expect(cloudAiInfoOf(info)).toEqual(info);
+    expect(await s.client.infoFor(alice, s.acl.allowed({ aiDailyMicroUsd: 0 }))).toBeUndefined();
+    // a broker from before the local model says nothing about it; one that does not answer neither
+    await advance(s, 5_000);
+    s.broker.users.delete(1);
+    expect((await s.client.infoFor(alice, s.acl.decide(alice)))!.local).toEqual({ ...named, state: 'off' });
+    await advance(s, 5_000);
+    s.broker.fail = new Error('EACCES');
+    expect(await s.client.infoFor(alice, s.acl.decide(alice))).toMatchObject({ problem: { code: 'off' }, local: { ...named, state: 'off' } });
+    s.client.close();
+  });
+
+  it('without ai.local nothing about it, whatever the broker says', async () => {
+    const s = setup();
+    s.broker.users.set(1, { usedMicroUsd: 0, reservedMicroUsd: 0, requests: 0, local: { state: 'ready' } });
+    expect(await s.client.infoFor(alice, s.acl.decide(alice))).not.toHaveProperty('local');
+    expect(aiStartOptionsFor(aiConfig(), DAY)).not.toHaveProperty('local');
+    s.client.close();
+  });
+
+  it('start options with a local model: a field of its own, also on a day without any price', () => {
+    const local = { ...named, contextTokens: 524_288, maxOutputTokens: 32_000 };
+    expect(aiStartOptionsFor(aiConfig({ local: LOCAL }), DAY)).toEqual({ ...aiStartOptionsFor(aiConfig(), DAY), local });
+    expect(aiStartOptionsFor(aiConfig({ ...TWO_MODELS, local: LOCAL }), BOTH_DAY)).toEqual({ ...aiStartOptionsFor(aiConfig(TWO_MODELS), BOTH_DAY), local });
+    expect(aiStartOptionsFor(aiConfig({ prices: [], local: LOCAL }), DAY)?.local).toEqual(local);
+  });
+
   it('a refusal, a malformed answer or a thrown transport → problem off', async () => {
     for (const make of [
       (s: Setup) => (s.broker.raw = encodeControlRefusal('stopping', 'busy')),

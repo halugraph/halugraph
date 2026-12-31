@@ -7,7 +7,7 @@ import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { makeCompile, makeDialog, makeProject, makeServerState, makeStatus, makeTask } from '../test/fixtures';
 import { onUiEvent, type UiEvents } from '../state/events';
-import { AI_STOPPED_TITLE, HALUGRAPH_AI_CHOOSE_FIRST, HALUGRAPH_AI_NOT_OFFERED, HALUGRAPH_AI_STATUS_LABEL, loadChoice, saveAiChoice } from '../launcher/model';
+import { AI_STOPPED_TITLE, HALUGRAPH_AI_CHOOSE_FIRST, HALUGRAPH_AI_NOT_OFFERED, HALUGRAPH_AI_STATUS_LABEL, loadChoice, saveAiChoice, saveAiLocal } from '../launcher/model';
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../launcher/state';
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../terminal/terminals';
 import { createAppTheme } from '../theme';
@@ -515,6 +515,19 @@ describe('StatusBar — OpenCode with halugraph AI', () => {
     await waitFor(() => expect(item).toHaveTextContent(HALUGRAPH_AI_STATUS_LABEL));
     await user.click(item);
     expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'opencode', ai: 'halugraph' }));
+  });
+
+  it('the local model remembered: the entry names it and starts it', async () => {
+    const model = 'local-test-35b';
+    hosted([{ ...CAPABLE[1], halugraphAi: { model: AI_INFO.model, local: { model, name: 'Test 35B' } } }]);
+    useCloudMe.setState({ me: makeCloudMe({ ai: { ...AI_INFO, local: { model, name: 'Test 35B', state: 'ready' } } }) });
+    saveAiChoice(ROOT, 'halugraph');
+    saveAiLocal(ROOT, model);
+    const { user, menu } = await openMenu();
+    const item = within(menu).getByRole('menuitem', { name: /OpenCode/ });
+    await waitFor(() => expect(item).toHaveTextContent('OpenCode (halugraph AI, Test 35B)'));
+    await user.click(item);
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ ai: 'halugraph', aiModel: model }));
   });
 
   it('nothing remembered: no launch — the Agent panel on OpenCode and the "choose first" toast', async () => {

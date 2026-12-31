@@ -89,7 +89,7 @@ import { parseDocument } from 'yaml';
 import { RESERVED_TEMPLATE_ID } from '../shared/cloudApi';
 import { isValidBranchName, isValidSlug, normalizeLogin, previewHostId } from '../shared/cloudNames';
 import { FEATURED_MAX_DEFAULT, FEATURED_MAX_LIMIT } from '../shared/featured';
-import { AI_DEFAULT_MODEL, AI_LOCAL_SERVED_RE, AI_THINKING_LEVELS, isAiModel, isAiText, isAiThinking, isUtcDay, opencodeRetriesOrCompacts, type AiPrice, type AiThinking } from '../shared/halugraphAi';
+import { AI_DEFAULT_MODEL, AI_LOCAL_NAME_MAX, AI_LOCAL_SERVED_RE, AI_THINKING_LEVELS, isAiModel, isAiText, isAiThinking, isUtcDay, opencodeRetriesOrCompacts, type AiPrice, type AiThinking } from '../shared/halugraphAi';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
 import { ACL_LIMIT_MIN, ACL_LIMITS, aiDailyUsdProblem, NET_MBIT_BOUND, type LimitSpec } from './aclLimits';
@@ -587,7 +587,7 @@ export const AI_LIMITS = {
   /** A price in USD per 1M tokens: above 0, at most this. */
   priceUsd: { max: 1000 },
   /** `ai.local.name`, in characters. */
-  localName: { max: 40 },
+  localName: { max: AI_LOCAL_NAME_MAX },
   /** `ai.local.context_tokens`: at least twice the fixed output (`AI_LOCAL_MAX_OUTPUT_TOKENS`). */
   localContextTokens: { min: 65_536, max: 2_097_152 },
 } as const;
