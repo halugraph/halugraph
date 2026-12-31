@@ -9769,6 +9769,10 @@ ai:                                     # halugraph AI (§13.17): Gemini for Ope
     - { model: gemini-4-carbon, from: 2027-01-12, input: 4.00, output: 20.00, cached_input: 0.20, cache_write: 5.00 }
                                         # Gemini 4 Neon instead of Carbon: 3.00 / 15.00 / 0.15 from 2026-11-18, and
                                         # cache_write: 3.75 from 2027-01-12
+  # local:                              # a model on a computer of yours beside the Gemini ones; how: README.md, "A local model"
+  #   model: qwen4-35b-a3b              # the name the model server serves
+  #   name: "Qwen4 35B"                 # what people see
+  #   context_tokens: 524288            # at most what the server was started with; before a rollback to a release without it: remove
 ```
 
 An invalid configuration, `max_attachment_mb` > 95 (MiB, as locally), `backend: process` without
@@ -9797,7 +9801,7 @@ of them. Its budgets, $10 per user and $25 in all, are the owner's of 2026-12-30
 today's price and the one from 2027-01-12, when Google starts to bill cache writes; the owner adds an entry when Google's prices
 change. A running site keeps its single `model:` until its owner changes the file. A release older than halugraph AI refuses `ai:`,
 one from before 0.1.0-f748f3d refuses the list (§13.17 Upgrades and rollbacks). The optional `ai.local`, a model on a computer of the operator's,
-is not in the example (§13.17 The local model); a release from before it refuses the key.
+is in the example as comments (§13.17 The local model); a release from before it refuses the key.
 
 **Secrets** are systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`), never in
 `cloud.yaml`, never in an environment variable (children and `/proc/<pid>/environ` would see them), never
@@ -9833,6 +9837,8 @@ they are a startup error).
 | `/run/halugraph-ai/` | halugraph-ai 0750 | *(halugraph AI)* the broker's `control.sock` (0660, group `halugraph-ai`) |
 | `/var/lib/halugraph-ai/` | halugraph-ai 0700 | *(halugraph AI)* the broker's state: `usage-YYYY-MM-DD.json` (35 days), `outbox.json`, `attachments.json`, `safety-salt` |
 | `/etc/tmpfiles.d/halugraph.conf` | root 0644 | *(halugraph AI)* makes `/run/halugraph-wsd` and its `ws/` at boot, with wsd's modes (§13.17) |
+| `/run/halugraph-local/` | halugraph-ai:halugraph-local 0770 | *(the local model, only with `ai.local`)* the tunnel's socket `llm.sock` (0666, halugraph-local: the folder guards it); made at boot by `/etc/tmpfiles.d/halugraph-local.conf` |
+| `/etc/ssh/sshd_config.d/00-halugraph-local.conf`, `/etc/ssh/halugraph-local.keys` | root 0644 | *(the local model)* what the tunnel's account may do, and its public key (§13.17) |
 
 **systemd** (`deploy/ornio/systemd/`):
 
@@ -15050,6 +15056,7 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
 | `ai-run-dir` | lstat only: `/run/halugraph-wsd` 0751 root:halugraph (a link or not a folder → fail) and `ws/` 0711 root:root (**fail** when `ws/` is missing or lacks others-x: the unit's `ReadWritePaths` would stop it); `/etc/tmpfiles.d/halugraph.conf` equals the release's (else warn). Per running workspace: `ws/<n>/ai` a directory 0710 owned by user `halugraph-ai` with the group of the workspace's gid, `uid_base + n` (else warn "started by an older wsd, or before user halugraph-ai existed: restarts get it" — expected right after the release and for workspaces started before the user was made); a LISTEN entry for `…/ws/<n>/ai/gemini.sock` in `/proc/net/unix` (else warn "the broker does not listen for #<n>"); `ai/` as a link, `gemini.sock` not a socket, or a listener whose socket file is gone → warn; the running workspaces come from wsd's `status` (numbers only, never a key); never a connect, `stat` or open under `ai/` |
 | `ai-ipv6` | with `upstream_ip: ipv6`: `getent ahostsv6 generativelanguage.googleapis.com` resolves (IPv4-mapped `::ffff:` answers do not count: glibc's `ahostsv6` maps) and `ip -6 route show default` is not empty → pass; else **fail** "this host has no IPv6 route to Google: set ai.upstream_ip: ipv4 (and restrict the key to this host's IPv4 address, which workspaces share), then sudo systemctl restart halugraph-ai". DNS and the routing table only |
 | `ai-usage` | `/var/lib/halugraph-ai/` halugraph-ai 0700 (missing: skip — systemd makes it at the first start); no file of a newer schema; today's `*.damaged-*` → warn (runbook "A damaged usage file"); a usage file that is a link, not regular, too large or not JSON → warn |
+| `ai-local` | without `ai.local` → skip. lstat only, never a connection of its own: `/run/halugraph-local` a folder, exactly 0770 (no setgid) halugraph-ai:halugraph-local; nobody but `halugraph-local` in that group, as a member or by a primary group (the gateway's user would reach the model server past the broker); `llm.sock` a socket, not a link, that others may write to → else **fail**. No account, folder or socket yet → warn. The last state the broker's `hello` gave: `ready` → pass; `off` → warn "nothing, if that computer is off"; `starting`, a broker that runs without `ai.local` or does not answer → warn |
 
 **Audit and the journal.** The gateway writes the broker's events to the audit log (§13.10), best effort (a failed
 write goes to the journal and never refuses an AI request):
@@ -15250,9 +15257,23 @@ request's line: `ai: <login> #<n> local → <status>[ <code>][ (server <status>)
 body was sent, the server's status only when it refused, the reason one of `client-closed`, `timeout`, `backpressure`, `cut`, `gave-way` (step 7), `shutdown` and `reconcile`. A change of the state is a line too. A drain or a removed
 workspace ends local requests as it ends Gemini's.
 
-*The link.* The operator's computer holds the socket open with an SSH tunnel, so that neither machine opens a port and no secret is on the site. `/run/halugraph-local` is `0770
-halugraph-ai:halugraph-local`: the broker enters as its owner, the tunnel's account through the group, and the gateway's user, a member of group `halugraph-ai`, not at all. The server behind it is
-trusted no more than a workspace: whoever holds the tunnel's key can read local prompts and answer them.
+*The link.* The operator's computer holds the socket open with an SSH tunnel (`ssh -R`), so that neither machine opens a new port and no secret is on the site. `/run/halugraph-local` is `0770
+halugraph-ai:halugraph-local`, without setgid: the broker enters as its owner, the tunnel's account through the group, and the gateway's user, a member of group `halugraph-ai`, not at all. The
+socket itself is 0666 (`StreamLocalBindMask 0111`), because the broker is neither its owner nor in its group. The server behind it is
+trusted no more than a workspace: whoever holds the tunnel's key can read local prompts and answer them, tool calls included, and so run commands and change files in the workspaces that use the local model.
+
+| file in `deploy/ornio/` | what it holds |
+|---|---|
+| `tmpfiles/halugraph-local.conf` | the folder, from boot. Apart from `halugraph.conf`, because other sites do not have the account |
+| `sshd/halugraph-local.conf` | installed as `00-…`, because the first `Match` block that sets an option wins; a `Match` block for account `halugraph-local`: one keys file only root writes, `MaxSessions 0` (no shell, command or sftp), no TCP, no agent, X11 or tun forwarding, a dead tunnel's socket replaced, a silent one ended after three missed answers in 15 s steps |
+| `local-model/halugraph-tunnel.service` | for the operator's computer: the tunnel, under a system user of its own that alone reads the key. It knows the site's host key beforehand, ends when it cannot bind or gets no answer, and starts again after 10 s, for ever |
+| `local-model/model-server.conf` | for the operator's computer: a drop-in for the model server's unit. An account of its own, no network but loopback, a limit on its ordinary memory (what a GPU driver holds is not counted, even in the computer's RAM): pictures are decoded there, and the broker's checks do not rule out a bug in a decoder |
+
+* **TCP is off with `AllowTcpForwarding remote` and `PermitListen none`**, not with `AllowTcpForwarding no`: OpenSSH then refuses the unix socket too, whatever
+  `AllowStreamLocalForwarding` says (seen with 9.6p1 and 10.2p1).
+* **What sshd cannot do:** bind the key to the one path. `PermitListen` is about TCP. A stolen key can make a socket wherever the account may write, `/tmp` for example, and nowhere
+  else; nothing of halugraph's looks there.
+* The order in the runbook ("A local model") leaves the site as it was until `ai.local` is set, which is last. Each step has its check and its undo.
 
 **Upgrades and rollbacks.** The release comes first: nothing changes until `ai:` is configured; once user
 `halugraph-ai` exists, new workspace starts get `ai/` and the forwarder; wsd's folder modes become 0751 / 0711. Then the owner's steps at Google, the user and group,

@@ -40,6 +40,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import { AI_LOCAL_SOCKET } from '../src/cloud/ai/local';
 import { parseAcl } from '../src/cloud/auth/acl';
 import { AI_REFUSAL_CODES } from '../src/shared/halugraphAi';
 import { runAclCli, type CliIo } from '../src/cloud/auth/cli';
@@ -660,6 +661,94 @@ describe('(halugraph AI, spec §13.17) the broker unit, the tmpfiles snippet and
     expect(f.detail.match(/cache write/g)?.length ?? 0).toBe(cacheWrites ? 2 : 0);
     // the check has teeth: without the 2027-01-12 lines it warns on every one of these days
     expect(finding({ ...ai, prices: ai.prices.filter((p) => p.from !== '2027-01-12') }).status).toBe('warn');
+  });
+
+  // (the local model, spec §13.17) the site's folder and sshd block, the model computer's tunnel and drop-in, the example, the runbook
+  it("tmpfiles/halugraph-local.conf: the broker owns the socket's folder, the tunnel's group writes there, no setgid", () => {
+    expect(tmpfilesLines(read('tmpfiles', 'halugraph-local.conf'))).toEqual([['d', path.posix.dirname(AI_LOCAL_SOCKET), '0770', 'halugraph-ai', 'halugraph-local', '-']]);
+  });
+
+  it('sshd/halugraph-local.conf: one Match block that allows unix sockets and nothing else, and ends itself', () => {
+    const lines = read('sshd', 'halugraph-local.conf')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l !== '' && !l.startsWith('#'));
+    expect(lines[0]).toBe('Match User halugraph-local');
+    expect(lines.at(-1)).toBe('Match all');
+    const o = Object.fromEntries(lines.slice(1, -1).map((l) => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)]));
+    expect(o).toEqual({
+      AuthenticationMethods: 'publickey',
+      AuthorizedKeysFile: '/etc/ssh/halugraph-local.keys',
+      AllowStreamLocalForwarding: 'remote',
+      // "no" would refuse the unix socket too (OpenSSH 9.6p1 and 10.2p1); PermitListen none refuses the ports instead
+      AllowTcpForwarding: 'remote',
+      PermitListen: 'none',
+      AllowAgentForwarding: 'no',
+      X11Forwarding: 'no',
+      PermitTunnel: 'no',
+      PermitTTY: 'no',
+      PermitUserRC: 'no',
+      MaxSessions: '0',
+      StreamLocalBindMask: '0111',
+      StreamLocalBindUnlink: 'yes',
+      ClientAliveInterval: '15',
+      ClientAliveCountMax: '3',
+    });
+  });
+
+  it('local-model/halugraph-tunnel.service: a tunnel that notices when it carries nothing, never asks, never trusts a new host key, and always comes back', () => {
+    const u = parseUnit(read('local-model', 'halugraph-tunnel.service').replace(/\\\n\s*/g, ''));
+    const cmd = one(u, 'Service', 'ExecStart');
+    expect(cmd).toMatch(/^\/usr\/bin\/ssh -F none -N -T /);
+    for (const opt of ['BatchMode=yes', 'IdentitiesOnly=yes', 'StrictHostKeyChecking=yes', 'UserKnownHostsFile=/etc/halugraph-tunnel/known_hosts', 'ExitOnForwardFailure=yes', 'ServerAliveInterval=15', 'ServerAliveCountMax=3', 'ConnectTimeout=15']) expect(cmd, opt).toContain(` -o ${opt}`);
+    expect(cmd).toContain(` -R ${AI_LOCAL_SOCKET}:127.0.0.1:8080 `);
+    expect(cmd).toMatch(/ halugraph-local@<SITE-SSH>$/);
+    for (const [k, v] of Object.entries({ User: 'halugraph-tunnel', Restart: 'always', RestartSec: '10', NoNewPrivileges: 'yes', ProtectSystem: 'strict', ProtectHome: 'yes', CapabilityBoundingSet: '', SystemCallFilter: '@system-service' })) expect(one(u, 'Service', k), k).toBe(v);
+    expect(one(u, 'Unit', 'StartLimitIntervalSec')).toBe('0');
+  });
+
+  it("local-model/model-server.conf: an account of its own, loopback only, a memory limit; the operator's values are placeholders", () => {
+    const u = parseUnit(read('local-model', 'model-server.conf'));
+    for (const [k, v] of Object.entries({ User: '<MODEL-USER>', Group: '<MODEL-USER>', IPAddressDeny: 'any', IPAddressAllow: 'localhost', MemoryMax: '<MEMORY>' })) expect(one(u, 'Service', k), k).toBe(v);
+  });
+
+  it("the shipped cloud.yaml has ai.local as comments only, and it parses without the #", () => {
+    const text = read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789');
+    expect(parseCloudConfig(text, { version: '0.1.0' }).ai).not.toHaveProperty('local');
+    const on = text.replace(/^  # local:[^\n]*\n(?:  #   [^\n]*\n)+/m, (b) => b.replace(/^  # /gm, '  '));
+    expect(parseCloudConfig(on, { version: '0.1.0' }).ai?.local).toEqual({ model: 'qwen4-35b-a3b', name: 'Qwen4 35B', contextTokens: 524288 });
+  });
+
+  it('the runbook turns ai.local on last, checks sshd before it reloads, gives every step a check and an undo, and says what a broker restart ends', () => {
+    const text = runbookSection('A local model');
+    const steps = text.split(/^\*\*(?=\d\. )/m).slice(1);
+    expect(steps.map((t) => t[0])).toEqual(['1', '2', '3', '4', '5']);
+    for (const t of steps) {
+      expect(t, t.slice(0, 40)).toMatch(/^\*Check/m);
+      expect(t, t.slice(0, 40)).toMatch(/^\*Undo/m);
+    }
+    expect(steps.slice(0, 4).join('')).not.toMatch(/cloud\.yaml|restart halugraph-(ai|gateway)/);
+    expect(steps[2].indexOf('sudo sshd -t\n')).toBeGreaterThan(0);
+    expect(steps[2].indexOf('sudo sshd -t\n')).toBeLessThan(steps[2].indexOf('systemctl reload ssh'));
+    expect(steps[4].replace(/\s+/g, ' ')).toContain('also ends requests to Gemini that are not finished after 30 seconds');
+    expect(steps[4].indexOf('doctor --no-probe --config')).toBeLessThan(steps[4].indexOf('restart halugraph-ai'));
+    // a tunnel that is refused every 10 s can get its address banned: it always stops before its account or key goes
+    expect(text.replace(/\s+/g, ' ')).toContain('undo step 4, then step 3');
+    const stolen = text.slice(text.indexOf("**If the tunnel's key is stolen**"));
+    expect(stolen.indexOf('systemctl stop halugraph-tunnel')).toBeGreaterThan(0);
+    expect(stolen.indexOf('systemctl stop halugraph-tunnel')).toBeLessThan(stolen.indexOf('truncate -s 0'));
+    // the sshd block is installed, removed and compared by release.sh under one name
+    expect(text.match(/sshd_config\.d\/\S+/g)).toEqual(Array(2).fill('sshd_config.d/00-halugraph-local.conf'));
+  });
+
+  it("the runbook's ai.local lines, added as they stand at the end of ai:, parse", () => {
+    const block = /```yaml\n([\s\S]*?)```/.exec(runbookSection('A local model'))?.[1] ?? '';
+    const filled = block.replace('<served name>', 'some-model').replace('<what people see>', 'Some model').replace('<number>', '131072');
+    // a site installed before ai.local was in the example has no commented lines
+    const old = read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789').replace(/^  # local:[^\n]*\n(?:  #   [^\n]*\n)+/m, '');
+    expect(old).not.toContain('local:');
+    expect(old.slice(old.search(/^ai:/m) + 3)).not.toMatch(/^\w/m);
+    expect(parseCloudConfig(old + filled, { version: '0.1.0' }).ai?.local).toEqual({ model: 'some-model', name: 'Some model', contextTokens: 131072 });
   });
 
   it("the ai: block's comments: Google's tiers against a month at this budget, the key's network, the cache-write prices", () => {
@@ -2253,6 +2342,7 @@ async function stubbed(): Promise<Stubbed> {
     // (halugraph AI) where the installed units, drop-ins and tmpfiles snippet are compared (warn_changed_units)
     .replace('SYSTEMD_DIR=/etc/systemd/system', `SYSTEMD_DIR='${host}/etc/systemd/system'`)
     .replace('TMPFILES_DIR=/etc/tmpfiles.d', `TMPFILES_DIR='${host}/etc/tmpfiles.d'`)
+    .replace('SSHD_DIR=/etc/ssh/sshd_config.d', `SSHD_DIR='${host}/etc/ssh/sshd_config.d'`)
     .replace('NODE=/usr/bin/node', `NODE='${process.execPath}'`)
     // the screenshot step's host time limits (spec §13.14: 300 s / 180 s), 3 s here
     .replace('OG_LIMIT_1=300', 'OG_LIMIT_1=3')
@@ -2262,7 +2352,7 @@ async function stubbed(): Promise<Stubbed> {
   expect(text).not.toContain('/opt/halugraph/releases\n');
   expect(text).not.toMatch(/^(CONFIG|ACL_DEFAULT)=\/etc\//m); // never the host's own configuration
   expect(text).not.toContain('/run/halugraph-wsd/admin.sock\n');
-  expect(text).not.toMatch(/^(SYSTEMD_DIR|TMPFILES_DIR)=\/etc\//m);
+  expect(text).not.toMatch(/^(SYSTEMD_DIR|TMPFILES_DIR|SSHD_DIR)=\/etc\//m);
   expect(text).not.toContain('NODE=/usr/bin/node\n');
   expect(text).not.toMatch(/^OG_LIMIT_[12]=(?!3$)/m);
   expect(text).not.toMatch(/^SMOKE_LIMIT=(?!3$)/m);
@@ -2299,6 +2389,7 @@ async function stubbed(): Promise<Stubbed> {
   // (halugraph AI) the drop-ins and the tmpfiles snippet, which warn_changed_units compares with the installed ones
   await fsp.cp(path.join(DEPLOY, 'auth-password'), path.join(build, 'deploy', 'ornio', 'auth-password'), { recursive: true });
   await fsp.cp(path.join(DEPLOY, 'tmpfiles'), path.join(build, 'deploy', 'ornio', 'tmpfiles'), { recursive: true });
+  await fsp.cp(path.join(DEPLOY, 'sshd'), path.join(build, 'deploy', 'ornio', 'sshd'), { recursive: true });
   // the pictures the screenshot stub prints (real PNGs; the refused ones too), one folder for every test
   const og = await ogFixtures();
   const log = path.join(root, 'calls.log');
@@ -2620,6 +2711,34 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(n.find((l) => l.includes('auth-password.conf'))).toContain('deploy/ornio/auth-password/halugraph-gateway.service.d/auth-password.conf');
     expect(n.find((l) => l.includes('tmpfiles'))).toContain(path.join(tmpfilesDir, 'halugraph.conf'));
     expect(n.join('\n')).not.toContain('local.conf');
+  });
+
+  it("(the local model) notes: its tmpfiles file and sshd block give a note only when they are installed and differ", async () => {
+    const s = await stubbed();
+    const etc = path.join(s.root, 'host', 'etc');
+    const tmpfiles = path.join(etc, 'tmpfiles.d', 'halugraph-local.conf');
+    const sshd = path.join(etc, 'ssh', 'sshd_config.d', '00-halugraph-local.conf');
+    const notes = (out: string) => out.split('\n').filter((l) => l.startsWith('release: note:') && l.includes('halugraph-local.conf'));
+    const none = await s.run([s.build]);
+    expect(none.code, none.out).toBe(0);
+    expect(notes(none.out)).toEqual([]);
+    await fsp.mkdir(path.dirname(tmpfiles), { recursive: true });
+    await fsp.mkdir(path.dirname(sshd), { recursive: true });
+    await fsp.copyFile(path.join(DEPLOY, 'tmpfiles', 'halugraph-local.conf'), tmpfiles);
+    await fsp.copyFile(path.join(DEPLOY, 'sshd', 'halugraph-local.conf'), sshd);
+    await commit(s, 'def5678');
+    const same = await s.run([s.build]);
+    expect(same.code, same.out).toBe(0);
+    expect(notes(same.out)).toEqual([]);
+    await fsp.appendFile(tmpfiles, '# edited\n');
+    await fsp.appendFile(sshd, '# edited\n');
+    await commit(s, 'fed9876');
+    const edited = await s.run([s.build]);
+    expect(edited.code, edited.out).toBe(0);
+    const n = notes(edited.out);
+    expect(n).toHaveLength(2);
+    expect(n[0]).toContain(`${tmpfiles} differs from this release's deploy/ornio/tmpfiles/halugraph-local.conf`);
+    expect(n[1]).toContain(`${sshd} differs from this release's deploy/ornio/sshd/halugraph-local.conf`);
   });
 
   it('refuses without root, without a complete build, and an existing release — current never changes', async () => {

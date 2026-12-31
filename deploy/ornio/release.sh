@@ -75,6 +75,7 @@ ACL_DEFAULT=/etc/halugraph/acl.yaml
 # where the installed units, their drop-ins and the tmpfiles snippet are (warn_changed_units)
 SYSTEMD_DIR=/etc/systemd/system
 TMPFILES_DIR=/etc/tmpfiles.d
+SSHD_DIR=/etc/ssh/sshd_config.d
 IMAGE=halugraph-workspace
 WSD_ADMIN_SOCKET=/run/halugraph-wsd/admin.sock
 NODE=/usr/bin/node
@@ -338,7 +339,7 @@ for (const f of m.files) {
 # (halugraph AI, spec §13.17) halugraph-ai.service only when it is installed (the owner installs it when turning
 # halugraph AI on); each installed drop-in halugraph-*.service.d/*.conf against the release's file of the same name
 # under deploy/ornio/*/ (a drop-in of the owner's own, with no such file, is not ours to judge); and
-# /etc/tmpfiles.d/halugraph.conf when installed.
+# /etc/tmpfiles.d/halugraph.conf when installed; (the local model) its tmpfiles file and sshd block when installed.
 warn_changed_units() {
   for _unit in "$1"/deploy/ornio/systemd/*; do
     _uname=$(basename "$_unit")
@@ -361,6 +362,12 @@ warn_changed_units() {
   done
   if [ -e "$TMPFILES_DIR/halugraph.conf" ] && ! cmp -s "$1/deploy/ornio/tmpfiles/halugraph.conf" "$TMPFILES_DIR/halugraph.conf"; then
     echo "release: note: $TMPFILES_DIR/halugraph.conf differs from this release's deploy/ornio/tmpfiles/halugraph.conf — review it and install it (README.md \"halugraph AI\")" >&2
+  fi
+  if [ -e "$TMPFILES_DIR/halugraph-local.conf" ] && ! cmp -s "$1/deploy/ornio/tmpfiles/halugraph-local.conf" "$TMPFILES_DIR/halugraph-local.conf"; then
+    echo "release: note: $TMPFILES_DIR/halugraph-local.conf differs from this release's deploy/ornio/tmpfiles/halugraph-local.conf — review it and install it (README.md \"A local model\")" >&2
+  fi
+  if [ -e "$SSHD_DIR/00-halugraph-local.conf" ] && ! cmp -s "$1/deploy/ornio/sshd/halugraph-local.conf" "$SSHD_DIR/00-halugraph-local.conf"; then
+    echo "release: note: $SSHD_DIR/00-halugraph-local.conf differs from this release's deploy/ornio/sshd/halugraph-local.conf — review it and install it (README.md \"A local model\", step 3)" >&2
   fi
 }
 

@@ -121,6 +121,7 @@ works** are live too: administrators pin published works to `https://halugraph.c
 | `0.1.0-fa9134f` | 2026-12-30 | "Agent connected" instead of the name of the program behind it, `sign-release` turns the echo off before it asks (PR 22) |
 | `0.1.0-9ef8df6` | 2026-12-31 | read-only graph view of atto programs (PR 23) |
 | `0.1.0-aa66eac` | 2026-12-31 | halugraph AI: the broker's half of a local model, not offered yet; request bodies in tiny pieces no longer cost gigabytes (PR 24) |
+| `0.1.0-9ef8bc1` | 2026-12-31 | halugraph AI: people can choose a local model where the site has one (PR 25) |
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
   systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1; util-linux's `nsenter` runs
@@ -132,7 +133,8 @@ works** are live too: administrators pin published works to `https://halugraph.c
   checks both). halugraph's units:
   `halugraph-gateway.socket` / `.service` (user `halugraph`), `halugraph-wsd.service` (root), `halugraph-workspaces.service`,
   `halugraph-ws.slice`; password mode adds the drop-ins in `deploy/ornio/auth-password/`; *(halugraph AI)*
-  `halugraph-ai.service` (user `halugraph-ai`) and `/etc/tmpfiles.d/halugraph.conf`, once the owner turns it on (below).
+  `halugraph-ai.service` (user `halugraph-ai`) and `/etc/tmpfiles.d/halugraph.conf`, once the owner turns it on (below); *(a local model)*
+  a second tmpfiles file and an sshd block, only with `ai.local`.
 * **Cloudflare (the owner):** DNS `halugraph.com` and the preview names proxied to ornio; a Cloudflare Origin CA
   certificate per vhost in `/etc/halugraph/tls/`; the origin check is either Authenticated Origin Pulls
   (`apache/halugraph.conf`) or Cloudflare's address ranges (`apache/halugraph-cf-ranges.conf`, the one ornio runs).
@@ -316,9 +318,12 @@ works** are live too: administrators pin published works to `https://halugraph.c
     from 2027-01-01, which needs its own line. Any later change: an entry with its `model` and `from`. A listed model without a
     price today is not offered; doctor fails when none has one, and warns when a `cache_write` is missing or the newest entry
     is over a year old.
-  * **A local model** *(spec §13.17 The local model; optional, absent in the shipped `cloud.yaml`)*: `ai.local` with `model`, `name` and
-    `context_tokens`, a model on a computer of the operator's that the broker reaches through `/run/halugraph-local/llm.sock`. Do not set it yet: workspaces and pages do
-    not offer it in this version, and the host's steps are not written. A release from before it refuses the key: remove it before a rollback.
+  * **A local model** *(spec §13.17 The local model; optional, in the shipped `cloud.yaml` only as comments)*: `ai.local` with `model`, `name` and
+    `context_tokens`, a model on a computer of the operator's that the broker reaches through `/run/halugraph-local/llm.sock`. Runbook "A local model": on the
+    host the account `halugraph-local`, `/etc/tmpfiles.d/halugraph-local.conf`, `/etc/ssh/sshd_config.d/00-halugraph-local.conf` and `/etc/ssh/halugraph-local.keys`; on the
+    model's computer the account `halugraph-tunnel` with the only secret, its SSH key in `/etc/halugraph-tunnel/`, `halugraph-tunnel.service`, and a drop-in that gives the model server an account of its own,
+    no network and a limit on its ordinary memory (what a GPU driver holds is not counted). Dependencies: OpenSSH at both ends (tried with 9.6p1 and 10.2p1), the site's SSH reachable from that computer, no new port.
+    `ai.local` goes in last; adding or removing it restarts the broker, which also ends Gemini requests that are not done after 30 s. A release from before it refuses the key: remove it before a rollback.
   * **Rollback** to a release from before 0.1.0-f748f3d: one `model:` instead of `models:`, no `cache_write` (its rate goes into
     `input`), no `thinking` of `minimal` or `xhigh`, first.
   * **Rollback** to a release without halugraph AI: stop and disable `halugraph-ai.service`, remove `ai:` from

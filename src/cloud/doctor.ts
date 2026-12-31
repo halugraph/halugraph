@@ -129,8 +129,12 @@
  *   prints a route, else fails: DNS and the routing table only;
  * * `ai-usage` — `/var/lib/halugraph-ai` halugraph-ai 0700; no `usage-*.json` of a newer schema (read
  *   `O_NOFOLLOW | O_NONBLOCK`); today's `usage-<day>.damaged-<n>.json` warns (the day is closed).
+ * * `ai-local` (skipped without `ai.local`) — **lstat only**: `/run/halugraph-local` 0770 halugraph-ai:halugraph-local, nobody but
+ *   the tunnel's account in that group (the gateway's user least of all), `llm.sock` a socket the broker can open, not a
+ *   link: else it fails. A missing account, folder or socket, and any last known state of the broker's (from `ai-broker`'s
+ *   `hello`) but `ready`, only warn: the model's computer may be off;
  * `doctor --json` adds `facts.ai` (the configuration, today's price, the service, the broker's hello, the IPv6 lookup,
- * the workspaces' listeners, the usage files) — never the key.
+ * the workspaces' listeners, the usage files, with `ai.local` its state) — never the key.
  *
  * With `auth: password` (spec §13.3 Password sign-in) there is no GitHub App: its checks and its credentials
  * (`github-client-secret`, `github-app-key`) are skipped, every ACL entry must hold a usable password hash (one without
@@ -153,6 +157,7 @@ import { featuredMax } from '../shared/featured';
 import { cleanAiText, formatUsd, minReserveMicroUsd, priceFor, utcDay, type AiPrice } from '../shared/halugraphAi';
 import { GOOGLE_KEY_MAX_BYTES, googleKeyProblem } from './aiKey';
 import { AI_USAGE_SCHEMA } from './ai/usage';
+import { AI_LOCAL_SOCKET } from './ai/local';
 import { AI_CONTROL_MAX_ANSWER_BYTES, AI_CONTROL_SOCKET, AI_SOCKET_DIR, AI_SOCKET_NAME, encodeControlRequest, parseControlAnswer, type HelloAnswer } from './ai/protocol';
 import type { SignupFacts, SignupFactsResult } from './auth/access';
 import { assistantFindings } from './assistants/doctorChecks';
@@ -441,6 +446,9 @@ export const AI_KEY_MAX_BYTES = GOOGLE_KEY_MAX_BYTES;
 /** At most this much of a usage file is read. */
 const AI_FILE_MAX_BYTES = 16 * MIB;
 const GATEWAY_UNIT = 'halugraph-gateway.service';
+const AI_LOCAL_RUNBOOK = 'deploy/ornio/README.md "A local model"';
+const AI_LOCAL_USER = 'halugraph-local';
+const AI_LOCAL_TMPFILES = 'halugraph-local.conf';
 const AI_STEP4 = 'deploy/ornio/README.md "halugraph AI", step 4';
 
 /** A mode as doctor prints it: four octal digits (`0751`). */
@@ -1110,6 +1118,7 @@ const AI_TITLES = {
   'ai-run-dir': "halugraph AI sockets in wsd's run folder",
   'ai-ipv6': 'IPv6 route to Google (ai.upstream_ip: ipv6)',
   'ai-usage': `halugraph AI usage files (${AI_STATE_DIR})`,
+  'ai-local': `halugraph AI's local model (${AI_LOCAL_SOCKET})`,
 } as const;
 type AiFindingId = keyof typeof AI_TITLES;
 
@@ -1481,6 +1490,50 @@ async function halugraphAiFindings(deps: DoctorDeps, config: CloudConfig, app: s
     facts.usage = { files: files.length, damagedToday };
     verdict('ai-usage', [], warns, `halugraph-ai 0700; ${files.length} usage file${files.length === 1 ? '' : 's'}, none of a newer schema; nothing damaged today`);
   });
+  // ai-local: the tunnel's folder and socket (lstat only) and the last state the broker told ai-broker's hello
+  const local = ai.local;
+  if (!local) add('ai-local', 'skip', 'no ai.local in cloud.yaml');
+  else {
+    await guard('ai-local', async () => {
+      const dir = path.posix.dirname(AI_LOCAL_SOCKET);
+      const fails: { detail: string; fix: string }[] = [];
+      const warns: { detail: string; fix: string }[] = [];
+      const FIX_DIR = `sudo install -m 0644 /opt/halugraph/current/deploy/ornio/tmpfiles/${AI_LOCAL_TMPFILES} /etc/tmpfiles.d/ && sudo systemd-tmpfiles --create /etc/tmpfiles.d/${AI_LOCAL_TMPFILES}`;
+      const FIX_LINK = `nothing, if that computer is off; else, on it: systemctl status halugraph-tunnel, and the model server (${AI_LOCAL_RUNBOOK})`;
+      const group = groups.get(AI_LOCAL_USER);
+      const info = await deps.fileInfo(dir);
+      if (!group || !users.has(AI_LOCAL_USER)) warns.push({ detail: `no account ${AI_LOCAL_USER}: the tunnel is not set up`, fix: AI_LOCAL_RUNBOOK });
+      else {
+        // whoever passes the folder reaches the model server without the broker's checks
+        const primary = [...users].filter(([, u]) => u.gid === group.gid).map(([name]) => name);
+        for (const name of new Set([...group.members, ...primary])) {
+          if (name !== AI_LOCAL_USER) fails.push({ detail: `${name} is in group ${AI_LOCAL_USER}: it reaches the model server past the broker`, fix: `sudo gpasswd -d ${name} ${AI_LOCAL_USER} (sudo usermod -g where it is the primary group), then restart what runs as ${name}` });
+        }
+        if (!info) warns.push({ detail: `${dir} is missing`, fix: FIX_DIR });
+        else if (info.isSymlink || info.isDir === false) fails.push({ detail: `${dir} is not a folder (not followed)`, fix: `look who made it, move it away, then ${FIX_DIR}` });
+        else {
+          const nameOf = (id: number | undefined, known: Map<string, { uid?: number; gid: number }>, key: 'uid' | 'gid') => (id === 0 ? 'root' : ([...known].find(([, v]) => v[key] === id)?.[0] ?? String(id ?? '?')));
+          if ((info.mode & 0o7777) !== 0o770 || info.uid !== uidAi || (info.gid !== undefined && info.gid !== group.gid)) {
+            fails.push({ detail: `${dir} is ${mode4(info)} ${nameOf(info.uid, users, 'uid')}:${nameOf(info.gid, groups, 'gid')}, not 0770 halugraph-ai:${AI_LOCAL_USER}`, fix: FIX_DIR });
+          }
+          const s = await deps.fileInfo(AI_LOCAL_SOCKET);
+          const FIX_SOCK = `only the tunnel should write there: look who made it, sudo rm ${AI_LOCAL_SOCKET}, then restart halugraph-tunnel on the model's computer`;
+          if (!s) warns.push({ detail: `no ${AI_LOCAL_SOCKET}: the tunnel has not connected`, fix: FIX_LINK });
+          else if (s.isSymlink) fails.push({ detail: `${AI_LOCAL_SOCKET} is a symbolic link (not followed)`, fix: FIX_SOCK });
+          else if (!s.isSocket) fails.push({ detail: `${AI_LOCAL_SOCKET} is not a socket`, fix: FIX_SOCK });
+          else if ((s.mode & 0o002) === 0) fails.push({ detail: `${AI_LOCAL_SOCKET} is ${mode4(s)}: the broker cannot connect`, fix: `StreamLocalBindMask 0111 in sshd's block for ${AI_LOCAL_USER} (${AI_LOCAL_RUNBOOK}), reload sshd, then restart halugraph-tunnel on the model's computer` });
+        }
+      }
+      const hello = facts.broker as HelloAnswer | null;
+      const state = hello?.local?.state ?? null;
+      facts.local = { state };
+      if (!hello) warns.push({ detail: `${local.name}: its state is not known, the broker does not answer`, fix: 'see ai-broker' });
+      else if (state === null) warns.push({ detail: 'the broker runs without ai.local', fix: 'sudo systemctl restart halugraph-ai (it reads its copy of cloud.yaml at its start; Gemini requests that are not done after 30 s are ended)' });
+      else if (state === 'off') warns.push({ detail: `${local.name} cannot be reached: its computer may be off`, fix: FIX_LINK });
+      else if (state === 'starting') warns.push({ detail: `${local.name} is not ready yet`, fix: `wait, or look at the model server (${AI_LOCAL_RUNBOOK})` });
+      verdict('ai-local', fails, warns, `${local.name}: ready; ${dir} 0770 halugraph-ai:${AI_LOCAL_USER}`);
+    });
+  }
   return { findings, facts };
 }
 

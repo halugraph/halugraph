@@ -2474,8 +2474,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     const STATUS = (groups: string) => `Name:\tnode\nUmask:\t0022\nState:\tS (sleeping)\nPid:\t1234\nUid:\t998\t998\t998\t998\nGid:\t998\t998\t998\t998\nGroups:\t${groups}\n`;
     const NET_UNIX = NET_UNIX_HEAD + unixRow('/run/systemd/private') + unixRow(`${RUN}/ws/7/ai/gemini.sock`) + unixRow(`${RUN}/ws/7/ai/gemini.sock`, { flags: '00000000', st: '03', inode: 88201 });
     const ROUTE = 'default via fe80::1 dev eno1 proto ra metric 100 expires 1797sec pref medium\n';
-    const HELLO = (state: { on: true } | { on: false; reason: string } = { on: true }, over: { model?: string; models?: string[]; version?: string } = {}) =>
-      encodeControlAnswer({ protocol: 1, version: over.version ?? '0.7.0', state, model: over.models?.[0] ?? over.model ?? 'gemini-3.8-flash', ...(over.models ? { models: over.models } : {}), day: '2026-10-01' });
+    const HELLO = (state: { on: true } | { on: false; reason: string } = { on: true }, over: { model?: string; models?: string[]; version?: string; local?: 'ready' | 'starting' | 'off' } = {}) =>
+      encodeControlAnswer({ protocol: 1, version: over.version ?? '0.7.0', state, model: over.models?.[0] ?? over.model ?? 'gemini-3.8-flash', ...(over.models ? { models: over.models } : {}), day: '2026-10-01', ...(over.local ? { local: { state: over.local } } : {}) });
     const usageFile = (schema: number, day: string) =>
       JSON.stringify({ schema, day, total: { microUsd: 0, reservedMicroUsd: 0, requests: 0, chargedAsReserved: { requests: 0, microUsd: 0 }, estimateBelowActual: 0 }, users: {}, usedUp: { total: false, users: [] }, summarized: false, damaged: false });
     const dirInfo = (mode: number, uid = 0, gid = 0): FileInfo => ({ uid, gid, mode: 0o40000 | mode, size: 4096, isFile: false, isDir: true });
@@ -2584,6 +2584,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       expect(bad, JSON.stringify(bad)).toEqual([]);
       expect(r.exitCode).toBe(0);
       for (const id of IDS) expect(find(r, id)?.status, id).toBe('pass');
+      expect(find(r, 'ai-local')).toEqual({ id: 'ai-local', status: 'skip', title: "halugraph AI's local model (/run/halugraph-local/llm.sock)", detail: 'no ai.local in cloud.yaml' });
       expect(find(r, 'ai-config').detail).toBe("gemini-3.8-flash, thinking medium, access everyone; $5.00 per user and $15.00 in all per UTC day; today's price (from 2026-09-02): $0.75 input, $3.75 output, $0.075 cached input per 1M tokens; upstream_ip ipv6");
       expect(find(r, 'ai-service').detail).toBe("active, enabled; the release's unit");
       expect(find(r, 'cred:gemini-api-key').detail).toBe(`${KEY_FILE}: root 0400; loaded by the running service`);
@@ -2622,7 +2623,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     it('without ai: every halugraph AI check is skipped and nothing of halugraph AI is asked or read', async () => {
       const { r, runner, seen } = await run({ loadConfig: async () => ({ ...aiCfg, ai: null }) as CloudConfig });
       expect(find(r, 'ai-config')).toMatchObject({ status: 'skip', detail: 'halugraph AI is off (no ai: in cloud.yaml)' });
-      for (const id of IDS.slice(1)) expect(find(r, id), id).toMatchObject({ status: 'skip', detail: 'no ai: in cloud.yaml' });
+      for (const id of [...IDS.slice(1), 'ai-local']) expect(find(r, id), id).toMatchObject({ status: 'skip', detail: 'no ai: in cloud.yaml' });
       expect(runner.lines().filter((l) => /halugraph-ai|getent|ip -6|MainPID/.test(l))).toEqual([]);
       expect(seen.filter((s) => s.fn === 'aiControl' || /gemini|halugraph-ai|tmpfiles|\/ws(\/|$)|net\/unix|\/etc\/group/.test(s.path))).toEqual([]);
       expect(r.facts.ai).toBeUndefined();
@@ -2822,6 +2823,76 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
         expect(missing).toMatchObject({ status: 'warn', detail: expect.stringContaining(`${TMPFILES_FILE} is not installed`), fix: expect.stringContaining(`install -m 0644 /opt/halugraph/current/deploy/ornio/tmpfiles/halugraph.conf ${TMPFILES_FILE}`) });
         const differs = find((await run({ texts: { [TMPFILES_FILE]: 'd /run/halugraph-wsd 0750 root halugraph -\n' } })).r, 'ai-run-dir');
         expect(differs).toMatchObject({ status: 'warn', detail: expect.stringContaining(`${TMPFILES_FILE} differs from this release's deploy/ornio/tmpfiles/halugraph.conf`) });
+      });
+    });
+
+    describe('ai-local (the local model): the folder, the group, the socket and the last known state', () => {
+      const DIR = '/run/halugraph-local';
+      const SOCK = `${DIR}/llm.sock`;
+      const G_LOCAL = 996;
+      const GROUP_L = `${GROUP}halugraph-local:x:${G_LOCAL}:\n`;
+      const PASSWD_L = `${PASSWD}halugraph-local:x:995:${G_LOCAL}::/nonexistent:/usr/sbin/nologin\n`;
+      const llm: FileInfo = { uid: 995, gid: G_LOCAL, mode: 0o140666, size: 0, isFile: false, isDir: false, isSocket: true };
+      const localCfg = { ...aiCfg, ai: { ...AI_ON, local: { model: 'qwen4-35b-a3b', name: 'Qwen4 35B', contextTokens: 524288 } } } as CloudConfig;
+      const local = async (o: AiOver = {}) => {
+        const x = await run({
+          loadConfig: async () => localCfg,
+          hello: async () => HELLO({ on: true }, { local: 'ready' }),
+          ...o,
+          files: { [DIR]: dirInfo(0o770, AI_UID, G_LOCAL), [SOCK]: llm, ...o.files },
+          texts: { '/etc/group': GROUP_L, '/etc/passwd': PASSWD_L, ...o.texts },
+        });
+        return { ...x, f: find(x.r, 'ai-local') };
+      };
+
+      it('passes when all is right; only lstat, never a connection of its own', async () => {
+        const { f, r, seen } = await local();
+        expect(f).toMatchObject({ status: 'pass', detail: `Qwen4 35B: ready; ${DIR} 0770 halugraph-ai:halugraph-local` });
+        expect(r.facts.ai).toMatchObject({ local: { state: 'ready' } });
+        expect(seen.filter((s) => s.path.startsWith(DIR)).every((s) => s.fn === 'lstat')).toBe(true);
+        expect(seen.filter((s) => s.fn === 'aiControl')).toHaveLength(1);
+      });
+
+      it('warns, never fails, for what a computer that is off looks like', async () => {
+        for (const [name, o, detail] of [
+          ['off', { hello: async () => HELLO({ on: true }, { local: 'off' }) }, /cannot be reached/],
+          ['starting', { hello: async () => HELLO({ on: true }, { local: 'starting' }) }, /not ready yet/],
+          ['no socket', { files: { [SOCK]: null }, hello: async () => HELLO({ on: true }, { local: 'off' }) }, /no .*llm\.sock: the tunnel has not connected/],
+          ['no folder', { files: { [DIR]: null } }, /\/run\/halugraph-local is missing/],
+          ['no account', { texts: { '/etc/group': GROUP, '/etc/passwd': PASSWD } }, /no account halugraph-local/],
+          ['a broker without it', { hello: async () => HELLO() }, /the broker runs without ai\.local/],
+          ['no broker', { hello: async () => Promise.reject(new Error('connect ECONNREFUSED')) }, /state is not known/],
+        ] as [string, AiOver, RegExp][]) {
+          const { f, r } = await local(o);
+          expect(f, name).toMatchObject({ status: 'warn', detail: expect.stringMatching(detail) });
+          expect(f.fix, name).toBeTruthy();
+          expect(r.exitCode, name).not.toBe(1);
+        }
+        expect((await local({ hello: async () => HELLO({ on: true }, { local: 'off' }) })).f.fix).toMatch(/^nothing, if that computer is off/);
+      });
+
+      it('fails for a folder, a group or a socket that lets in somebody else, or the wrong one', async () => {
+        for (const [name, o, detail] of [
+          ['setgid', { files: { [DIR]: dirInfo(0o2770, AI_UID, G_LOCAL) } }, /is 2770 halugraph-ai:halugraph-local, not 0770/],
+          ['open to all', { files: { [DIR]: dirInfo(0o775, AI_UID, G_LOCAL) } }, /is 0775 /],
+          ['closed to the tunnel', { files: { [DIR]: dirInfo(0o700, AI_UID, G_LOCAL) } }, /is 0700 /],
+          ['the group of the gateway', { files: { [DIR]: dirInfo(0o770, AI_UID, G_AI) } }, /is 0770 halugraph-ai:halugraph-ai, not/],
+          ['another owner', { files: { [DIR]: dirInfo(0o770, 0, G_LOCAL) } }, /is 0770 root:halugraph-local, not/],
+          ['a link as folder', { files: { [DIR]: linkInfo } }, /is not a folder/],
+          ['the gateway in the group', { texts: { '/etc/group': `${GROUP}halugraph-local:x:${G_LOCAL}:halugraph\n` } }, /halugraph is in group halugraph-local/],
+          ['the gateway, by its primary group', { texts: { '/etc/passwd': PASSWD_L.replace(`halugraph:x:998:${G_HALUGRAPH}`, `halugraph:x:998:${G_LOCAL}`) } }, /halugraph is in group halugraph-local/],
+          ['anybody else in the group', { texts: { '/etc/group': `${GROUP}halugraph-local:x:${G_LOCAL}:halugraph-local,www-data\n` } }, /www-data is in group halugraph-local/],
+          ['a link as socket', { files: { [SOCK]: linkInfo } }, /llm\.sock is a symbolic link \(not followed\)/],
+          ['a file as socket', { files: { [SOCK]: fileInfo(0o666, 995) } }, /llm\.sock is not a socket/],
+          ['closed to the broker', { files: { [SOCK]: { ...llm, mode: 0o140600 } } }, /llm\.sock is 0600: the broker cannot connect/],
+        ] as [string, AiOver, RegExp][]) {
+          const { f, r } = await local(o);
+          expect(f, name).toMatchObject({ status: 'fail', detail: expect.stringMatching(detail) });
+          expect(f.fix, name).toBeTruthy();
+          expect(r.exitCode, name).toBe(1);
+        }
+        // nothing is looked at through a link
+        expect((await local({ files: { [DIR]: linkInfo } })).seen.some((s) => s.path === SOCK)).toBe(false);
       });
     });
 
