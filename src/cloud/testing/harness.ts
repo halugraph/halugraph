@@ -62,6 +62,8 @@
  * after the gateway. **Never a real Gemini key or call**: the harness refuses to start — before anything — when
  * `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` is set in its environment
  * (`geminiKeyEnvProblem`, src/cloud/dev.ts), with or without `ai`. `ai: harnessAiModels()`: two models, and a strict fake.
+ * *(the local model)* With `local` in `ai` (`HARNESS_AI_LOCAL`) also the fake model server (`startFakeLocalModel`) on a socket of its own, asked for its
+ * state every second; `h.ai.local` is that fake. **Never a real one**: the broker gets no other path.
  *
  * Test-only (and `halugraph-cloud dev`): never imported by product code.
  */
@@ -75,11 +77,12 @@ import os from 'node:os';
 import path from 'node:path';
 import v8 from 'node:v8';
 import vm from 'node:vm';
-import type { AiConfig, Clock, CloudConfig, GatewaySecrets, WorkspaceEndpoint, WsdApi } from '../contracts';
+import type { AiConfig, AiLocalConfig, Clock, CloudConfig, GatewaySecrets, WorkspaceEndpoint, WsdApi } from '../contracts';
 import type { AiBrokerProcess } from '../ai/server';
 import type { AiUsageStore } from '../ai/usage';
 import { geminiKeyEnvProblem } from '../dev';
 import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini, type FakeGeminiReply } from './fakeGemini';
+import { startFakeLocalModel, type FakeLocalModel, type FakeLocalReply } from './fakeLocalModel';
 import { hashPassword } from '../auth/passwords';
 import { startGateway, type StartGatewayOptions } from '../gateway/server';
 import { createGithubApp } from '../wsd/githubApp';
@@ -239,12 +242,16 @@ export interface CloudHarnessOptions {
   workspaceEnv?: Record<string, string>;
   /** *(halugraph AI)* The fake Gemini's default reply (default: its own three chunks). */
   geminiReply?: FakeGeminiReply;
+  /** *(the local model)* The fake model server's default reply (default: its own three chunks). */
+  localReply?: FakeLocalReply;
 }
 
 /** *(halugraph AI)* The harness's halugraph AI (`ai` given), else null. */
 export interface HarnessAi {
   /** The fake Gemini: the broker's only upstream. */
   gemini: FakeGemini;
+  /** *(the local model)* The fake model server (`power(false)`: the computer is off); null without `ai.local`. */
+  local: FakeLocalModel | null;
   /** The broker's state folder, `<data_dir>/halugraph-ai`. */
   stateDir: string;
   /** The broker in process; a new one after `restartBroker()`. */
@@ -275,6 +282,9 @@ export function harnessAiConfig(over: true | Partial<AiConfig> = true): AiConfig
   };
   return over === true ? base : { ...base, ...over };
 }
+
+/** *(the local model, spec §13.17)* An `ai.local` for the harness: `ai: harnessAiModels({ local: HARNESS_AI_LOCAL })`. */
+export const HARNESS_AI_LOCAL: Readonly<AiLocalConfig> = Object.freeze({ model: 'test-35b', name: 'Test 35B', contextTokens: 524_288 });
 
 /** The two models of `harnessAiModels`, the default first. */
 export const HARNESS_AI_MODELS = Object.freeze(['gemini-helium', 'gemini-4-carbon'] as const);
@@ -747,6 +757,14 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   const aiConfig: AiConfig | null = o.ai ? harnessAiConfig(o.ai) : null;
   const aiOverrides = (): Partial<CloudConfig> => (aiConfig ? { ai: aiConfig } : {});
   const gemini: FakeGemini | null = aiConfig ? await startFakeGemini({ key: FAKE_GEMINI_KEY, model: aiConfig.model, ...(aiConfig.models ? { models: aiConfig.models.map((m) => m.model), strict: true as const } : {}), ...(o.geminiReply ? { defaultReply: o.geminiReply } : {}) }) : null;
+  // a folder of its own: a socket's path is at most about 100 bytes, and the data folder may be anywhere
+  const localDir = aiConfig?.local ? await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-llm-')) : null;
+  const localModel = aiConfig?.local && localDir ? await startFakeLocalModel({ socket: path.join(localDir, 'llm.sock'), model: aiConfig.local.model, ...(o.localReply ? { defaultReply: o.localReply } : {}) }) : null;
+  const closeFakes = async () => {
+    await gemini?.close();
+    await localModel?.close();
+    if (localDir) await fsp.rm(localDir, { recursive: true, force: true });
+  };
   const aiStateDir = path.join(dataDir, 'halugraph-ai');
   let aiBroker: { broker: AiBrokerProcess; usage: AiUsageStore } | null = null;
   const openAiBroker = async (cfg: CloudConfig): Promise<{ broker: AiBrokerProcess; usage: AiUsageStore }> => {
@@ -755,7 +773,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     const usage = await openAiUsage({ dir: aiStateDir, clock, log, totalBudget: () => cfg.ai?.totalBudgetMicroUsd ?? 0 });
     try {
       // the fake's origin is loopback: no remoteUpstream (createAiBroker refuses anything else without it)
-      const broker = await createAiBroker({ config: (await brandedConfig(cfg)).config, key: FAKE_GEMINI_KEY, stateDir: aiStateDir, usage, upstream: { origin: gemini!.url, family: 4 }, clock, log, version: cfg.version });
+      const broker = await createAiBroker({ config: (await brandedConfig(cfg)).config, key: FAKE_GEMINI_KEY, stateDir: aiStateDir, usage, upstream: { origin: gemini!.url, family: 4 }, ...(localModel ? { localSocket: localModel.socket, localTimeouts: { readyEveryMs: 1000 } } : {}), clock, log, version: cfg.version });
       return { broker, usage };
     } catch (e) {
       await usage.close().catch(() => undefined);
@@ -814,7 +832,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   }
   if (!gateway || !config || !startOptions) {
     await closeAiBroker();
-    await gemini?.close();
+    await closeFakes();
     await gh?.close();
     await templateServer?.close();
     await removeTree(ownTemp);
@@ -1044,6 +1062,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
       aiConfig && gemini
         ? {
             gemini,
+            local: localModel,
             stateDir: aiStateDir,
             get broker() {
               if (!aiBroker) throw new Error('the halugraph AI broker of the harness is not running');
@@ -1061,7 +1080,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
       } finally {
         // (halugraph AI) the broker and the fake Gemini after the gateway (its client no longer asks)
         await closeAiBroker();
-        await gemini?.close();
+        await closeFakes();
         // the gateway closes the wsd it was given; this makes sure no workspace outlives the harness
         await localWsd?.shutdown().catch(() => undefined);
         await gh?.close();

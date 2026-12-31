@@ -131,7 +131,7 @@ export function AutoStartNotice({ terminalButton = true, inPanel = false }: { te
   const model = terminal.aiModel ?? (models?.listed ? models.models[0]?.model : undefined) ?? ai?.model;
   const note = ai && model !== undefined && !known && (
     <Typography variant="caption" component="p" data-testid="ai-auto-started-note" sx={{ color: 'text.secondary', m: 0, lineHeight: 1.45 }}>
-      <NoteText text={HALUGRAPH_AI_NOTE(halugraphAiSite(), model, ai.budgetMicroUsd, several === undefined ? undefined : several === ai.model ? 'default' : 'yours')} />
+      <NoteText text={HALUGRAPH_AI_NOTE(halugraphAiSite(), model, ai.budgetMicroUsd, several === undefined ? undefined : several === ai.model ? 'default' : 'yours', ai.local?.name)} />
     </Typography>
   );
   const lines = several === undefined ? [] : autoStartModelLines(models!.models, several, loadAiModel(root));

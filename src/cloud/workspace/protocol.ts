@@ -13,7 +13,7 @@ import { isValidBranchName, isValidSlug, LOGIN_RE } from '../../shared/cloudName
 import type { HostedInfo } from '../../shared/types';
 import type { CloudZipPartSize } from '../../shared/cloudApi';
 import { AGENT_FILES_LIMITS, MAX_ZIP_UPLOAD_MB, ZIP_HISTORY_PROBLEMS, ZIP_SKIP_REASONS, asAgentFilesInfo, type ZipHistoryProblem, type ZipSkipReason } from '../../shared/zipRules';
-import { isAiModel, isAiText, isAiThinking } from '../../shared/halugraphAi';
+import { isAiLocalNamed, isAiModel, isAiText, isAiThinking } from '../../shared/halugraphAi';
 import { parseOffer } from '../../shared/offeredAgents';
 import type { AiStartOptions, SupervisorActivity, SupervisorClient, SupervisorDiskState, SupervisorProject, SupervisorStartOptions, SupervisorZipCheck } from '../contracts';
 
@@ -394,15 +394,25 @@ function asAiStartModels(v: unknown, first: string): AiStartModel[] | string {
   return out;
 }
 
+/** The local model, or null when anything about it is malformed. */
+function asAiStartLocal(v: unknown): AiStartOptions['local'] | null {
+  if (!isAiLocalNamed(v)) return null;
+  const { contextTokens, maxOutputTokens } = v as Record<string, unknown>;
+  if (!within(contextTokens, AI_START_LIMITS.contextTokens) || !within(maxOutputTokens, AI_START_LIMITS.maxOutputTokens)) return null;
+  return { model: v.model, name: v.name, contextTokens, maxOutputTokens };
+}
+
+const within = (x: unknown, [lo, hi]: readonly [number, number]): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= lo && x <= hi;
+
 /**
  * *(halugraph AI, spec §13.17 Start options)* `SupervisorStartOptions.ai` checked field by field → a fresh object with
- * only the known fields (a newer gateway's extra field is dropped), or the name of the first bad field.
+ * only the known fields (a newer gateway's extra field is dropped), or the name of the first bad field. A malformed `local`
+ * is dropped like an unknown field: an extra must not stop a project.
  */
 function asAiStartOptions(v: unknown): AiStartOptions | string {
   if (!isObj(v)) return 'ai';
   if (!isAiModel(v.model)) return 'ai.model';
   if (!AI_THINKING.includes(v.thinking)) return 'ai.thinking';
-  const within = (x: unknown, [lo, hi]: readonly [number, number]): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= lo && x <= hi;
   if (!within(v.contextTokens, AI_START_LIMITS.contextTokens)) return 'ai.contextTokens';
   if (!within(v.maxOutputTokens, AI_START_LIMITS.maxOutputTokens)) return 'ai.maxOutputTokens';
   const out: AiStartOptions = { model: v.model, thinking: v.thinking as AiStartOptions['thinking'], contextTokens: v.contextTokens, maxOutputTokens: v.maxOutputTokens };
@@ -416,6 +426,8 @@ function asAiStartOptions(v: unknown): AiStartOptions | string {
     if (typeof models === 'string') return models;
     out.models = models;
   }
+  const local = asAiStartLocal(v.local);
+  if (local) out.local = local;
   return out;
 }
 

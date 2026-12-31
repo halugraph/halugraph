@@ -32,13 +32,17 @@
  *   (`launcher-ai-unavailable`). Where the site and this workspace have several Gemini models in common, a third radiogroup
  *   **Gemini model** (`launcher-ai-models`) chooses one; where none, halugraph AI cannot start until the workspace was restarted
  *   (`launcher-ai-models-restart`). The card asks the gateway for `me` on mount, at most once a minute. Locally none of it.
+ * - *(the local model, spec §13.17)* Where `me.ai.local` is there the group is called **Model**, stands also with one Gemini model, and ends
+ *   with the local one: where it runs, what keeps it from starting. It is never preselected. `me.ai.problem` is Google's alone and holds
+ *   up only a Gemini start; the local model's own reasons only its own. While it is chosen and cannot be reached, the card asks the
+ *   gateway every {@link LOCAL_POLL_MS} and says when it is back (`launcher-ai-local-state`, a status region). A chosen one that the site took away leaves nothing selected and Start off.
  * - *(brands, spec §13.18)* On a site whose brand lists its AIs only those are here, in its order (`useOffer`): the OpenCode row
  *   stands for `opencode` and for the site's own AI, "Model for OpenCode" shows the listed ones, and with the site's own alone
  *   OpenCode never starts with another model (`siteOnly`). Nothing left for this account → one line
  *   (`launcher-nothing-offered`). An AI the page lists and the project server, started before, does not: `launcher-offer-restart` with
  *   **Restart workspace**. The gateway does not answer: `launcher-ai-silent`. Without a list every line here is as before.
  */
-import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Box, Button, ButtonBase, CircularProgress, LinearProgress, Typography, type SxProps, type Theme } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
 import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
@@ -56,7 +60,7 @@ import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { SvgIconComponent } from '@mui/icons-material';
 import type { CloudAiInfo } from '../../shared/cloudApi';
-import { geminiDisplayName } from '../../shared/halugraphAi';
+import { geminiDisplayName, isAiLocalModel } from '../../shared/halugraphAi';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { useHostedPage } from '../cloud/hosted';
 import { RESTART_TITLE, restartWorkspace } from '../cloud/restart';
@@ -73,11 +77,17 @@ import { monoFont } from '../theme';
 import {
   AGENT_FILES_HIDE,
   AGENT_LABEL,
+  AI_LOCAL_CAPTION,
+  AI_LOCAL_GONE,
   AI_MODELS_CAPTION,
+  AI_MODELS_LOCAL_CAPTION,
+  AI_MODEL_LABEL,
   AI_SUBCHOICE_LABEL,
   CHOICE_LABEL,
   GEMINI_MODEL_LABEL,
   HALUGRAPH_AI_LABEL,
+  HALUGRAPH_AI_LOCAL_NOTE,
+  HALUGRAPH_AI_LOCAL_SECONDARY,
   HALUGRAPH_AI_MODELS_RESTART,
   HALUGRAPH_AI_NOTE,
   HALUGRAPH_AI_RESTART_HINT,
@@ -88,6 +98,8 @@ import {
   agentFilesNote,
   OPENCODE_TYPE_PROMPT,
   agentTerminals,
+  aiLocalLine,
+  aiLocalStuck,
   aiModelLine,
   cliStatus,
   halugraphAiOf,
@@ -121,6 +133,8 @@ import {
 import { mayName, say } from '../brand';
 
 export const LAUNCHER_MAX_WIDTH = 620;
+/** While the local model is chosen and cannot start: how often the card asks whether it can. */
+export const LOCAL_POLL_MS = 15_000;
 
 /** The accent and icon of each option (generic icons: no product logos). */
 const CHOICE_LOOK: Record<LauncherChoice, { icon: SvgIconComponent; /** null: the page's own. */ accent: string | null }> = {
@@ -208,9 +222,11 @@ function AgentFilesNote({ agent }: { agent: AgentCli }) {
   );
 }
 
-/** *(halugraph AI)* `HALUGRAPH_AI_NOTE` for this user and the model selected (`several`: from several; the site's default is nobody's choice), or null before the gateway said `me.ai`. */
+/** *(halugraph AI)* The note for this user and the model selected (`several`: from several; the site's default is nobody's choice), or null before the gateway said `me.ai` (the local one: or no longer names it). */
 function halugraphAiNote(ai: CloudAiInfo | undefined, model: string | undefined, several: boolean): string | null {
-  return ai ? HALUGRAPH_AI_NOTE(halugraphAiSite(), model ?? ai.model, ai.budgetMicroUsd, !several ? undefined : model === undefined || model === ai.model ? 'default' : 'yours') : null;
+  if (!ai) return null;
+  if (isAiLocalModel(model)) return ai.local?.model === model ? HALUGRAPH_AI_LOCAL_NOTE(halugraphAiSite(), ai.local.name) : null;
+  return HALUGRAPH_AI_NOTE(halugraphAiSite(), model ?? ai.model, ai.budgetMicroUsd, !several ? undefined : model === undefined || model === ai.model ? 'default' : 'yours', ai.local?.name);
 }
 
 /**
@@ -371,7 +387,8 @@ interface SubChoiceOption<T extends string> {
 
 interface SubChoiceProps<T extends string> {
   label: string;
-  choice: T;
+  /** null: none is selected, and the user has to choose. */
+  choice: T | null;
   options: readonly SubChoiceOption<T>[];
   dense: boolean;
   testId: string;
@@ -393,13 +410,13 @@ function SubChoice<T extends string>({ label, choice, options, dense, testId, at
   const refs = useRef<Partial<Record<T, HTMLButtonElement | null>>>({});
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const choices = options.map((o) => o.id);
-    const i = choices.indexOf(choice);
+    const i = choice === null ? -1 : choices.indexOf(choice);
     const n = choices.length;
     const next =
       e.key === 'ArrowDown' || e.key === 'ArrowRight'
         ? choices[(i + 1) % n]
         : e.key === 'ArrowUp' || e.key === 'ArrowLeft'
-          ? choices[(i - 1 + n) % n]
+          ? choices[(Math.max(i, 0) - 1 + n) % n]
           : e.key === 'Home'
             ? choices[0]
             : e.key === 'End'
@@ -416,7 +433,7 @@ function SubChoice<T extends string>({ label, choice, options, dense, testId, at
         {label}
       </Typography>
       <Box role="radiogroup" aria-labelledby={labelId} sx={{ display: 'flex', flexDirection: 'column', gap: dense ? 0.375 : 0.5 }}>
-        {options.map(({ id: c, label: name, line }) => {
+        {options.map(({ id: c, label: name, line }, i) => {
           const selected = c === choice;
           return (
             <ButtonBase
@@ -426,7 +443,7 @@ function SubChoice<T extends string>({ label, choice, options, dense, testId, at
               }}
               role="radio"
               aria-checked={selected}
-              tabIndex={selected ? 0 : -1}
+              tabIndex={selected || (choice === null && i === 0) ? 0 : -1}
               {...{ [attr]: c }}
               onClick={() => onSelect(c)}
               onKeyDown={onKeyDown}
@@ -461,7 +478,7 @@ function SubChoice<T extends string>({ label, choice, options, dense, testId, at
                 })}
               />
               <Box sx={{ minWidth: 0, flex: 1 }}>
-                <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.3, color: 'text.primary', fontSize: 13 }} noWrap>
+                <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.3, color: 'text.primary', fontSize: 13, ...(whole ? { overflowWrap: 'anywhere' } : {}) }} noWrap={!whole}>
                   {name}
                 </Typography>
                 {/* two lines at most: today's use must stay readable in the dense panel (the full text in the tooltip) */}
@@ -857,27 +874,53 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
   const opencodeInfo = infoOf('opencode');
   const opencodeShown = selectedCli === 'opencode';
   const withAi = opencodeShown && aiOffered && aiChoice === 'halugraph';
-  const aiProblem = withAi ? meAi?.problem : undefined;
-  // the Gemini model halugraph AI would start with; without one this workspace has none of the site's models
   const aiModels = useAiModels();
-  const aiModel = aiModels?.model?.model;
+  // (the local model) `gemini` everywhere else; what Google refuses is no reason against the local one, nor the other way round
+  const chosen = withAi ? (aiModels?.chosen ?? 'gemini') : 'gemini';
+  const local = aiModels?.local ?? null;
+  const localStuck = chosen === 'local' && local ? aiLocalStuck(local) : null;
+  const aiProblem = withAi && chosen === 'gemini' ? meAi?.problem : undefined;
+  // the model halugraph AI would start with; without one this workspace has none of the site's Gemini models
+  const aiModel = aiModels?.id;
   // several: the group says it beside the model
-  const aiStuck = aiProblem?.text ?? (withAi && aiModels?.models.length === 1 && aiModels.model?.blocked ? `${geminiDisplayName(aiModels.model.model)} ${aiModelLine(aiModels.model, '')}.` : undefined);
-  const noModel = withAi && !aiProblem && aiModels !== null && aiModels.model === null;
+  const aiStuck = chosen === 'gone' ? AI_LOCAL_GONE : localStuck ?? (aiProblem && local && aiLocalStuck(local) === null ? `${aiProblem.text} ${local.name} still works.` : aiProblem?.text) ?? (withAi && aiModels?.models.length === 1 && aiModels.model?.blocked ? `${geminiDisplayName(aiModels.model.model)} ${aiModelLine(aiModels.model, '')}.` : undefined);
+  const noModel = withAi && chosen === 'gemini' && !aiProblem && aiModels !== null && aiModels.model === null;
   // hosted, me.ai, a ready OpenCode without the capability: this project server started before `ai:`
   const needsRestart = opencodeShown && !aiOffered && !!meAi && statusOf('opencode') === 'ready' && halugraphAiOf(agents) === null;
   // a remembered halugraph AI that is not offered now: why, in one line (once the gateway answered)
   const unavailable = opencodeShown && hostedPage && (offer === null || offer.includes('site')) && !aiOffered && me !== null && aiRemembered === 'halugraph' && agents !== null;
-  const unavailableReason = meAi?.problem?.text ?? (needsRestart ? 'restart your workspace to get it' : undefined);
+  const unavailableReason = (meAi?.local ? undefined : meAi?.problem?.text) ?? (needsRestart ? 'restart your workspace to get it' : undefined);
   // fresh numbers and problems when the card shows halugraph AI (at most once a minute)
   const hasMeAi = !!meAi;
   useEffect(() => {
     if (hasMeAi) void refreshMeIfStale();
   }, [hasMeAi]);
-  const aiLine = meAi ? HALUGRAPH_AI_SECONDARY(halugraphAiSite(), aiModel ?? meAi.model, meAi.usedMicroUsd, meAi.budgetMicroUsd) : '';
+  // (the local model) it may be back any time
+  const waiting = chosen === 'local' && local !== null && local.state !== 'ready';
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    if (!waiting) return;
+    const ask = () => void (document.visibilityState === 'visible' && refreshMeIfStale(undefined, LOCAL_POLL_MS));
+    ask();
+    const timer = setInterval(ask, LOCAL_POLL_MS);
+    return () => {
+      clearInterval(timer);
+      setWaited(true);
+    };
+  }, [waiting]);
+  const back = waited && chosen === 'local' && local !== null && localStuck === null;
+  const aiLine = !meAi ? '' : aiModels?.chosen === 'local' && local ? HALUGRAPH_AI_LOCAL_SECONDARY(local.name) : HALUGRAPH_AI_SECONDARY(halugraphAiSite(), aiModel ?? meAi.model, meAi.usedMicroUsd, meAi.budgetMicroUsd);
   // the model / sign-in hint only while OpenCode starts with its own AI; local mode reads exactly as before
   const selectedInfo = selectedCli ? infoOf(selectedCli) : undefined;
   const shownHint = [selectedInfo?.hint?.trim(), withAi || (opencodeShown && siteOnly) ? undefined : selectedInfo?.modelHint?.trim()].filter((h): h is string => !!h).join(' ');
+
+  // (halugraph AI) the problem replaces the note; Start is off for halugraph AI only
+  const stuckNote = aiStuck && (
+    <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-ai-problem">
+      <span>{aiStuck}</span>
+      {chosen === 'local' && local?.here === false && local.state === 'ready' && <RestartWorkspaceButton reason="ai-models" />}
+    </Note>
+  );
 
   return (
     <Box
@@ -1001,15 +1044,18 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
             />
           )}
 
-          {withAi && meAi && aiModel !== undefined && aiModels !== null && aiModels.models.length > 1 && (
+          {withAi && meAi && aiModels !== null && (aiModels.mixed || (aiModel !== undefined && aiModels.models.length > 1)) && (
             <SubChoice
-              label={GEMINI_MODEL_LABEL}
+              label={aiModels.mixed ? AI_MODEL_LABEL : GEMINI_MODEL_LABEL}
               testId="launcher-ai-models"
               attr="data-model"
-              choice={aiModel}
-              options={aiModels.models.map((m) => ({ id: m.model, label: geminiDisplayName(m.model), line: aiModelLine(m, meAi.model) }))}
+              choice={aiModel ?? null}
+              options={[
+                ...aiModels.models.map((m) => ({ id: m.model, label: geminiDisplayName(m.model), line: [...(aiModels.mixed ? ['at Google'] : []), aiModelLine(m, meAi.model)].filter((x) => x !== '').join(' · ') })),
+                ...(local ? [{ id: local.model, label: local.name, line: aiLocalLine(local, halugraphAiSite()) }] : []),
+              ]}
               dense={dense}
-              caption={AI_MODELS_CAPTION}
+              caption={chosen === 'local' ? AI_LOCAL_CAPTION : local ? AI_MODELS_LOCAL_CAPTION : AI_MODELS_CAPTION}
               whole
               onSelect={aiModels.setModel}
             />
@@ -1018,7 +1064,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
           {unavailable ? (
             <Note tone="info" icon={<InfoOutlined />} testId="launcher-ai-unavailable">
               <span>{halugraphAiUnavailable(unavailableReason)}</span>
-              {needsRestart && !meAi?.problem && <RestartWorkspaceButton />}
+              {needsRestart && (!meAi?.problem || meAi.local) && <RestartWorkspaceButton />}
             </Note>
           ) : (
             needsRestart && (
@@ -1099,18 +1145,26 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
                 variant="contained"
                 size="large"
                 fullWidth
-                disabled={selectedStatus === 'checking' || ended !== null || !!aiProblem || noModel || (withAi && aiModels?.model?.blocked !== undefined) || (opencodeShown && siteOnly && !withAi)}
+                disabled={selectedStatus === 'checking' || ended !== null || !!aiProblem || noModel || chosen === 'gone' || localStuck !== null || (withAi && aiModels?.model?.blocked !== undefined) || (opencodeShown && siteOnly && !withAi)}
                 startIcon={selectedStatus === 'checking' ? <CircularProgress size={14} thickness={5} color="inherit" /> : <PlayArrowRounded />}
                 onClick={() => void startAgent(selectedCli, withAi ? { model: aiModel } : undefined)}
                 sx={{ py: 0.75, fontWeight: 600 }}
               >
                 {connected || runningHere ? `Start another ${AGENT_LABEL[selectedCli]}` : `Start ${AGENT_LABEL[selectedCli]}`}
               </Button>
+              {local !== null && opencodeShown && (
+                // (the local model) it goes and comes back without a click: said to screen readers too
+                <Box role="status" data-testid="launcher-ai-local-state" sx={{ '&:empty': { mt: -0.75 } }}>
+                  {stuckNote}
+                  {back && (
+                    <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0 }}>
+                      {local.name} can be reached again.
+                    </Typography>
+                  )}
+                </Box>
+              )}
               {aiStuck ? (
-                // (halugraph AI) the problem replaces the note; Start is off for halugraph AI only
-                <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-ai-problem">
-                  <span>{aiStuck}</span>
-                </Note>
+                local === null && stuckNote
               ) : noModel ? (
                 <Note tone="info" icon={<InfoOutlined />} testId="launcher-ai-models-restart">
                   <span>{HALUGRAPH_AI_MODELS_RESTART}</span>

@@ -23,7 +23,7 @@ the app — no separate terminal window, no commands to copy.
 | `connect.ts` | *(chat first)* `showConnect()` (every **How to connect**: the Agent panel, and in the plain chat the launcher with the keyboard), `offerConnect()` (the launcher in the chat, when no agent runs in a terminal) |
 | `state.ts` | zustand `useLauncher`: the CLIs found (`refreshAgents`, `useAgentsAvailable`), the per-project pick (`useLauncherChoice`, `chooseLauncherOption`), the launch in progress (`startAgent`, `dismissLaunch`, `quickStartAgent`), `openAgentTerminal`, `useAgentTerminals`; *(M7, zip)* `agentFiles` (from the same answer, `fetchAgentsAnswer`; kept on a failed check) and `dismissAgentFiles()` (**Hide this note**: `api.agentFilesDismiss()` with the terminal token, then a check with `?refresh=1`; a failure is a notification) |
 | `AgentLauncher.tsx` | `<AgentLauncher dense? />` (the card) and `<AgentTerminalButton />` |
-| `AiStoppedNotice.tsx` | *(halugraph AI, spec §13.17)* the toast and the Agent panel's notice when halugraph AI stopped a running OpenCode (`me.ai.problem`, or a `lastError` newer than the terminal's start and the last dismissal): "Agent stopped: <text>" with **Open terminal**, **Cancel compile** (while a compile is queued or running) and **Use your own AI** (closes that terminal, then starts OpenCode with the artist's own model) |
+| `AiStoppedNotice.tsx` | *(halugraph AI, spec §13.17)* the toast and the Agent panel's notice when halugraph AI stopped a running OpenCode (`me.ai.problem`, or a `lastError` newer than the terminal's start and the last dismissal): "Agent stopped: <text>" with **Open terminal**, **Cancel compile** (while a compile is queued or running) and **Use your own AI** (closes that terminal, then starts OpenCode with the artist's own model). *(the local model)* "Gemini stopped" or "<its name> stopped" where the terminal was started with Gemini and may have been switched (`aiStoppedTitle`, `aiStoppedHint`) |
 
 ## Behaviour
 
@@ -132,6 +132,10 @@ the app — no separate terminal window, no commands to copy.
   `aiStartOf`, which names a model only to a workspace with a list. `autoAiModel` decides for the automatic start: never a model that is neither chosen
   nor the default. The start card with the costs does not show then, so its notice has `autoStartModelLines` (`ai-auto-started-models`): what a dearer
   model costs, and why the chosen one did not start. `forgetAiModels` drops every choice once `/me` has a single model. The admin overview's `models` is something else (use per model). Tests: `aiModels.test.tsx`.
+* *(the local model, spec §13.17 In the pages)* **A model that is not at Google**, where `/me` has `ai.local`: last in the same group, then called **Model** (`mixed`). `aiModelsChosen` says which side is
+  `chosen`: `gemini`, `local`, or `gone` (a chosen local one that the site took away: nothing is selected, Start off). Never read `ai.problem` or `lastError` without asking it: they are Google's alone, the local
+  model has `aiLocalStuck` and its own `lastError`. `aiStartOf` always names the local one, since a request without a name starts Gemini. Memory: `halugraph.launcher.aiLocal.v1` (`loadAiLocal`), forgotten at
+  a start with Gemini; `aiLocalWantedNow` keeps the automatic start away. Tests: `aiLocal.test.tsx`, `e2e/cloud/cloud-ai-local.spec.ts` (with pictures).
 * *(halugraph AI)* **One-click starts** (Welcome, the tutorial's **Do it for me**, the status bar) go through
   `opencodeQuickChoice({offered, remembered, problem})`: not offered → a remembered halugraph AI is blocked
   (`HALUGRAPH_AI_NOT_OFFERED`), else the artist's own AI; offered → nothing remembered is blocked

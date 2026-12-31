@@ -784,12 +784,14 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
           maxOutputTokens: opts.maxOutputTokens,
           ...(opts.price !== undefined ? { price: opts.price } : {}),
           ...(opts.models !== undefined ? { models: opts.models } : {}),
+          ...(opts.local !== undefined ? { local: opts.local } : {}),
           ...(names ? { aiName: names.aiName } : {}),
         });
         const script = aiOpencodeLauncher({
           configPath: opencodeConfig,
           model: opts.model,
           ...(opts.models !== undefined ? { models: opts.models } : {}),
+          ...(opts.local !== undefined ? { local: opts.local } : {}),
           baseUrl,
           keyFile: path.join(dir, AI_KEY_FILE),
           ...(names ? { aiName: names.aiName } : {}),
@@ -798,7 +800,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
         await writeAiFile(dir, AI_KEY_FILE, aiKeyText, 0o600, o.aiWriteHooks);
         await writeAiFile(dir, AI_CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, 0o600, o.aiWriteHooks);
         await writeAiFile(dir, AI_LAUNCHER_FILE, script, 0o700, o.aiWriteHooks);
-        return { model: opts.model, ...(opts.models !== undefined ? { models: opts.models.map((m) => m.model) } : {}), opencodeConfig, launcher };
+        return { model: opts.model, ...(opts.models !== undefined ? { models: opts.models.map((m) => m.model) } : {}), ...(opts.local !== undefined ? { local: { model: opts.local.model, name: opts.local.name } } : {}), opencodeConfig, launcher };
       } catch (err) {
         log(`supervisor: ai: the OpenCode files could not be written (${(err as Error).message}); this project start has no halugraph AI`);
         return undefined;

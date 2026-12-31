@@ -28,7 +28,7 @@ describe.skipIf(process.platform === 'win32')('the fake local model server (clou
       req.on('error', reject);
       req.end(body ? JSON.stringify(body) : undefined);
     });
-  const chat = () => call('POST', '/v1/chat/completions', { messages: [] });
+  const chat = (over: object = {}) => call('POST', '/v1/chat/completions', { messages: [], ...over });
 
   it('/ready: ready, loading; gone after close()', async () => {
     expect(await call('GET', '/ready')).toMatchObject({ status: 200, text: '{"status":"ready","model":"test-35b"}' });
@@ -57,6 +57,23 @@ describe.skipIf(process.platform === 'win32')('the fake local model server (clou
     const cut = await chat();
     expect(cut.whole).toBe(true);
     expect(cut.text).not.toContain('[DONE]');
+  });
+
+  it('tool calls with their finish reason; respond decides by the body before the script', async () => {
+    fake.script({ toolCalls: [{ id: 'c1', name: 'read', args: { filePath: '/x' } }] });
+    fake.respond = (body) => (body.max_tokens === 7 ? { chunks: ['seven'] } : null);
+    expect((await chat({ max_tokens: 7 })).text).toContain('seven');
+    const events = (await chat()).text.split('\n\n').filter((e) => e.startsWith('data: {')).map((e) => JSON.parse(e.slice(6)).choices[0]);
+    expect(events.map((c) => c?.finish_reason)).toEqual([null, null, 'tool_calls', undefined]);
+    expect(events[1].delta.tool_calls).toEqual([{ index: 0, id: 'c1', type: 'function', function: { name: 'read', arguments: '{"filePath":"/x"}' } }]);
+  });
+
+  it('power: off is a computer that is off, on again it goes on with its script', async () => {
+    fake.script({ chunks: ['still here'] });
+    await fake.power(false);
+    await expect(chat()).rejects.toThrow(/ENOENT|ECONNREFUSED/);
+    await fake.power(true);
+    expect((await chat()).text).toContain('still here');
   });
 
   it('a held answer goes on with release()', async () => {

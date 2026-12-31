@@ -313,7 +313,7 @@ function rebuild(raw: Buffer, o: ChatBodyOptions, line: string): ChatBodyAccepte
     refuse(NOT_JSON);
   }
   const top = isObject(parsed) ? parsed : refuse('halugraph AI takes a JSON object at the top level.');
-  if (get(top, 'model') !== o.modelId) refuse('This model is not offered here. Choose another model with /models.', 'model');
+  if (get(top, 'model') !== o.modelId) refuse('This model is not offered here. Restart your workspace, or start a Gemini model in the Agent panel.', 'model');
   if (get(top, 'stream') !== true) refuse('halugraph AI only streams its answers; "stream" must be true.');
 
   const dropped: string[] = [];

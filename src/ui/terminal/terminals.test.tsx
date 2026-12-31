@@ -643,6 +643,15 @@ describe('restart', () => {
     expect(fakeApi.launchAgent).toHaveBeenCalledWith({ agent: 'opencode', ai: 'halugraph', aiModel: 'gemini-4-carbon', cols: 80, rows: 24 });
   });
 
+  it('(the local model) Restart names it, also from an ended tab: without a name Gemini would start', async () => {
+    await renderWorkbench();
+    setState([info('t1', { kind: 'agent', agent: 'opencode', ai: 'halugraph', aiModel: 'local-test-35b', running: false }), info('t2', { kind: 'agent', agent: 'opencode', ai: 'halugraph', aiModel: 'local-test-35b' })], { pid: 1 });
+    await act(async () => void (await restartTerminal('t1')));
+    setState([], { pid: 2 });
+    await act(async () => void (await restartTerminal('t2')));
+    expect(fakeApi.launchAgent.mock.calls.map(([r]) => (r as { aiModel?: string }).aiModel)).toEqual(['local-test-35b', 'local-test-35b']);
+  });
+
   it('(halugraph AI) launchAgentTerminal(agent, nextTo, onAnswer, ai) sends ai; without it the body is unchanged', async () => {
     await renderWorkbench();
     setState([]);

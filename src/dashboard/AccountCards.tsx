@@ -16,7 +16,7 @@
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Alert, Box, Button, Chip, CircularProgress, InputAdornment, LinearProgress, Link, Stack, TextField, Tooltip, Typography } from '@mui/material';
 import { BRAND, mayName, say } from '../ui/brand';
-import { SIGNUP_PASSWORD_MIN, type CloudAiInfo, type CloudAssistant, type CloudPublishInfo, type CloudSessionInfo, type CloudSite, type CloudWorkspace, type PasswordChangeRequest } from '../shared/cloudApi';
+import { SIGNUP_PASSWORD_MIN, type CloudAiInfo, type CloudAiLocal, type CloudAssistant, type CloudPublishInfo, type CloudSessionInfo, type CloudSite, type CloudWorkspace, type PasswordChangeRequest } from '../shared/cloudApi';
 import { formatUsd, geminiDisplayName } from '../shared/halugraphAi';
 import type { CloudUsage } from '../shared/types';
 import { signupPasswordProblem } from '../shared/signupPassword';
@@ -481,11 +481,14 @@ export const AI_CARD_TEXT = {
   barLabel: say('halugraph AI used today'),
   /** "$0.42 of $5.00" (the bar's value text). */
   ofBudget: (usedMicroUsd: number, budgetMicroUsd: number) => `${formatUsd(usedMicroUsd)} of ${formatUsd(budgetMicroUsd)}`,
-  /** `models`: what the user can choose from (`aiModelNames`). */
-  about: (models: string | readonly string[], host: string) =>
+  /** `models`: what the user can choose from (`aiModelNames`); `local`: and a model that is not at Google. */
+  about: (models: string | readonly string[], host: string, local = false) =>
     !mayName('opencode')
-      ? `${aiModelNames(models)}, paid for by ${host}. Start it from a project's Agent panel (not there? restart your workspace). Everything it works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`
-      : say`${aiModelNames(models)} for OpenCode, paid for by ${host}. Start it from a project's Agent panel: OpenCode → halugraph AI (not there? restart your workspace). Everything OpenCode works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`,
+      ? `${aiModelNames(models)}, paid for by ${host}. Start it from a project's Agent panel (not there? restart your workspace). ${local ? 'With Gemini, everything' : 'Everything'} it works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`
+      : say`${aiModelNames(models)} for OpenCode, paid for by ${host}. Start it from a project's Agent panel: OpenCode → halugraph AI (not there? restart your workspace). ${local ? 'With Gemini, everything' : 'Everything'} OpenCode works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`,
+  /** *(the local model)* Its line: where it runs, and whether it can be reached. */
+  local: (l: Pick<CloudAiLocal, 'name' | 'state'>, host: string) =>
+    ({ ready: `${l.name}: ready`, starting: `${l.name}: starting`, off: `${l.name}: not reachable right now` })[l.state] + ` · free, on a computer of whoever runs ${host}, not at Google`,
 } as const;
 
 /** The day's use in percent of the budget (0 … 100; the use, never the remainder). */
@@ -496,7 +499,7 @@ export function aiUsedPercent(usedMicroUsd: number, budgetMicroUsd: number): num
 
 /**
  * *(halugraph AI, spec §13.17 Dashboard and admin)* "Today: **$0.42** of $5.00 — resets at 00:00 UTC (in 5 h)." with a bar,
- * the problem's text when there is one, and what halugraph AI is and where to start it. With a budget of 0 (the
+ * the problem's text when there is one (it is about Gemini alone), the local model's line where there is one, and what halugraph AI is and where to start it. With a budget of 0 (the
  * gateway could not ask the service: then `problem` is `off` and the numbers are 0) only the problem is shown.
  */
 export function HalugraphAiCard({ ai, host, now }: { ai: CloudAiInfo; host: string; now: number }) {
@@ -532,8 +535,13 @@ export function HalugraphAiCard({ ai, host, now }: { ai: CloudAiInfo; host: stri
             {ai.problem.text}
           </Alert>
         ) : null}
+        {ai.local ? (
+          <Typography data-testid="halugraph-ai-local" sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>
+            {AI_CARD_TEXT.local(ai.local, host)}
+          </Typography>
+        ) : null}
         <Typography color="text.secondary" sx={{ fontSize: 12.5 }}>
-          {AI_CARD_TEXT.about(ai.models?.map((m) => m.model) ?? ai.model, host)}
+          {AI_CARD_TEXT.about(ai.models?.map((m) => m.model) ?? ai.model, host, ai.local !== undefined)}
         </Typography>
       </Stack>
     </Section>

@@ -5,7 +5,7 @@
  * *(halugraph AI, spec §13.17)* The **halugraph AI** card: today's use of the budget, when it resets, the problem that
  * stops it, and where to start it. *(spec §13.3 Sign-up with a CD-Key)* The **Password** card.
  */
-import { render as rtlRender, screen, within } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { SIGNUP_PASSWORD_TEXT } from '../shared/signupPassword';
@@ -116,6 +116,19 @@ describe('(halugraph AI, spec §13.17) HalugraphAiCard: today\'s use, the reset,
     expect(c).toHaveTextContent('Gemini Helium or Gemini 4 Carbon for OpenCode, paid for by halugraph.com. Start it');
     expect(AI_CARD_TEXT.about(['gemini-1', 'gemini-2', 'gemini-3'], 'x')).toMatch(/^Gemini 1, Gemini 2 or Gemini 3 for OpenCode/);
     expect(AI_CARD_TEXT.about(['gemini-1'], 'x')).toBe(AI_CARD_TEXT.about('gemini-1', 'x'));
+  });
+
+  it("a local model: where it runs and whether it can be reached, beside a problem of Google's; without one no word of it", () => {
+    const local = { model: 'local-test-35b', name: 'Test 35B', state: 'ready' as const };
+    const problem = { code: 'budget-user' as const, text: AI_BUDGET_USER_TEXT };
+    const c = card(ai({ problem, local }));
+    expect(within(c).getByTestId('halugraph-ai-local')).toHaveTextContent('Test 35B: ready · free, on a computer of whoever runs halugraph.com, not at Google');
+    expect(c).toHaveTextContent('With Gemini, everything OpenCode works with goes through halugraph.com to Google');
+    expect(within(c).getByRole('alert')).toHaveTextContent(AI_BUDGET_USER_TEXT);
+    expect(AI_CARD_TEXT.local({ ...local, state: 'off' }, 'x')).toMatch(/^Test 35B: not reachable right now · /);
+    expect(AI_CARD_TEXT.local({ ...local, state: 'starting' }, 'x')).toMatch(/^Test 35B: starting · /);
+    cleanup();
+    expect(within(card(ai())).queryByTestId('halugraph-ai-local')).toBeNull();
   });
 
   it('a use below half a cent reads "<$0.01"; the bar follows the use, never the remainder', () => {

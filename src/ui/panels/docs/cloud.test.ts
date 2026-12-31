@@ -26,7 +26,7 @@ import { UPLOAD_BROKE_OFF_TEXT } from '../../../dashboard/uploadZip';
 import { zipErrorText } from '../../../shared/zipText';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB, ZIP_DOWNLOAD_LIMITS, ZIP_STREAM_LIMITS, ZIP_UPLOAD_LIMITS } from '../../../shared/zipRules';
 import { AGENT_FILES_HIDE, AGENT_FILES_TUTORIAL, agentFilesNote, agentFilesNoteText } from '../../launcher/model';
-import { AI_STOPPED_TITLE, AI_SUBCHOICE_LABEL, HALUGRAPH_AI_LABEL, HALUGRAPH_AI_NOTE, OWN_AI_LABEL, GEMINI_MODEL_LABEL, HALUGRAPH_AI_MODELS_RESTART } from '../../launcher/model';
+import { AI_STOPPED_TITLE, AI_SUBCHOICE_LABEL, HALUGRAPH_AI_LABEL, HALUGRAPH_AI_NOTE, OWN_AI_LABEL, GEMINI_MODEL_LABEL, AI_MODEL_LABEL, HALUGRAPH_AI_LOCAL_NOTE, HALUGRAPH_AI_MODELS_RESTART } from '../../launcher/model';
 import { AI_BUDGET_TOTAL_TEXT, AI_BUDGET_USER_TEXT, AI_DIR_IN_CONTAINER, AI_REFUSALS, HALUGRAPH_AI } from '../../../shared/halugraphAi';
 import { ZIP_SKIP_TEXT, ZIP_TEXT, zipTooLargeText } from '../../cloud/zip/text';
 import { ADD_STEPS, ASSISTANTS_TEXT, CONNECT_TEXT, CONNECTION_DAYS, PRIVACY_TEXT } from '../../../dashboard/assistantsText';
@@ -302,7 +302,7 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
       const ws = oneLine(section(read('cloud'), 'Your workspace'));
       expect(ws).toContain('the agents (`claude`, `codex`, `opencode`)');
       expect(ws).toContain(
-        `Claude Code picks up where it was with \`claude --continue\`, OpenCode with \`${AI_LAUNCHER} --continue\` if you used halugraph AI, else \`opencode --continue\` (with your own AI — without a model of your own, that is OpenCode Zen's free trial model)`,
+        `Claude Code picks up where it was with \`claude --continue\`, OpenCode with \`${AI_LAUNCHER} --continue\` if you used halugraph AI (where your site also has a model outside Google, [name the model](#halugraph-ai)), else \`opencode --continue\` (with your own AI — without a model of your own, that is OpenCode Zen's free trial model)`,
       );
     });
 
@@ -366,7 +366,7 @@ describe('docs/user/cloud.md › halugraph AI', () => {
     expect(s).toContain('OpenCode keeps its own sessions in your workspace, as always.');
     // Privacy and backups points there
     const privacy = flat(section(read('cloud'), 'Privacy and backups'));
-    expect(privacy).toContain('halugraph AI requests pass through halugraph.com to Google');
+    expect(privacy).toContain('halugraph AI requests pass through halugraph.com to Google, or to a computer of whoever runs the site if you chose the model there');
     expect(privacy).toContain('halugraph.com keeps only how much each request used and how it ended (its size, cost, status and time, and for a day the last error you got) — not what you sent');
   });
 
@@ -388,6 +388,21 @@ describe('docs/user/cloud.md › halugraph AI', () => {
     expect(s).toContain('"Restart your workspace to get its current models"');
     const kept = 'may also keep parts of a session for up to 12 hours, so that repeated steps cost less';
     for (const text of [s, flat(HALUGRAPH_AI_NOTE('halugraph.com', 'gemini-4-carbon', 5_000_000, 'yours'))]) expect(text).toContain(kept);
+  });
+
+  it("a model that is not at Google: where it stands, where everything goes, titles, and that a session is continued by the model's name", () => {
+    const s = sec();
+    const note = flat(HALUGRAPH_AI_LOCAL_NOTE('halugraph.com', 'Test 35B'));
+    expect(s).toContain(`It then stands last under ${AI_MODEL_LABEL}`);
+    for (const fact of ['uses none of your budget', 'a computer of whoever runs', 'in memory for a while', 'a smaller model', 'minutes before the first word', 'computer may be off']) {
+      expect(note, fact).toContain(fact);
+      expect(s, fact).toContain(fact);
+    }
+    expect(s).toContain('it never starts by itself');
+    expect(s).toContain('A session started with it stays with it, so nothing of it goes to Google');
+    expect(s).toContain('the whole session so far goes along, and the titles go on to Google');
+    expect(s).toContain('An older session you open there with `/sessions` goes on with the model it used last');
+    expect(s).toContain('without a name the command stops and lists them');
   });
 
   it('the budget texts verbatim, and what to do when it stops OpenCode mid-compile', () => {

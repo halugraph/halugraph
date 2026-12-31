@@ -16,7 +16,7 @@ import { useView } from '../state/view';
 import { launchQuietly } from '../terminal/terminals';
 import { useAutoStart } from './autoStartState';
 import { LAUNCH_SLOW_HELLO_MS, agentPlace, agentTerminals, autoAiModel, cliStatus, forgetAiModels, halugraphAiOf, loadAiChoice, loadAiModel, loadChoice, terminalsOf, type AiChoice, type LauncherChoice } from './model';
-import { aiStartOf, halugraphAiOfferedNow, hostedPageNow, offerNow, refreshAgents, useLauncher } from './state';
+import { aiLocalWantedNow, aiStartOf, halugraphAiOfferedNow, hostedPageNow, offerNow, refreshAgents, useLauncher } from './state';
 
 export interface AutoStartFacts {
   /** Behind the gateway. */
@@ -45,6 +45,8 @@ export interface AutoStartFacts {
   offered: boolean;
   /** The Gemini model it would start with (`autoAiModel`); null: none. */
   aiModel: string | null;
+  /** *(the local model)* The user chose it here. It never starts by itself, and Gemini does not in its place. */
+  aiLocal: boolean;
   /** `AgentsAvailableResponse.autoStart`. */
   accepted: boolean;
 }
@@ -55,7 +57,7 @@ export function autoStartVerdict(f: AutoStartFacts): 'start' | 'no' | 'wait' {
   if (!f.hosted || f.ended || !f.listed || !terminalsOf(f.server.project).available) return 'no';
   if (f.launching || f.server.agent.connected || f.server.agent.lastSeen !== undefined || agentTerminals(f.server.terminals).some((t) => t.running)) return 'no';
   // the user chose something else for this project; OpenCode without a word about its model is judged below, with its own model known
-  if ((f.choice !== null && f.choice !== 'opencode') || f.aiChoice === 'own') return 'no';
+  if ((f.choice !== null && f.choice !== 'opencode') || f.aiChoice === 'own' || f.aiLocal) return 'no';
   if (f.me ? !f.me.ai || f.me.ai.problem !== undefined : f.meFailed) return 'no';
   if (f.agents === null && f.agentsFailed) return 'no';
   if (!f.visible || !f.viewDecided || !f.me || f.agents === null) return 'wait';
@@ -87,6 +89,7 @@ function factsNow(): AutoStartFacts {
     agentFiles: launcher.agentFiles !== null,
     offered: halugraphAiOfferedNow(),
     aiModel: cloud.me?.ai ? autoAiModel(cloud.me.ai, halugraphAiOf(launcher.agents), loadAiModel(root)) : null,
+    aiLocal: aiLocalWantedNow(),
     accepted: launcher.autoStart,
   };
 }

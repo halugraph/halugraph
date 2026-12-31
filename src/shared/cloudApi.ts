@@ -440,6 +440,23 @@ export interface CloudAiInfo {
    * kept 24 h): the editor's "Agent stopped" notice (spec §13.17). `code` is an `AiRefusalCode`.
    */
   lastError?: { code: string; text: string; at: string };
+  /**
+   * *(the local model, spec §13.17)* Only where cloud.yaml has `ai.local`. Never the default, never in `models`, and nothing above is about
+   * it: a used-up budget or another `problem` leaves it as it is. A page drops a malformed one alone (`cloudAiInfoOf`).
+   */
+  local?: CloudAiLocal;
+}
+
+/** *(the local model, spec §13.17)* `/me` `ai.local`: a model on a computer of the operator's, not at Google; it costs nothing. */
+export interface CloudAiLocal {
+  /** Its id, `local-…` (`AI_LOCAL_MODEL_RE`): what a launch names (`AgentLaunchRequest.aiModel`). */
+  model: string;
+  /** What people see, 1 to 40 characters, e.g. "Qwen4 35B". */
+  name: string;
+  /** The broker's last known state, at most about 30 s old; `off` also when the broker does not answer or knows nothing of it. */
+  state: 'ready' | 'starting' | 'off';
+  /** As `lastError` above, for its own refusals: those are never in the one above, and Gemini's never here. */
+  lastError?: { code: string; text: string; at: string };
 }
 
 /** *(halugraph AI, spec §13.17)* A model a user may choose. */

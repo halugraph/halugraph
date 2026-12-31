@@ -276,7 +276,7 @@ so, a command that starts with a space is not kept).
   working alone keeps it running for up to 8 hours. Stopping ends terminals and agents; your files
   stay. An open page then says **Your workspace stopped — reload to start it**. Claude Code picks up
   where it was with `claude --continue`, OpenCode with `/tmp/halugraph-ai/opencode --continue` if you used
-  halugraph AI, else `opencode --continue` (with your own AI — without a model of your own, that is
+  halugraph AI (where your site also has a model outside Google, [name the model](#halugraph-ai)), else `opencode --continue` (with your own AI — without a model of your own, that is
   OpenCode Zen's free trial model).
 * **Updates.** When halugraph.com was updated, a running workspace keeps the old version until it
   restarts. The project page offers **halugraph was updated — Restart workspace** (also **File → Restart
@@ -417,11 +417,20 @@ in a project's **Agent** panel choose **OpenCode**, then **halugraph AI** under 
 OpenCode with a model provider of yours, as above.
 
 * **Which Gemini model.** The Agent panel names it, for example Gemini 3.8 Flash. Where your site offers several, such as Gemini
-  Helium and Gemini 4 Carbon, choose one under **Gemini model** before you press **Start**. The panel says what each is for and
+  Helium and Gemini 4 Carbon, choose one under **Gemini model** before you press **Start** (the group is called **Model** where your site also has one that is not at Google). The panel says what each is for and
   how much faster it uses your budget: Gemini 4 Carbon about 2.7 times as fast as Gemini Helium. halugraph remembers your choice for the project,
   also for the next automatic start; until you choose, it starts the site's default. In OpenCode you can switch
   at any time: type `/models`. A model that needs more budget than you have left today cannot be started; the others still can.
   When halugraph AI starts by itself, its notice says which model it is, why it is not the one you chose, and which others use your budget faster.
+* **A model that is not at Google.** Your site may also offer one that runs on a computer of whoever runs the site. It then stands last
+  under **Model**, and the panel says whether that computer can be reached. It is free and uses none of your budget, so it also works when
+  the budget is used up. Everything OpenCode works with goes through halugraph.com to that computer, which keeps it in memory for a while,
+  and not to Google. Expect less of it than of Gemini: it is a smaller model, a long session can take minutes before the first word, and
+  the computer may be off. halugraph never changes between it and Gemini for you, and it never starts by itself: once you started it,
+  nothing starts by itself in that project until you start Gemini again. A session started with it stays with it, so nothing of it goes to
+  Google; `/models` has no Gemini model there. In a session started with Gemini, `/models` can switch to it and back: the whole session so
+  far goes along, and the titles go on to Google. An older session you open there with `/sessions` goes on with the model it used last. To
+  keep a session off Google, start it with the other model.
 * **Use my own AI.** The chat and the **Agent** panel say when halugraph AI started by itself, and what goes where. Press **Use my
   own AI** there to stop it and choose another one, or to connect one by hand. halugraph.com remembers that for the project,
   on all your devices, until you start halugraph AI by hand. A message the agent has not taken yet waits for the next one. Once you
@@ -450,7 +459,9 @@ OpenCode with a model provider of yours, as above.
   press **Open terminal** in the notice and type `/models` or `/new` there.
 * **Continuing a session** after your workspace stopped: `/tmp/halugraph-ai/opencode --continue` in a terminal tab.
   A plain `opencode --continue` uses your own AI. It goes on with the site's default model; for another one:
-  `/tmp/halugraph-ai/opencode --halugraph-model=gemini-4-carbon --continue`.
+  `/tmp/halugraph-ai/opencode --halugraph-model=gemini-4-carbon --continue`. Where your site also has a model that is not at Google
+  you always have to name one, because the whole session goes to it, and `/models` then has the models of that side only: without a
+  name the command stops and lists them.
 * **"Restart your workspace to get its current models"** means that your site changed its models since your workspace started: press
   **Restart workspace** there.
 * halugraph AI works only inside your workspace; its key (in `/tmp/halugraph-ai/`) is useless anywhere else and
@@ -786,7 +797,8 @@ is damaged.
   agents' sign-ins. Do not keep anything there you would not show them.
 * Administrators can see your disk use and stop your workspace, but halugraph gives them no way to open
   your projects, terminals or files from the app.
-* halugraph AI requests pass through halugraph.com to Google (see [halugraph AI](#halugraph-ai)); halugraph.com
+* halugraph AI requests pass through halugraph.com to Google, or to a computer of whoever runs the site if you chose the model there
+  (see [halugraph AI](#halugraph-ai)); halugraph.com
   keeps only how much each request used and how it ended (its size, cost, status and time, and for a day the last
   error you got) — not what you sent.
 * What a connected assistant reads goes to its maker, and halugraph keeps a short note per project for it

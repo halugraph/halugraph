@@ -176,6 +176,18 @@ describe('the project-server spec (spec §13.1)', () => {
     expect(hostedStartOptions(parsedSeveral, () => undefined).hosted!.ai).toEqual(several);
     if (typeof parsedDev === 'string') throw new Error(parsedDev);
     expect(parsedDev.ai).toEqual(dev);
+    // (the local model) its id and name; a malformed one is left out, the rest stays
+    const local = { model: 'local-test-35b', name: 'Test 35B' };
+    for (const [given, kept] of [
+      [{ ...local, contextTokens: 1 }, { ...ai, local }],
+      [{ ...local, model: ai.model }, ai],
+      [null, ai],
+    ]) {
+      const withLocal = parseProjectServerSpec(spec({ ai: { ...ai, local: given } }));
+      if (typeof withLocal === 'string') throw new Error(withLocal);
+      expect(withLocal.ai).toStrictEqual(kept);
+      expect(hostedStartOptions(withLocal, () => undefined).hosted!.ai).toEqual(kept);
+    }
     // absent stays absent, all the way to startServer
     const plain = parseProjectServerSpec(spec());
     if (typeof plain === 'string') throw new Error(plain);

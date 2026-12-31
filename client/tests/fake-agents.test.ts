@@ -7,6 +7,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -418,6 +419,32 @@ describe('(halugraph AI) the fake opencode with the halugraph provider', () => {
     });
   }
   const withConfig = (file = 'opencode.json') => ({ OPENCODE_CONFIG: path.join(aiDir, file) });
+
+  it('(the local model) named on the command line, the steps go to its own provider in the chat format, never to Gemini', async () => {
+    const seen: { url?: string; key?: string; body: Record<string, unknown> }[] = [];
+    const server = http.createServer((req, res) => {
+      let text = '';
+      req.on('data', (d) => (text += d));
+      req.on('end', () => {
+        seen.push({ url: req.url, key: req.headers.authorization, body: JSON.parse(text) });
+        res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: {"choices":[{"delta":{"content":"Hi "}}]}\n\ndata: {"choices":[{"delta":{"content":"there"}}]}\n\ndata: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const config = JSON.parse(await fsp.readFile(path.join(aiDir, 'opencode.json'), 'utf8'));
+      config.provider['halugraph-local'] = { options: { baseURL: `http://127.0.0.1:${(server.address() as { port: number }).port}/local/v1`, apiKey: `{file:${path.join(aiDir, 'ai.key')}}` }, models: { 'local-x': {} } };
+      await fsp.writeFile(path.join(aiDir, 'local.json'), JSON.stringify(config));
+      const asked = fake.requests.length;
+      const r = await run(['--model', 'halugraph-local/local-x', '--prompt', PROMPT], withConfig('local.json'));
+      expect(r.out).toContain('fake opencode: halugraph AI said: Hi there');
+      expect(seen.map((s) => [s.url, s.key, s.body.model])).toEqual([['/local/v1/chat/completions', `Bearer ${FAKE_GEMINI_KEY}`, 'local-x']]);
+      expect(lines().findLast((l) => l.ai)).toMatchObject({ ai: { step: 'start', status: 200, text: 'Hi there', local: true } });
+      expect(fake.requests).toHaveLength(asked);
+    } finally {
+      server.close();
+    }
+  });
 
   it('answered: the request OpenCode sends (path, the key, no Origin, its generationConfig, AGENTS.md first), "halugraph AI said: …", the launch record names the config', async () => {
     const before = lines().length;

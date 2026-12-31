@@ -320,7 +320,8 @@ describe('the limits in time (spec §13.17 The local model)', () => {
 describe('the local model’s texts (spec §13.17 The local model)', () => {
   it('no text that stops OpenCode matches a retry or overflow pattern; the retried ones say what OpenCode does', () => {
     for (const t of [TEXTS.off, TEXTS.notAllowed, TEXTS.invalid]) expect(opencodeRetriesOrCompacts(t, JSON.stringify(t)), t).toBe(false);
-    for (const t of [TEXTS.off, TEXTS.notAllowed, TEXTS.invalid, TEXTS.busy, TEXTS.upstreamBusy, TEXTS.tooLong]) expect(t).toContain('Test 35B');
+    for (const t of [TEXTS.off, TEXTS.notAllowed, TEXTS.invalid, TEXTS.busy, TEXTS.upstreamBusy, TEXTS.tooLong, TEXTS.tooBig]) expect(t).toContain('Test 35B');
+    expect(TEXTS.tooBig).toBe('This request is bigger than the 8 MiB Test 35B takes.');
     expect(TEXTS.busy).toBe('Test 35B is busy. OpenCode retries a few times; if it stops, send your message again in a minute.');
   });
 });
@@ -456,6 +457,7 @@ d(`the refusals and their order ${OS_REASON}`, () => {
     const a = await r.answer;
     r.req.destroy();
     expect([a.status, codeOf(a)]).toEqual([status, code]);
+    if (code === 'too-big') expect(errorOf(a).message).toBe(TEXTS.tooBig);
     expect(a.headers.connection).toBe('close');
     expect(w.model.requests).toHaveLength(0);
   });
@@ -470,7 +472,7 @@ d(`the refusals and their order ${OS_REASON}`, () => {
   it('the body: another model, a picture by address, no JSON, more than promised by a chunked body', async () => {
     const w = await ready();
     const model = await ask(w, ALICE, chat({ model: GEMINI }));
-    expect([model.status, codeOf(model), errorOf(model).message]).toEqual([404, 'model', 'This model is not offered here. Choose another model with /models.']);
+    expect([model.status, codeOf(model), errorOf(model).message]).toEqual([404, 'model', 'This model is not offered here. Restart your workspace, or start a Gemini model in the Agent panel.']);
     const picture = await ask(w, ALICE, chat({ messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://10.0.0.1/x.png' } }] }] }));
     expect([picture.status, codeOf(picture)]).toEqual([400, 'request']);
     expect((await ask(w, ALICE, '{')).status).toBe(400);
@@ -1077,7 +1079,7 @@ d(`the state ${OS_REASON}`, () => {
   it('off: 403 that stops OpenCode; on again with a later probe', async () => {
     const w = await ready({ off: true, timeouts: { readyEveryMs: 20 } });
     const a = await ask(w, ALICE);
-    expect([a.status, codeOf(a), errorOf(a).message]).toEqual([403, 'off', 'Test 35B cannot be reached right now: the computer it runs on may be off. Choose another model with /models.']);
+    expect([a.status, codeOf(a), errorOf(a).message]).toEqual([403, 'off', 'Test 35B cannot be reached right now: the computer it runs on may be off. Wait until it is back, or start a Gemini model in the Agent panel.']);
     expect((await user(w)).local).toMatchObject({ state: 'off', lastError: { code: 'off' } });
     // Gemini's state is not touched
     expect((await user(w)).problem).toBeUndefined();

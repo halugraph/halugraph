@@ -928,6 +928,34 @@ describe('cloudAiInfoOf (spec §13.17 Dashboard and admin): a bad list of models
     }
   });
 
+  const local = { model: 'local-test-35b', name: 'Test 35B', state: 'ready' };
+  const lastError = { code: 'off', text: 'x', at: '2026-12-30T10:00:00.000Z' };
+
+  it('a well-formed local model is kept, beside any problem of Gemini\'s; a malformed one goes alone', () => {
+    for (const state of ['ready', 'starting', 'off']) expect(cloudAiInfoOf({ ...ok, models: [helium], local: { ...local, state } })).toEqual({ ...ok, models: [helium], local: { ...local, state } });
+    const used = { ...ok, problem: { code: 'budget-user', text: 'x' }, local: { ...local, name: 'x'.repeat(40), lastError } };
+    expect(cloudAiInfoOf(used)).toEqual(used);
+    const bad: unknown[] = [
+      null,
+      [],
+      'local-test-35b',
+      { ...local, model: 'gemini-helium' },
+      { ...local, model: 'test-35b' },
+      { ...local, name: '' },
+      { ...local, name: 'x'.repeat(41) },
+      { ...local, name: 'a\nb' },
+      { ...local, state: 'used-up' },
+      { model: local.model, name: local.name },
+      { ...local, lastError: { ...lastError, code: 'nope' } },
+      { ...local, lastError: null },
+    ];
+    for (const b of bad) {
+      expect(cloudAiInfoOf(Object.freeze({ ...ok, models: [helium], local: b })), JSON.stringify(b)).toStrictEqual({ ...ok, models: [helium] });
+      expect(cloudAiInfoOf({ ...ok, models: [], local: b })).toStrictEqual(ok);
+    }
+    expect(cloudAiInfoOf({ ...ok, models: [], local })).toStrictEqual({ ...ok, local });
+  });
+
   it('a malformed rest is null, whatever the models', () => {
     for (const v of [null, undefined, 'x', [], { ...ok, usedMicroUsd: -1 }, { ...ok, model: 'x', models: [helium] }]) expect(cloudAiInfoOf(v)).toBeNull();
   });

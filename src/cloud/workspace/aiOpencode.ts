@@ -17,11 +17,19 @@
  *                  `enabled_providers` → no model; no key file → OpenCode's "bad file reference". Nothing reaches
  *                  OpenCode Zen in any of them.
  *
+ * *(the local model, spec §13.17)* With `local` both files have a second provider, `halugraph-local` (OpenCode's bundled
+ * `@ai-sdk/openai-compatible`, the forwarder's `/local/v1`, the same key), with that one model. The script takes its id as
+ * `--halugraph-model` too. OpenCode opens a session with the model it used last, whatever `--model` says, so a side is closed by turning its
+ * provider off: started with the local model only `halugraph-local` is on (`model` and `small_model` too, else a new session's first message
+ * would go to Google for its title), and a Gemini model named to go on with a session (`--continue`, `--session`) has only `halugraph`. Any
+ * other start with Gemini has both, and `/models` switches. To go on with a session without naming a model is exit 2. Without `local` nothing
+ * of this is in the files.
+ *
  * Pure (no I/O, no clock): every input is checked and a bad one throws — paths are absolute POSIX paths (a workspace is
  * Linux; the process backend also macOS) without a quote, a `}` or a control character, the model `AI_MODEL_RE`, the
  * base URL the loopback forwarder's. Runs on every OS.
  */
-import { AI_MODEL_RE, AI_PROVIDER_ID, HALUGRAPH_AI, geminiDisplayName, isAiThinking, type AiThinking } from '../../shared/halugraphAi';
+import { AI_LOCAL_PATH, AI_LOCAL_PROVIDER_ID, AI_MODEL_RE, AI_PROVIDER_ID, HALUGRAPH_AI, geminiDisplayName, isAiLocalNamed, isAiThinking, type AiThinking } from '../../shared/halugraphAi';
 
 /** One offered model. */
 export interface AiOpencodeModel {
@@ -33,10 +41,22 @@ export interface AiOpencodeModel {
   price?: { input: number; output: number; cachedInput: number };
 }
 
+/** *(the local model)* As the start options carry it. */
+export interface AiOpencodeLocal {
+  /** `AI_LOCAL_MODEL_RE`: `local-…`. */
+  model: string;
+  /** What people see, 1 to 40 characters. */
+  name: string;
+  contextTokens: number;
+  maxOutputTokens: number;
+}
+
 /** `model`, `thinking` and `price` are the default model's. */
 export interface AiOpencodeConfigInput extends AiOpencodeModel {
   /** Every offered model, the default first (1 to 4, none twice); absent: only the default. */
   models?: readonly AiOpencodeModel[];
+  /** The local model; absent: the site has none. */
+  local?: AiOpencodeLocal;
   /** The forwarder: `http://127.0.0.1:<port>/v1beta` (or `http://[::1]:<port>/v1beta`). */
   baseUrl: string;
   /** The absolute path of `ai.key`. */
@@ -90,6 +110,22 @@ function providerPins(baseUrl: string, keyFile: string): { npm: string; options:
   return { npm: '@ai-sdk/google', options: { baseURL: baseUrl, apiKey: `{file:${keyFile}}` } };
 }
 
+/** The local provider's: the same forwarder and key, another path and package. */
+function localPins(baseUrl: string, keyFile: string): { npm: string; options: { baseURL: string; apiKey: string } } {
+  const { origin } = new URL(baseUrl);
+  return { npm: '@ai-sdk/openai-compatible', options: { baseURL: `${origin}${AI_LOCAL_PATH.slice(0, -'/chat/completions'.length)}`, apiKey: `{file:${keyFile}}` } };
+}
+
+function checkLocal<L extends { model: string; name: string }>(local: L): L {
+  if (!isAiLocalNamed(local)) throw new TypeError(`halugraph AI: not a local model's id and name: ${JSON.stringify(local)}`);
+  return local;
+}
+
+const wholeLimits = (l: { contextTokens: number; maxOutputTokens: number }) => {
+  for (const k of ['contextTokens', 'maxOutputTokens'] as const) if (!wholePositive(l[k])) throw new TypeError(`halugraph AI: ${k} must be a whole number above 0: ${String(l[k])}`);
+  return { context: l.contextTokens, output: l.maxOutputTokens };
+};
+
 /** The offered models, checked: 1 to 4, none twice, the default first. */
 function checkModels<M extends { model: string }>(model: string, models: readonly M[]): readonly M[] {
   for (const m of models) checkModel(m.model);
@@ -110,21 +146,39 @@ export function aiOpencodeConfig(i: AiOpencodeConfigInput): Record<string, unkno
   const models = checkModels(checkModel(i.model), i.models ?? [i]);
   const keyFile = checkPath('keyFile', i.keyFile);
   const baseUrl = checkBaseUrl(i.baseUrl);
-  if (!wholePositive(i.contextTokens)) throw new TypeError(`halugraph AI: contextTokens must be a whole number above 0: ${String(i.contextTokens)}`);
-  if (!wholePositive(i.maxOutputTokens)) throw new TypeError(`halugraph AI: maxOutputTokens must be a whole number above 0: ${String(i.maxOutputTokens)}`);
+  wholeLimits(i);
+  const aiName = i.aiName ?? HALUGRAPH_AI;
+  const local = i.local && checkLocal(i.local);
   return {
     $schema: 'https://opencode.ai/config.json',
     model: `${AI_PROVIDER_ID}/${i.model}`,
     small_model: `${AI_PROVIDER_ID}/${aiSmallModel(models)}`,
-    enabled_providers: [AI_PROVIDER_ID],
+    enabled_providers: [AI_PROVIDER_ID, ...(local ? [AI_LOCAL_PROVIDER_ID] : [])],
     disabled_providers: ['opencode'],
     provider: {
       [AI_PROVIDER_ID]: {
-        name: i.aiName ?? HALUGRAPH_AI,
+        // the heading of its models in OpenCode's /models
+        name: local ? `${aiName}, at Google` : aiName,
         ...providerPins(baseUrl, keyFile),
         models: Object.fromEntries(models.map((m) => [m.model, modelEntry(m, i)])),
       },
+      ...(local ? { [AI_LOCAL_PROVIDER_ID]: { name: `${aiName}, not at Google`, ...localPins(baseUrl, keyFile), models: { [local.model]: localEntry(local, aiName) } } } : {}),
     },
+  };
+}
+
+/** The local model of `opencode.json`. No `cost`: it is free. No PDF: this package sends one as a `file` part, which the broker refuses. */
+function localEntry(l: AiOpencodeLocal, aiName: string): Record<string, unknown> {
+  return {
+    name: `${l.name} (${aiName})`,
+    attachment: true,
+    reasoning: true,
+    tool_call: true,
+    temperature: false,
+    modalities: { input: ['text', 'image'], output: ['text'] },
+    limit: wholeLimits(l),
+    // the broker decides about thinking, so a choice of effort would do nothing
+    variants: Object.fromEntries(VARIANTS.map((v) => [v, { disabled: true }])),
   };
 }
 
@@ -169,31 +223,75 @@ function geminiFamily(model: string): string {
  * `options.baseURL` over any `api` URL). `models` as in `aiOpencodeConfig`; with one model there is nothing to choose and
  * the script is the one of a site with a single `model`.
  */
-export function aiOpencodeLauncher(o: { configPath: string; model: string; models?: readonly Pick<AiOpencodeModel, 'model' | 'price'>[]; baseUrl: string; keyFile: string; aiName?: string }): string {
+export function aiOpencodeLauncher(o: { configPath: string; model: string; models?: readonly Pick<AiOpencodeModel, 'model' | 'price'>[]; local?: Pick<AiOpencodeLocal, 'model' | 'name'>; baseUrl: string; keyFile: string; aiName?: string }): string {
   const configPath = checkPath('configPath', o.configPath);
   const model = checkModel(o.model);
   const models = checkModels(model, o.models ?? [{ model }]);
-  const pins = providerPins(checkBaseUrl(o.baseUrl), checkPath('keyFile', o.keyFile));
-  const content = JSON.stringify({ enabled_providers: [AI_PROVIDER_ID], disabled_providers: ['opencode'], small_model: `${AI_PROVIDER_ID}/${aiSmallModel(models)}`, provider: { [AI_PROVIDER_ID]: pins } });
+  const baseUrl = checkBaseUrl(o.baseUrl);
+  const keyFile = checkPath('keyFile', o.keyFile);
+  const pins = providerPins(baseUrl, keyFile);
+  const local = o.local && checkLocal(o.local);
+  const smallModel = `${AI_PROVIDER_ID}/${aiSmallModel(models)}`;
+  const content = (start: object, enabled = [AI_PROVIDER_ID, ...(local ? [AI_LOCAL_PROVIDER_ID] : [])]) =>
+    JSON.stringify({
+      enabled_providers: enabled,
+      disabled_providers: ['opencode'],
+      ...start,
+      provider: { [AI_PROVIDER_ID]: pins, ...(local ? { [AI_LOCAL_PROVIDER_ID]: localPins(baseUrl, keyFile) } : {}) },
+    });
   return [
     '#!/bin/sh',
-    "# halugraph AI (spec §13.17): OpenCode with Gemini through this workspace's own halugraph AI socket.",
+    `# halugraph AI (spec §13.17): OpenCode with Gemini${local ? ', or with the local model,' : ''} through this workspace's own halugraph AI socket.`,
     "# Written by the workspace's supervisor at each project start; changes are overwritten.",
     `export OPENCODE_CONFIG='${configPath}'`,
-    `export OPENCODE_CONFIG_CONTENT='${content}'`,
-    ...(models.length === 1 ? [`exec opencode --model '${AI_PROVIDER_ID}/${model}' "$@"`] : chooseModel(models, o.aiName ?? HALUGRAPH_AI)),
+    `export OPENCODE_CONFIG_CONTENT='${content({ small_model: smallModel })}'`,
+    ...(local
+      ? chooseWithLocal({
+          models,
+          local: local.model,
+          onlyLocal: content({ model: `${AI_LOCAL_PROVIDER_ID}/${local.model}`, small_model: `${AI_LOCAL_PROVIDER_ID}/${local.model}` }, [AI_LOCAL_PROVIDER_ID]),
+          onlyGemini: content({ small_model: smallModel }, [AI_PROVIDER_ID]),
+          aiName: o.aiName ?? HALUGRAPH_AI,
+        })
+      : models.length === 1 ? [`exec opencode --model '${AI_PROVIDER_ID}/${model}' "$@"`] : chooseModel(models, o.aiName ?? HALUGRAPH_AI)),
     '',
   ].join('\n');
 }
 
+const echo = (text: string) => `echo '${text.replaceAll("'", "'\\''")}' >&2`;
+const notOffered = (aiName: string) => `  --halugraph-model=*) ${echo(`${aiName} does not offer this model here. Restart your workspace, or leave --halugraph-model out.`)}; exit 2 ;;`;
+const choices = (models: readonly { model: string }[]) => models.map((m) => `--halugraph-model=${m.model}`);
+
+/** Every form in which OpenCode takes `--continue` and `--session` (yargs: `-cs <id>`, `-s<id>`, `--c`), as `case` patterns; what else begins so only costs a message. */
+const GOES_ON = ['-c*', '--c', '--c=*', '--continue', '--continue=*', '-s*', '--s', '--s=*', '--session', '--session=*'].join(' | ');
+
+/**
+ * The launcher's last lines with a local model beside one or more of Gemini's: a name decides about provider and content together, no name
+ * is Gemini's default. `onlyLocal`, `onlyGemini`: contents that turn the other provider off, the one thing that keeps OpenCode from opening a
+ * session with the model it used last, whatever `--model` says.
+ */
+function chooseWithLocal(o: { models: readonly { model: string }[]; local: string; onlyLocal: string; onlyGemini: string; aiName: string }): string[] {
+  const all = choices([...o.models, { model: o.local }]).join(' or ');
+  return [
+    `goes_on() { for a in "$@"; do case "$a" in ${GOES_ON}) return 0 ;; esac; done; return 1; }`,
+    `model='${AI_PROVIDER_ID}/${o.models[0].model}'`,
+    'case "${1-}" in',
+    `  --halugraph-model=${o.local}) model='${AI_LOCAL_PROVIDER_ID}/${o.local}'; OPENCODE_CONFIG_CONTENT='${o.onlyLocal}'; shift ;;`,
+    `  ${choices(o.models).join(' | ')}) model="${AI_PROVIDER_ID}/\${1#--halugraph-model=}"; shift; if goes_on "$@"; then OPENCODE_CONFIG_CONTENT='${o.onlyGemini}'; fi ;;`,
+    notOffered(o.aiName),
+    `  *) if goes_on "$@"; then ${echo(`Which model goes on with the session? Say it first: ${all}`)}; exit 2; fi ;;`,
+    'esac',
+    'exec opencode --model "$model" "$@"',
+  ];
+}
+
 /** The launcher's last lines with several models. `AI_MODEL_RE` allows only `.` and `-` beside letters and digits: literal in a `case` pattern. */
 function chooseModel(models: readonly { model: string }[], aiName: string): string[] {
-  const refusal = `${aiName} does not offer this model here. Restart your workspace, or leave --halugraph-model out.`;
   return [
     `model='${models[0].model}'`,
     'case "${1-}" in',
-    `  ${models.map((m) => `--halugraph-model=${m.model}`).join(' | ')}) model="\${1#--halugraph-model=}"; shift ;;`,
-    `  --halugraph-model=*) echo '${refusal.replaceAll("'", "'\\''")}' >&2; exit 2 ;;`,
+    `  ${choices(models).join(' | ')}) model="\${1#--halugraph-model=}"; shift ;;`,
+    notOffered(aiName),
     'esac',
     `exec opencode --model "${AI_PROVIDER_ID}/$model" "$@"`,
   ];

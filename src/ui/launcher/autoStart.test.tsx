@@ -48,6 +48,7 @@ describe('autoStartVerdict', () => {
     agentFiles: false,
     offered: true,
     aiModel: AI.model,
+    aiLocal: false,
     accepted: true,
   };
   it.each<[string, Partial<AutoStartFacts>, 'start' | 'no' | 'wait']>([
@@ -60,6 +61,7 @@ describe('autoStartVerdict', () => {
     ['Codex was chosen', { choice: 'codex' }, 'no'],
     ['connecting by hand was chosen', { choice: 'manual' }, 'no'],
     ['the own AI was chosen', { choice: 'opencode', aiChoice: 'own' }, 'no'],
+    ['the local model was chosen', { choice: 'opencode', aiChoice: 'halugraph', aiLocal: true }, 'no'],
     ['a local page', { hosted: false }, 'no'],
     ['the session ended', { ended: true }, 'no'],
     ['the brand does not list it', { listed: false }, 'no'],

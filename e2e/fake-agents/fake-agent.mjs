@@ -36,6 +36,8 @@
  *    `cloud-ai-<code>`). A refusal stops what it was doing, like OpenCode: no `notify`, the compile stays started; a
  *    refused first prompt sends no `hello` and waits for a typed line to send again. Statuses OpenCode retries (408,
  *    429, ≥ 500) are retried up to 4 times. Its launch record carries `opencodeConfig` (the path) — only then.
+ *    *(the local model)* With `--model halugraph-local/<model>` the same steps go to that provider's `<baseURL>/chat/completions` in OpenAI's
+ *    chat format, with a tool, as a step of OpenCode's has; the lines and the log are the same, with `local: true` in `ai`.
  *
  *  - *(assistants, spec §13.19)* With `HLG_FAKE_TALKS=1` (`npm run dev:cloud -- --fake-agents`, `assistant:try --talk`) it answers a
  *    message like an agent that works: "delete" → a question only the window answers; "build" → a question ("Double jump too?"), a real
@@ -133,11 +135,14 @@ function halugraphAi(modelArg) {
   } catch {
     return null; // OpenCode reads a missing or broken OPENCODE_CONFIG as empty: no halugraph provider
   }
-  const provider = config?.provider?.halugraph;
+  // (the local model) its own provider, only when the command line names it: nothing else may lead there
+  const local = typeof modelArg === 'string' && modelArg.startsWith('halugraph-local/');
+  const id = local ? 'halugraph-local' : 'halugraph';
+  const provider = config?.provider?.[id];
   if (!provider || typeof provider !== 'object') return null;
   const baseURL = String(provider.options?.baseURL ?? '').replace(/\/+$/, '');
   const ref = /^\{file:(.+)\}$/.exec(String(provider.options?.apiKey ?? ''));
-  const fromArg = typeof modelArg === 'string' && modelArg.startsWith('halugraph/') ? modelArg.slice('halugraph/'.length) : undefined;
+  const fromArg = typeof modelArg === 'string' && modelArg.startsWith(`${id}/`) ? modelArg.slice(id.length + 1) : undefined;
   const fromConfig = typeof config.model === 'string' && config.model.startsWith('halugraph/') ? config.model.slice('halugraph/'.length) : undefined;
   const model = fromArg ?? fromConfig ?? Object.keys(provider.models ?? {})[0];
   if (!baseURL.startsWith('http://') || !model) return { problem: `the halugraph provider in ${path} has no baseURL or model` };
@@ -148,6 +153,7 @@ function halugraphAi(modelArg) {
   } catch (e) {
     return { problem: `bad file reference: ${ref[1]} (${e.code ?? e.message})` }; // what OpenCode says
   }
+  if (local) return { url: `${baseURL}/chat/completions`, key, model, local };
   return { url: `${baseURL}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, key, model };
 }
 
@@ -161,10 +167,10 @@ function projectFile(name) {
 }
 
 /** One POST → `{status, body, retryAfter}`; `status` 0 when nothing answered (`body` = the error). */
-function post(url, key, body) {
+function post({ url, key, local }, body) {
   return new Promise((done) => {
     const data = Buffer.from(JSON.stringify(body));
-    const req = http.request(url, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, 'x-goog-api-key': key, 'user-agent': 'fake-opencode (ai-sdk/google)' }, agent: false }, (res) => {
+    const req = http.request(url, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, ...(local ? { authorization: `Bearer ${key}` } : { 'x-goog-api-key': key }), 'user-agent': `fake-opencode (ai-sdk/${local ? 'openai-compatible' : 'google'})` }, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => done({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), retryAfter: Number(res.headers['retry-after']) }));
@@ -176,7 +182,7 @@ function post(url, key, body) {
   });
 }
 
-/** The text of an SSE answer: every `data:` event's candidate parts, thoughts left out. */
+/** The text of an SSE answer: every `data:` event's candidate parts, thoughts left out; (the local model) its choices' content. */
 function sseText(raw) {
   let text = '';
   for (const event of raw.split(/\r?\n\r?\n/)) {
@@ -187,7 +193,9 @@ function sseText(raw) {
       .join('\n');
     if (!data) continue;
     try {
-      for (const part of JSON.parse(data)?.candidates?.[0]?.content?.parts ?? []) if (!part.thought && typeof part.text === 'string') text += part.text;
+      const answer = JSON.parse(data);
+      text += answer?.choices?.[0]?.delta?.content ?? '';
+      for (const part of answer?.candidates?.[0]?.content?.parts ?? []) if (!part.thought && typeof part.text === 'string') text += part.text;
     } catch {
       // not JSON: skipped, as the AI SDK does
     }
@@ -218,16 +226,26 @@ async function aiStep(ai, step, parts) {
     logAi({ step, status: 0, text: ai.problem });
     return false;
   }
-  const body = {
-    contents: [{ role: 'user', parts: parts.filter((t) => t !== '').map((text) => ({ text })) }],
-    generationConfig: { maxOutputTokens: 32000, thinkingConfig: { thinkingLevel: 'high' } },
-  };
+  const texts = parts.filter((t) => t !== '');
+  const body = ai.local
+    ? {
+        model: ai.model,
+        max_tokens: 32000,
+        messages: [{ role: 'user', content: texts.map((text) => ({ type: 'text', text })) }],
+        tools: [{ type: 'function', function: { name: 'read', description: 'Reads a file.', parameters: { type: 'object', properties: { filePath: { type: 'string' } } } } }],
+        stream: true,
+        stream_options: { include_usage: true },
+      }
+    : {
+        contents: [{ role: 'user', parts: texts.map((text) => ({ text })) }],
+        generationConfig: { maxOutputTokens: 32000, thinkingConfig: { thinkingLevel: 'high' } },
+      };
   for (let attempt = 0; ; attempt++) {
-    const r = await post(ai.url, ai.key, body);
+    const r = await post(ai, body);
     if (r.status >= 200 && r.status < 300) {
       const text = sseText(r.body);
       console.log(`fake ${agent}: halugraph AI said: ${text}`);
-      logAi({ step, status: r.status, text });
+      logAi({ step, status: r.status, text, ...(ai.local ? { local: true } : {}) });
       return true;
     }
     const retried = r.status === 0 || r.status === 408 || r.status === 429 || r.status >= 500;
@@ -238,7 +256,7 @@ async function aiStep(ai, step, parts) {
       continue;
     }
     console.log(`fake ${agent}: halugraph AI refused: ${text}`);
-    logAi({ step, status: r.status, text, ...(reason ? { reason } : {}) });
+    logAi({ step, status: r.status, text, ...(ai.local ? { local: true } : {}), ...(reason ? { reason } : {}) });
     return false;
   }
 }

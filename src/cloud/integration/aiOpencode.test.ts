@@ -20,6 +20,10 @@
  * Several models: the supervisor's two files made directly, OpenCode against a strict fake without a broker between them
  * (what OpenCode itself sends): a tool step on each model, titles on the cheaper one, the refused choice, and two facts about
  * OpenCode, that it refuses `xhigh` and that it sends function calls without an `id`.
+ *
+ * The local model (spec §13.17): the harness with `ai.local` and the fake model server, never a real one. A tool step, a picture and the title
+ * go to it and nothing to Google; too long a session is compacted; a computer that is off; in a real terminal a session
+ * that goes on with the other side by name, `/sessions`, `/models` both ways and Esc.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -32,7 +36,8 @@ import path from 'node:path';
 import { forceKill } from '../../server/testSpawn';
 import { AI_KNOWN_LEVELS } from '../aiAccess';
 import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini, type FakeGeminiOptions } from '../testing/fakeGemini';
-import { createProject, makeFakeBuilds, openProject, startCloudHarness, type CloudHarness, type HarnessSession } from '../testing/harness';
+import { contextError400, type FakeLocalModel } from '../testing/fakeLocalModel';
+import { createProject, HARNESS_AI_LOCAL, harnessAiModels, makeFakeBuilds, openProject, startCloudHarness, type CloudHarness, type HarnessSession } from '../testing/harness';
 import { aiOpencodeConfig, aiOpencodeLauncher } from '../workspace/aiOpencode';
 
 const OPENCODE = process.env.HALUGRAPH_TEST_OPENCODE;
@@ -381,5 +386,259 @@ describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with se
     f.gemini.script(readNotes());
     await f.run(['run', '--title', 'notes', 'read notes.txt']);
     expect(f.gemini.requests.map((q) => q.status)).toEqual([200, 400]);
+  });
+});
+
+/** A 1 x 1 PNG. */
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+describe.skipIf(!OPENCODE || process.platform === 'win32')(`the local model with the real OpenCode${OPENCODE ? '' : SKIP_REASON}`, () => {
+  vi.setConfig({ testTimeout: 300_000, hookTimeout: 300_000 });
+  const mark = randomBytes(8).toString('hex');
+  const LOCAL = `local-${HARNESS_AI_LOCAL.model}`;
+  const hlogs: string[] = [];
+  const CHOICE = `--halugraph-model=${LOCAL}`;
+  const saved = { home: process.env.HALUGRAPH_HOME, agentPath: process.env.HALUGRAPH_AGENT_PATH };
+  let h: CloudHarness;
+  let tmp: string;
+  let zen: Awaited<ReturnType<typeof recorder>>;
+  let local: FakeLocalModel;
+  let launcher: string;
+  let cwd: string;
+  const run = (args: string[], timeoutMs?: number) => launchOpencode({ launcher, args, cwd, tmp, zenUrl: zen.url, mark, timeoutMs });
+  const gemini = () => h.ai!.gemini.requests;
+  /** The requests of a test, titles apart: OpenCode asks for one without tools. */
+  const steps = () => local.requests.filter((r) => Array.isArray(r.body.tools));
+  const titles = () => local.requests.filter((r) => !Array.isArray(r.body.tools));
+
+  beforeAll(async () => {
+    tmp = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg ai local ü-')));
+    await fsp.mkdir(path.join(tmp, 'no-agents'));
+    process.env.HALUGRAPH_HOME = path.join(tmp, 'halugraph-home');
+    process.env.HALUGRAPH_AGENT_PATH = path.join(tmp, 'no-agents');
+    zen = await recorder();
+    h = await startCloudHarness({ users: [ALICE], ...(await makeFakeBuilds(tmp)), ai: harnessAiModels({ local: HARNESS_AI_LOCAL }), log: (l) => hlogs.push(l) });
+    local = h.ai!.local!;
+    const alice = await h.signIn('alice');
+    await createProject(alice, 'synth');
+    await openProject(alice, 'synth', 180_000);
+    launcher = path.join(h.dataDir, 'run', String(ALICE.id), 'ai-files', 'opencode');
+    cwd = path.join(h.dataDir, 'homes', String(ALICE.id), 'projects', 'synth');
+    await fsp.writeFile(path.join(cwd, 'notes.txt'), 'the notes say seventeen\n');
+    await fsp.writeFile(path.join(cwd, 'dot.png'), PNG);
+  });
+  afterAll(async () => {
+    await h?.close();
+    await zen?.close();
+    for (const [k, v] of [
+      ['HALUGRAPH_HOME', saved.home],
+      ['HALUGRAPH_AGENT_PATH', saved.agentPath],
+    ] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await fsp.rm(tmp, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    local.requests.length = 0;
+    gemini().length = 0;
+    local.respond = null;
+  });
+  afterEach(async () => {
+    await expectNoSurvivors(mark);
+    expect(zen.hits).toEqual([]);
+  });
+
+  it('a tool step and a picture: both reach the local model; the title too; Google hears nothing', async () => {
+    const read = (id: string, name: string) => ({ toolCalls: [{ id, name: 'read', args: { filePath: path.join(cwd, name) } }] });
+    local.respond = (body) => (Array.isArray(body.tools) ? null : { chunks: ['A title'] });
+    local.script([read('c1', 'notes.txt'), read('c2', 'dot.png')]);
+    const r = await run([CHOICE, 'run', 'read notes.txt and look at dot.png']);
+    expect(r.status, `${r.stdout}\n${r.stderr}`.slice(-4000)).toBe(0);
+    expect(r.stdout).toContain('Hello from the fake local model.');
+    expect(steps()).toHaveLength(3);
+    const last = JSON.stringify(steps()[2].body);
+    expect(last).toContain('the notes say seventeen');
+    expect(last).toContain(`data:image/png;base64,${PNG.toString('base64')}`);
+    expect(titles()).toHaveLength(1);
+    for (const q of local.requests) {
+      expect(q.body).toMatchObject({ model: HARNESS_AI_LOCAL.model, chat_template_kwargs: { enable_thinking: Array.isArray(q.body.tools) } });
+      expect(q.headers.authorization).toBeUndefined();
+    }
+    expect(gemini()).toEqual([]);
+  });
+
+  it('a session longer than the model takes: OpenCode compacts with the local model and goes on', async () => {
+    let refused = 0;
+    local.respond = (body) => (Array.isArray(body.tools) && refused++ === 0 ? contextError400() : null);
+    const r = await run([CHOICE, 'run', '--title', 'x', 'say hi']);
+    // the refused request, the summary (no tools), the session that goes on; `opencode run` ends with 1 after any error it showed
+    expect(local.requests.map((q) => [Array.isArray(q.body.tools), q.sent !== '']), `${r.stdout}\n${r.stderr}`.slice(-3000)).toEqual([
+      [true, false],
+      [false, true],
+      [true, true],
+    ]);
+    expect(r.stderr).toContain(`This session is longer than ${HARNESS_AI_LOCAL.name} takes.`);
+    expect(gemini()).toEqual([]);
+  });
+
+  it('started without a name, it is Gemini, title included: the local model hears nothing', async () => {
+    const r = await run(['run', 'say hi']);
+    expect(r.status, r.stderr.slice(-3000)).toBe(0);
+    expect(gemini().length).toBeGreaterThan(1);
+    expect(local.requests).toEqual([]);
+  });
+
+  it('the computer is off: OpenCode says so and stops; Google is not asked instead', async () => {
+    await local.power(false);
+    try {
+      await vi.waitFor(async () => expect(JSON.parse(await h.ai!.broker.control('{"verb":"hello"}')).local).toEqual({ state: 'off' }), 20_000);
+      const r = await run([CHOICE, 'run', '--title', 'x', 'say hi']);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain(`${HARNESS_AI_LOCAL.name} cannot be reached right now: the computer it runs on may be off. Wait until it is back, or start a Gemini model in the Agent panel.`);
+      expect(gemini()).toEqual([]);
+    } finally {
+      await local.power(true);
+      await vi.waitFor(async () => expect(JSON.parse(await h.ai!.broker.control('{"verb":"hello"}')).local).toEqual({ state: 'ready' }), 20_000);
+    }
+  });
+
+  /** OpenCode in a terminal; `home`: to go on with what an earlier one left there. */
+  async function openWindow(args: string[], home: string) {
+    const pty = await import('@lydell/node-pty');
+    const p = pty.spawn(launcher, args, { cols: 120, rows: 40, cwd, env: { ...opencodeEnv(home, zen.url, mark), TERM: 'xterm-256color' } as Record<string, string> });
+    const exited = new Promise<void>((r) => p.onExit(() => r()));
+    let out = '';
+    p.onData((d) => (out += d));
+    return {
+      out: () => out,
+      /** Types and lets the window draw it: it takes no key while a dialog opens. */
+      type: async (...keys: string[]) => {
+        for (const k of keys) {
+          p.write(k);
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      },
+      close: async () => {
+        p.kill('SIGKILL');
+        await exited;
+        await expectNoSurvivors(mark);
+      },
+    };
+  }
+  // OpenCode is busy for up to a minute with the packages of a new home
+  const until = (ok: () => void) => vi.waitFor(ok, { timeout: 120_000, interval: 100 });
+  const newHome = () => fsp.mkdtemp(path.join(tmp, 'home-'));
+  const GEMINI = '--halugraph-model=gemini-helium';
+  /** How often `text` was sent to the local model and to Google. */
+  const sentTo = (text: string) => [local.requests, gemini()].map((all) => all.filter((q) => JSON.stringify(q.body).includes(text)).length);
+  /** A session in `home` started with `choice`, with a title of its own and one answer. */
+  async function firstSession(home: string, choice: string) {
+    local.respond = (body) => (Array.isArray(body.tools) ? null : { chunks: ['A title'] });
+    const w = await openWindow([choice, '--prompt', 'the first words'], home);
+    const [mine, answer] = choice === CHOICE ? [0, 'Hello from the fake local model.'] : [1, h.ai!.gemini.defaultText.slice(0, 20)];
+    try {
+      // the step and the title
+      await until(() => expect(sentTo('the first words')[mine]).toBeGreaterThanOrEqual(2));
+      await until(() => expect(w.out().includes(answer)).toBe(true));
+      await w.type('');
+    } finally {
+      await w.close();
+    }
+    local.requests.length = 0;
+    gemini().length = 0;
+  }
+
+  it.each([
+    ['Gemini', 'the local model', GEMINI, CHOICE, [1, 0]],
+    ['the local model', 'Gemini', CHOICE, GEMINI, [0, 1]],
+  ])('a session of %s that goes on with %s, by name: there, and only there', async (_from, _to, before, after, want) => {
+    const home = await newHome();
+    await firstSession(home, before);
+    const w = await openWindow([after, '--continue'], home);
+    try {
+      await until(() => expect(w.out().includes('the first words')).toBe(true));
+      await w.type('', 'the second words', '\r');
+      await until(() => expect(sentTo('the second words')).toEqual(want));
+      expect(sentTo('')).toEqual(want);
+      expect(sentTo('the first words')).toEqual(want);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it('started with the local model, neither /models nor an older session of Gemini leads to Google', async () => {
+    const home = await newHome();
+    await firstSession(home, GEMINI);
+    const w = await openWindow([CHOICE], home);
+    try {
+      await until(() => expect(w.out().includes(HARNESS_AI_LOCAL.name)).toBe(true));
+      await w.type('', '/models', '\r');
+      expect(w.out().includes('halugraph AI, not at Google')).toBe(true);
+      expect(w.out().includes('halugraph AI, at Google')).toBe(false);
+      await w.type('\x1b', '/sessions', '\r', '\r');
+      await until(() => expect(w.out().includes('the first words')).toBe(true));
+      await w.type('the second words', '\r');
+      await until(() => expect(sentTo('the second words')).toEqual([1, 0]));
+      expect(sentTo('the first words')).toEqual([1, 0]);
+      expect(gemini()).toEqual([]);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it('a fact: started with Gemini, an older session of the local model goes on with the local model', async () => {
+    const home = await newHome();
+    await firstSession(home, CHOICE);
+    const w = await openWindow([GEMINI], home);
+    try {
+      await until(() => expect(w.out().includes('Gemini Helium')).toBe(true));
+      await w.type('', '/sessions', '\r', '\r');
+      await until(() => expect(w.out().includes('the first words')).toBe(true));
+      await w.type('the second words', '\r');
+      await until(() => expect(sentTo('the second words')).toEqual([1, 0]));
+      expect(gemini()).toEqual([]);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it('started with Gemini, in its window: /models to the local model and back takes the whole session along both ways; Esc ends the request at the model server', async () => {
+    const [toGemini, toLocal] = [1, 0];
+    const w = await openWindow([GEMINI, '--prompt', 'what do the notes say'], await newHome());
+    try {
+      await until(() => expect(sentTo('what do the notes say')[toGemini]).toBeGreaterThanOrEqual(2));
+      await until(() => expect(w.out().includes(h.ai!.gemini.defaultText.slice(0, 20))).toBe(true));
+      const before = gemini().length;
+      local.script({ toolCalls: [{ id: 'c1', name: 'read', args: { filePath: path.join(cwd, 'notes.txt') } }] });
+      await w.type('/models', '\r');
+      // the headings say where each model runs
+      expect(w.out().includes('halugraph AI, not at Google')).toBe(true);
+      expect(w.out().includes('halugraph AI, at Google')).toBe(true);
+      await w.type(HARNESS_AI_LOCAL.name, '\r', 'and not at Google', '\r');
+      await until(() => expect(steps().filter((q) => q.ended)).toHaveLength(2));
+      for (const text of ['what do the notes say', 'and not at Google', 'the notes say seventeen']) expect(JSON.stringify(steps()[1].body), text).toContain(text);
+      expect(gemini()).toHaveLength(before);
+      expect(sentTo('and not at Google')[toLocal]).toBe(2);
+
+      // a second Enter: the default of the model's variants
+      await w.type('/models', '\r', 'Carbon', '\r', '\r', 'and in Gemini', '\r');
+      await until(() => expect(gemini()).toHaveLength(before + 1));
+      expect(gemini().at(-1)).toMatchObject({ model: 'gemini-4-carbon', status: 200 });
+      const toGoogle = JSON.stringify(gemini().at(-1)!.body);
+      for (const text of ['what do the notes say', 'the notes say seventeen', 'and in Gemini']) expect(toGoogle).toContain(text);
+
+      local.script({ hold: true });
+      await w.type('/models', '\r', HARNESS_AI_LOCAL.name, '\r', 'and back', '\r');
+      await until(() => expect(steps()).toHaveLength(3));
+      const back = JSON.stringify(steps()[2].body.messages);
+      for (const text of ['the notes say seventeen', 'and in Gemini', h.ai!.gemini.defaultText, 'and back']) expect(back).toContain(text);
+      expect(gemini()).toHaveLength(before + 1);
+      expect(local.running).toBe(1);
+      await w.type('\x1b', '\x1b');
+      await until(() => expect([local.running, steps()[2].aborted]).toEqual([0, true]));
+    } finally {
+      await w.close();
+    }
   });
 });

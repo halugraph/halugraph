@@ -102,12 +102,13 @@ node deploy/workspace/og-shot.mjs --out /tmp/og && npm run dev:cloud -- --og-dir
 npx vitest run src/cloud          # gateway, identity, workspace, wsd, jobs, integration (process backend + fake GitHub)
 npx vitest run src/cloud/assistants   # (assistants, spec §13.19) the sign-in, tokens, the end of access, the protocol, the tools (with a real project and the fake agent), the last note; no real assistant
 npx playwright test e2e/cloud/cloud-assistant-connect.spec.ts --workers=4 --output <private dir>   # (assistants) agreeing and the account, with pictures
+npm run dev:cloud -- --local-model   # (halugraph AI, spec §13.17) also offers a local model, against a fake model server
 npm run dev:cloud -- --fake-agents   # (assistants) workspaces find only e2e/fake-agents; then npm run assistant:try -- <url> --talk plays a whole conversation
 npm run assistant:try -- http://hlg.localhost:<port>   # (assistants) a small assistant against npm run dev:cloud (--password bob-demo with --auth password)
 npx vitest run src/cloud/zip src/cloud/integration/zip.test.ts   # (zip, spec §13.15) the codec, and Download / Upload .zip end to end (needs Info-ZIP unzip)
-npx vitest run src/shared/halugraphAi.test.ts src/cloud/aiKey.test.ts src/cloud/aiAccess.test.ts src/cloud/ai src/cloud/testing/fakeGemini.test.ts src/cloud/testing/fakeLocalModel.test.ts src/cloud/gateway/aiClient.test.ts src/cloud/gateway/serverAi.test.ts src/cloud/integration/ai.test.ts src/cloud/integration/aiModels.test.ts
+npx vitest run src/shared/halugraphAi.test.ts src/cloud/aiKey.test.ts src/cloud/aiAccess.test.ts src/cloud/ai src/cloud/testing/fakeGemini.test.ts src/cloud/testing/fakeLocalModel.test.ts src/cloud/gateway/aiClient.test.ts src/cloud/gateway/serverAi.test.ts src/cloud/integration/ai.test.ts src/cloud/integration/aiModels.test.ts src/cloud/aiLocalCompat.test.ts
                                   # (halugraph AI, spec §13.17) the rules, the broker and the gateway end to end, against the fake Gemini
-npx playwright test e2e/cloud/cloud-ai.spec.ts e2e/cloud/cloud-ai-autostart.spec.ts --workers=3 --output <private dir>   # (halugraph AI) in the browser, the fake Gemini only
+npx playwright test e2e/cloud/cloud-ai.spec.ts e2e/cloud/cloud-ai-autostart.spec.ts e2e/cloud/cloud-ai-local.spec.ts --workers=3 --output <private dir>   # (halugraph AI) in the browser, the fakes only; the local model with pictures
 HALUGRAPH_TEST_OPENCODE=<opencode> npx vitest run src/cloud/integration/aiOpencode.test.ts
                                   # (halugraph AI) opt-in: the real OpenCode through the generated launcher, a scratch HOME,
                                   #   against the fake Gemini only — never a real model

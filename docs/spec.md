@@ -3687,7 +3687,7 @@ show while any status is `busy` or a compile is queued/running. They never block
   `halugraph.push.conversation` (the confirmed destination, §13.8), `halugraph.graph.minimap`, `halugraph.graph.snap`,
   *(graphs by default)* `halugraph.graph.follow` (`'0'` = View → Follow the agent is off, §7.3); *(M4)*
   `halugraph.terminalShell.v1`; *(M5)* `halugraph.launcher.v1` (the launcher's choice per project root), *(halugraph AI)*
-  `halugraph.launcher.ai.v1` (OpenCode's model sub-choice per project root, §13.17) and `halugraph.launcher.aiModel.v1` (its Gemini model), *(auto start)* `halugraph.launcher.auto.v1` (the terminal whose
+  `halugraph.launcher.ai.v1` (OpenCode's model sub-choice per project root, §13.17) and `halugraph.launcher.aiModel.v1` (its Gemini model) and `halugraph.launcher.aiLocal.v1` (its local model), *(auto start)* `halugraph.launcher.auto.v1` (the terminal whose
   notice "started by itself" was hidden), *(chat first)*
   `halugraph.view.v1` (the view per project root, §7.2) and
   `halugraph.terminal.screenReader.v1`; `halugraph.bottomPanel.autoCollapse.v1` (`'1'` = View → Auto-collapse
@@ -5902,9 +5902,9 @@ Types in `src/shared/api.ts`. REST (all behind §11.4's guard; JSON, §5.3):
   POSIX (PowerShell, cmd, also Git Bash on a Windows server) 409 "halugraph AI starts from a bash terminal" — checked
   before the session starts; the answer echoes `ai` (`AgentLaunchResponse.ai`) and the session has `TerminalInfo.ai:
   'halugraph'`. `aiModel` with `ai` names the model to start with: without `ai` → 400 `"aiModel" is for halugraph AI only`, not a
-  Gemini model id → 400 `"aiModel" must be a Gemini model name`, none of `AgentCliInfo.halugraphAi`'s → 409 "halugraph AI does not
+  model id → 400 `"aiModel" must be a Gemini model name` (with a local model in this workspace "must be the name of a Gemini model or of the local one"), none of `AgentCliInfo.halugraphAi`'s → 409 "halugraph AI does not
   offer gemini-4-carbon in this workspace", hint "Restart the workspace (File → Restart workspace…) to get the current models."
-  (`halugraphAiModelRefusal`); absent → the default. Where the site lists its models, or when the request named one, the answer and the
+  (`halugraphAiModelRefusal`); absent → the default, always one of Gemini's. The site's local model is named the same way (§13.17 The local model). Where the site lists its models, or when the request named one, the answer and the
   session say `aiModel`. *(auto start)* `auto: true` with it is the start without a click (§13.17).
 * `ServerState.terminals` (oldest first, exited ones until deleted) is in `GET /api/state` and every
   `{type:'state'}`; every change (opened, exited, title, size, closed) schedules a state broadcast.
@@ -8573,7 +8573,7 @@ there only with `ai.local` (§13.17 The local model): the last known state, neve
      migration. Project scope (`<key>@<userId>.<projectId>`): `halugraph.layout.v1`, `halugraph.explorer.v1`,
      `halugraph.library.recent.v1`, `halugraph.preview.enabled`, `halugraph.agent.draft`, *(tracked prompts)*
      `halugraph.agent.draft.keep`, `halugraph.push.conversation`, *(auto start)* `halugraph.launcher.auto.v1`. User scope (`<key>@<userId>`):
-     `halugraph.tutorial.v1`, `halugraph.launcher.v1`, *(halugraph AI)* `halugraph.launcher.ai.v1`, `halugraph.launcher.aiModel.v1`, *(chat first)* `halugraph.view.v1`. Every other key stays per browser. Project scopes are
+     `halugraph.tutorial.v1`, `halugraph.launcher.v1`, *(halugraph AI)* `halugraph.launcher.ai.v1`, `halugraph.launcher.aiModel.v1`, `halugraph.launcher.aiLocal.v1`, *(chat first)* `halugraph.view.v1`. Every other key stays per browser. Project scopes are
      capped at 30 (least recently used out, index `halugraph.scopes.v1`; evicted when a page loads). `<userId>`
      contains no `.`: the user scope is the part before the first dot. A test lists every storage key in
      `src/ui` and requires a scope decision for each.
@@ -10419,6 +10419,8 @@ in `deploy/ornio/`.
   in the test's own folder: a slow start with heartbeats, silence, loading, a full queue, the context error, a cut, an error event. The body check has
   its table, a seeded fuzz and a CPU ceiling (`chatBody.test.ts`); the broker's tests hold that Google's fake, key and usage file see
   nothing of a local request, that a Gemini stream goes on beside stuck, large, refused and crashing ones, and what the broker holds of the bodies (`local.test.ts`).
+  `src/cloud/aiLocalCompat.test.ts` keeps copies of what the release before did with the start options, `/me` and the broker's answer. `integration/aiModels.test.ts` starts it in a real workspace with Google's
+  budget used up and with its computer off; the opt-in `aiOpencode.test.ts` does a tool step, a picture, the title, compaction, `/models` both ways and Esc with the real OpenCode.
 * **Platform split.** Gateway, wsd and supervisor tests skip on Windows with "cloud mode is Linux-only (spec
   §13)" in the title; the counterpart, `cloudPlatformProblem('win32')`, runs everywhere.
 
@@ -10491,7 +10493,8 @@ kind is refused. *(halugraph AI, §13.17)* halugraph AI is on in both modes, wit
 the default, and Gemini 4 Carbon): the broker in process against the strict fake Gemini, whose reply says "halugraph-cloud dev: this is the fake Gemini — no model was asked." (`DEV_GEMINI_TEXT`; the
 banner's `AI:` line — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI, then the model); dev and the harness
 refuse to start while `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` is set (in any letter case,
-also empty; the names, never the values). The harness (`startCloudHarness({auth: 'password'})`: hashes at N = 2^14, sign-in through `/_/signin`)
+also empty; the names, never the values). `--local-model` adds the local model (§13.17): the harness's fake model server, "Test 35B", which answers "halugraph-cloud dev:
+this is the fake local model — no model was asked." (`DEV_LOCAL_TEXT`; the banner's `Local:` line). The harness (`startCloudHarness({auth: 'password'})`: hashes at N = 2^14, sign-in through `/_/signin`)
 and e2e (`startCloud({auth: 'password'})`, `e2e/cloud/cloud-password.spec.ts`: the same 401 for a wrong
 password and an unknown login; signed in, `/` stays the landing page, its **Sign in** and `/_/signin` open the
 dashboard without the form; a new password without a restart, the dashboard without GitHub and 409
@@ -14964,7 +14967,7 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
     it the default starts, and one that this workspace does not offer (409) leaves the one start untaken. `auto` without `ai: 'halugraph'`, or not `true`, → 400. The session has
     `TerminalInfo.auto: true`.
   * *The user's choice* is `halugraph.autoStart` (`on` / `off`; nested projects as `halugraph.conversation`, §6.7) in the clone's git
-    config, so it holds on every device: a launch by hand of anything but halugraph AI writes `off`, one of halugraph AI `on`, and
+    config, so it holds on every device: a launch by hand of anything but halugraph AI writes `off` (so does the local model, below), one of halugraph AI `on`, and
     `POST /api/agents/auto-start {allowed}` → `{allowed}` either (**Use my own AI**; choosing Manual instructions). A local server answers 404.
     When it cannot be written (another git holds `.git/config.lock`), it is tried again after 250 ms. After that it holds in this run, a
     warning in the Agent panel's log says so once, and the next requests of the launcher try again.
@@ -15068,8 +15071,8 @@ minute.
 
 **The local model.** `ai.local` adds one model that runs on a computer of the operator's, not at Google. It costs nothing, spends no
 budget, and that computer may be off at any time. It is for everyone who has halugraph AI, never the default, and never takes a Gemini model's place without
-being chosen. Without `ai.local` every file, answer and refusal is byte for byte as if this part did not exist. **This version has the site's half**: the
-configuration, the broker's route and the control answers. The workspace's files, the launcher and the pages do not offer it yet.
+being chosen. Without `ai.local` every file, answer and refusal is byte for byte as if this part did not exist. The site, the workspace's files and the launch
+endpoint have it (*In a workspace*, below), and the pages offer it (*In the pages*).
 
 ```yaml
 ai:
@@ -15162,10 +15165,10 @@ is whole only when its last bytes are `data: [DONE]`. A client is gone when its 
 
 | code | text |
 |---|---|
-| `off` | "<name> cannot be reached right now: the computer it runs on may be off. Choose another model with /models." |
+| `off` | "<name> cannot be reached right now: the computer it runs on may be off. Wait until it is back, or start a Gemini model in the Agent panel." |
 | `not-allowed` | "<name> is not available to your account." |
 | `busy`, `upstream-busy` | "<name> is busy." / "<name> is not answering right now.", then "OpenCode retries a few times; if it stops, send your message again in a minute." |
-| `model` | "This model is not offered here. Choose another model with /models." |
+| `model` | "This model is not offered here. Restart your workspace, or start a Gemini model in the Agent panel." |
 
 They follow the texts' rules above, and a brand's name for its AI replaces "halugraph AI" (§13.18).
 
@@ -15173,6 +15176,73 @@ They follow the texts' rules above, and a brand's name for its AI replaces "halu
 again and is `off` only when that is silent too, because the tunnel may be full of an upload. A failed connection asks at once. Requests a client aborts, a
 drain or a closed listener never change it. The control answers give the last known one, `starting` before the first, and never wait for it: the gateway allows a `user` answer 1 s.
 `user.local.lastError` follows the rules of `lastError`, in a memory of its own.
+
+*In a workspace.* **There is never a silent change between the local model and Gemini, in either direction**: a start gets the model it names or is refused.
+
+* **Start options:** `ai.local?: {model: 'local-<model>', name, contextTokens, maxOutputTokens}`, a field of its own beside `model` and `models` and in neither: a
+  supervisor from before it drops an unknown field but refuses a start whose list names a foreign id. A malformed `local` is dropped, never a refused start.
+  `ProjectServerSpec.ai.local` and `HostedStartOptions.ai.local` are `{model, name}`.
+* **`opencode.json`** has a second provider, `halugraph-local`: `npm` `@ai-sdk/openai-compatible`, `options.baseURL` `http://127.0.0.1:<port>/local/v1`, the same key file, and
+  one model with text and pictures in, its `limit`, no `cost` and every variant disabled. `enabled_providers` names both. The headings in OpenCode's `/models` say where
+  a model runs: "halugraph AI, at Google" and "halugraph AI, not at Google" (without a local model the first stays "halugraph AI"). `model` and `small_model` stay Gemini's.
+* **The launcher script**, here with one Gemini model (several stand in the second case, joined by `|`; the two JSON texts are shortened with `…`):
+
+  ```sh
+  export OPENCODE_CONFIG_CONTENT='{"enabled_providers":["halugraph","halugraph-local"],…,"small_model":"halugraph/gemini-3.8-flash","provider":{…}}'
+  goes_on() { for a in "$@"; do case "$a" in -c* | --c | --c=* | --continue | --continue=* | -s* | --s | --s=* | --session | --session=*) return 0 ;; esac; done; return 1; }
+  model='halugraph/gemini-3.8-flash'
+  case "${1-}" in
+    --halugraph-model=local-test-35b) model='halugraph-local/local-test-35b'; OPENCODE_CONFIG_CONTENT='{"enabled_providers":["halugraph-local"],…,"model":"halugraph-local/local-test-35b","small_model":"halugraph-local/local-test-35b","provider":{…}}'; shift ;;
+    --halugraph-model=gemini-3.8-flash) model="halugraph/${1#--halugraph-model=}"; shift; if goes_on "$@"; then OPENCODE_CONFIG_CONTENT='{"enabled_providers":["halugraph"],…}'; fi ;;
+    --halugraph-model=*) echo 'halugraph AI does not offer this model here. Restart your workspace, or leave --halugraph-model out.' >&2; exit 2 ;;
+    *) if goes_on "$@"; then echo 'Which model goes on with the session? Say it first: --halugraph-model=gemini-3.8-flash or --halugraph-model=local-test-35b' >&2; exit 2; fi ;;
+  esac
+  exec opencode --model "$model" "$@"
+  ```
+
+  All three JSON texts pin `npm`, `baseURL` and `apiKey` of both providers. **OpenCode opens a session with the model that session used last, whatever `--model` says**
+  (`--continue`, `--session`, and `/sessions` in its window; measured with 1.18.34 and 1.19.6), unless that model's provider is off. So:
+  * **Started with the local model, only `halugraph-local` is on.** Nothing of that run goes to Google: `/models` has no Gemini model, and an older session of Gemini opened there goes on with
+    the local model. Changing to Gemini takes a new start.
+  * **Going on with a session needs the model by name**, and only that model's provider is on, in both directions; the session so far goes to it. Without a name it is exit 2.
+  * **Any other start with Gemini has both.** `/models` switches, in both directions, and takes the whole session so far along. An older session of the local model opened there with
+    `/sessions` goes on with the local model. `small_model` is read once, at the start, so a session started with Gemini goes on sending its titles to Google after a switch.
+* **The launch** (§11.3): `AgentCliInfo.halugraphAi.local?: {model, name}`, only while this server knows it *and* the file `opencode.json` has it. `aiModel: 'local-…'` starts it, and the
+  tab is called "OpenCode · halugraph AI, Qwen4 35B"; one that is not there is the 409 of a model that is not offered (by its name, if this server knows it), also where both sides have a single Gemini model. A request without `aiModel` is always Gemini's default. The
+  terminal and the answer always carry the local id, so **Restart** and **Try again** can name it again.
+* **It never starts by itself:** `auto: true` with a local id is 409 `auto-start-refused` and leaves the run's one automatic start untaken. A start of it by hand is remembered like one of
+  another AI (*Its automatic start*, above): Gemini does not start by itself in that project afterwards.
+* **`/me`:** `ai.local?: {model, name, state, lastError?}`, for everyone with halugraph AI. `state` is the broker's last known one, `off` when the broker does not answer or is from before the
+  local model. `ai.problem` and `ai.lastError` are about Gemini alone. A page drops a malformed `local` and keeps the rest.
+
+*In the pages* (`src/ui/launcher/`; `aiModelsChosen` decides, pure). The rule is the same: a start is on the side the user chose, or there is none.
+
+* **The picker.** With `me.ai.local` the group below "Model for OpenCode" is called **Model**, not "Gemini model", and stands also with one Gemini model. Each Gemini model's
+  line begins "at Google"; the local model is last, never preselected, also not while Gemini has a problem or none of its models is in this workspace. Its line, never cut: "not at Google, on a computer of
+  whoever runs halugraph.com · free · slower in long sessions"; when it cannot start "not reachable right now · …", "is starting · …" or, when it is ready but `AgentCliInfo.halugraphAi.local`
+  has not the same id, "restart your workspace to get it · …". Under the group: "You can switch any time inside OpenCode with /models. The whole session so far goes along.",
+  or while the local model is selected "A session started with this model stays with it: /models has no Gemini model there."
+* **Selected**, the halugraph AI line reads "Qwen4 35B, not at Google · free" and the note is `HALUGRAPH_AI_LOCAL_NOTE(site, name)`: "**Qwen4 35B** runs on a computer of whoever runs
+  halugraph.com, not at Google. Everything OpenCode works with — your messages, the files it reads, the output of its commands — goes through halugraph.com to that computer, which keeps it in memory for
+  a while so that the next step is faster. It is free and uses none of your budget. It is a smaller model than Gemini, a long session can take minutes before the first word, and the computer may be off.
+  Nothing of a session started with it goes to Google: `/models` has no Gemini model there, and changing to Gemini takes a new start." Gemini's note then ends: "A session started with Gemini goes on sending its titles to Google, also after a
+  switch to Qwen4 35B with `/models`: to keep a session off Google, start it with Qwen4 35B."
+* **Start is off for the side that cannot start only.** `me.ai.problem` counts while a Gemini model is selected, and adds "Qwen4 35B still works." when it does; the local model's `state` (with
+  the reason) and a missing workspace (**Restart workspace**) count while it is selected. The restart ends all terminals, so its button is there only while the model is ready.
+  While it is selected and cannot be reached the card asks `/me` every 15 s (`LOCAL_POLL_MS`), if the page is visible, and then says "Qwen4 35B can be reached again."; both are in a status region.
+* **The request always names it** (`aiStartOf`), also where the workspace has no list of models: a request without a name means Gemini. So do **Try again** and a terminal's **Restart**.
+* **Remembered** at a start with it, per project, in `halugraph.launcher.aiLocal.v1` (user scope, ≤ 50 pairs), beside the remembered Gemini model; a start with Gemini forgets it. One that the site no longer
+  offers leaves nothing selected and Start off: "The model you used here, which was not at Google, is no longer offered. Choose another one."
+* **One click** starts it if it is remembered or picked in the card, or says why it cannot; never Gemini in its place. The status bar's entry reads "OpenCode (halugraph AI, Qwen4 35B)". While it is
+  remembered or picked, the page asks for no automatic start.
+* **"Agent stopped":** a terminal started with it (`TerminalInfo.aiModel`) is stopped by `ai.local.lastError` alone, never by Gemini's `problem` or `lastError`, and comes first. One started with Gemini
+  may have been switched with `/models`, which the page is not told. So where the site has a local model the notice there says whose refusal it was, not that the agent stopped: "Gemini stopped: …" for `problem` and Gemini's
+  `lastError`, "Qwen4 35B stopped: … It matters here only if you switched to it with /models." for the local one's, if that is newer and no terminal here was started with it (the error is the user's, so it
+  may be another project's); that one has no button that closes the terminal. After a refusal that says nothing against the local model (`budget-*`, `off`, `upstream-quota`, `upstream-refused`, `upstream-rate`,
+  `upstream-busy`), while it can be used here, Gemini's adds "Qwen4 35B still works: type /models in its terminal, if you have not switched to it already." and makes **Open terminal** the main button. That is
+  the local model's main button too (`model`: **Restart workspace**). **Hide** hides that side's error only; nothing switches by itself.
+* **The dashboard's card** has a line for it, "Qwen4 35B: ready · free, on a computer of whoever runs halugraph.com, not at Google" (or "starting", "not reachable right now"), and its last sentence
+  begins "With Gemini, everything OpenCode works with goes …".
 
 *Kept apart from Gemini.* No reservation, no price, nothing in the usage store or the admin overview. Refusals of this path, from the first step on, are
 counted for the journal in a count of their own (`ai: <login> #<n> local refused <code> (<http>)`), so that a flood of them hides none of Gemini's, and are no audit events. A forwarded
@@ -15206,7 +15276,8 @@ last start, so if its model is no longer listed, its next step is refused (`mode
 the old model avoids that, so the old one is taken out some days later. Back is the old file and the same two restarts, which refuses the sessions on
 the new models in the same way; the day's spending goes on, and a remembered choice is dropped without a message. **A rollback** to a release from before 0.1.0-f748f3d: one `model:` instead of `models:`, no
 `cache_write` (its rate goes into `input`), no `thinking` of `minimal` or `xhigh`, first; that release refuses them. The same holds for `ai.local` and a
-release from before it. It leaves no data behind. Adding or removing it needs a restart of `halugraph-ai` and the gateway, which also cuts Gemini requests that are not done after 30 s.
+release from before it. A workspace that still runs an older version ignores the start options' `local` and offers Gemini alone until it restarts; one that runs this version keeps
+offering a model that was taken out until its project starts again, and the broker refuses it (`model`). It leaves no data behind. Adding or removing it needs a restart of `halugraph-ai` and the gateway, which also cuts Gemini requests that are not done after 30 s.
 
 **Not in this version:** desktop and local mode (halugraph.com only: the 409 says so); other agents than OpenCode; other
 models than Gemini and one local model, or other APIs (embeddings, images, live, files, cached contents, batch); explicit caching; Google-side tools (Search,
