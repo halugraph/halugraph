@@ -42,6 +42,8 @@ export interface UiEvents {
   agentCompileRequested: { record: CompileRecord; resync: boolean };
   graphReloaded: { graph: string; added: string[]; changed: string[] };
   showNodes: { graph: string };
+  /** *(atto view, spec §15.1)* A shown program got another name on disk: its tabs, by their former and new names (`attoNames.ts`). */
+  attoRenamed: { tabs: [string, string][] };
 }
 
 type Handler<K extends keyof UiEvents> = (payload: UiEvents[K]) => void;

@@ -100,7 +100,7 @@ export const chatOnly = (s: Pick<ViewState, 'form' | 'view'>): boolean => arrang
 export const graphInView = (s: Pick<ViewState, 'form' | 'view' | 'shown'>): boolean =>
   arrangementOf(s) === 'full' || (arrangementOf(s) === 'simple' && s.shown.includes('graph'));
 
-type ProjectFacts = Pick<Store, 'server' | 'graphs' | 'hlg'>;
+type ProjectFacts = Pick<Store, 'server' | 'graphs' | 'hlg'> & Partial<Pick<Store, 'atto'>>;
 
 const mainOf = (s: Pick<Store, 'hlg'>): string => s.hlg?.main ?? 'main';
 
@@ -119,11 +119,11 @@ const mainWritten = (s: ProjectFacts): boolean => Object.hasOwn(s.graphs, mainOf
 /**
  * What the simple view can show: `graph` when an own graph (a map too) has a real node, the main graph has an App text or a
  * comment that halugraph did not seed, or a compile exists; `preview`
- * when a compile has succeeded.
+ * when a compile has succeeded. *(atto view)* An atto program counts as a graph.
  */
 export function availableParts(s: ProjectFacts): Part[] {
   const compiles = s.server?.compiles ?? [];
-  const graph = compiles.length > 0 || mainWritten(s) || ownGraphs(s).some((name) => hasRealNode(s.graphs[name].doc));
+  const graph = compiles.length > 0 || (s.atto?.files.length ?? 0) > 0 || mainWritten(s) || ownGraphs(s).some((name) => hasRealNode(s.graphs[name].doc));
   const preview = compiles.some((c) => c.state === 'succeeded');
   return PARTS.filter((part) => (part === 'graph' ? graph : preview));
 }
@@ -147,14 +147,15 @@ export function partsOnScreen(chosen: readonly Part[], narrow: boolean, previewR
 
 /**
  * Nothing made yet: no compile, no own graph except the main one, and in that no real node and no text but the seeded ones. A project that is not loaded,
- * or whose main graph has YAML errors (its nodes may be missing here), is not called new.
+ * or whose main graph has YAML errors (its nodes may be missing here), is not called new. *(atto view)* Atto programs do not count: their listing
+ * comes on its own, so the view would depend on which is faster.
  */
 export function isNewProject(s: ProjectFacts): boolean {
   if (!s.server || !s.hlg) return false;
   const main = mainOf(s);
   if (ownGraphs(s).some((name) => name !== main)) return false;
   if (Object.hasOwn(s.graphs, main) && s.graphs[main].diagnostics.some((d) => d.severity === 'error')) return false;
-  return !availableParts(s).includes('graph');
+  return !availableParts({ ...s, atto: null }).includes('graph');
 }
 
 /** The graph a **Graph** button opens: the active one while it exists, else main, else another own graph, with a real node. */
@@ -162,6 +163,14 @@ export function graphToOpen(s: ProjectFacts & Pick<Store, 'activeGraph'>): strin
   if (s.activeGraph !== null && Object.hasOwn(s.graphs, s.activeGraph)) return s.activeGraph;
   const main = mainOf(s);
   return [main, ...ownGraphs(s)].find((name) => Object.hasOwn(s.graphs, name) && hasRealNode(s.graphs[name].doc)) ?? main;
+}
+
+/** *(atto view, spec §15.4)* The atto program a **Graph** button opens instead: while no graph has a real node, and none is open. */
+export function programToOpen(s: ProjectFacts & Pick<Store, 'activeGraph'>): string | null {
+  const files = (s.atto?.files ?? []).filter((f) => f.refused === undefined);
+  if (files.length === 0 || (s.activeGraph !== null && Object.hasOwn(s.graphs, s.activeGraph))) return null;
+  if (mainWritten(s) || ownGraphs(s).some((name) => hasRealNode(s.graphs[name].doc))) return null;
+  return (files.find((f) => f.name === 'main') ?? files[0]).name;
 }
 
 /**

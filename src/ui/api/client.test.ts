@@ -40,6 +40,8 @@ describe('api client — URLs, methods, bodies', () => {
   }> = [
     { name: 'getProject', call: (a) => a.getProject(), method: 'GET', url: '/api/project' },
     { name: 'getState', call: (a) => a.getState(), method: 'GET', url: '/api/state' },
+    { name: 'listAtto', call: (a) => a.listAtto(), method: 'GET', url: '/api/atto' },
+    { name: 'getAttoFile', call: (a) => a.getAttoFile('audio/ä b'), method: 'GET', url: '/api/atto/file?name=audio%2F%C3%A4%20b' },
     { name: 'getAll', call: (a) => a.getAll(), method: 'GET', url: '/api/all' },
     { name: 'listGraphs', call: (a) => a.listGraphs(), method: 'GET', url: '/api/graphs' },
     { name: 'listNodes', call: (a) => a.listNodes(), method: 'GET', url: '/api/nodes' },

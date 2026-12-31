@@ -73,12 +73,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentFilesInfo, SaveResponse } from '../shared/api';
+import type { AttoListResponse } from '../shared/atto/contract';
 import type { AssetInfo, CompileRecord, FileChange, HostedInfo, LogEntry, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
 import { DESKTOP_TEXT } from '../shared/desktop';
 import { isAiModel, isAiModelList } from '../shared/halugraphAi';
 import { isOfferedAi, OFFERED_AIS, type OfferedAi } from '../shared/offeredAgents';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
+import { AttoIndex } from './atto';
 import { AgentActivity } from './activity';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
@@ -709,6 +711,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   await compiles.load();
   const head = new HeadTracker(git);
   const uncommitted = new UncommittedTracker(git);
+  const atto = new AttoIndex(root); // *(atto view, spec §15.1)*
   const refreshGit = (): void => void Promise.all([head.refresh(), uncommitted.refresh()]);
   await Promise.all([head.refresh(), uncommitted.refresh()]);
   let hlg: HlgFile = await store.readHlg();
@@ -817,6 +820,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     onShutdown: () => requestShutdown(),
     head,
     uncommitted,
+    atto,
     security,
     maxAttachmentBytes,
     terminals: { access: terminalAccess, plugins: opts.terminalPlugins ?? [launcher] },
@@ -922,6 +926,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       hub.scheduleState(); // uploads, cleanups, external changes (watcher)
       mcp.assetsChanged(listing);
     });
+    atto.on('change', (listing: AttoListResponse) => hub.broadcast({ type: 'atto', ...listing }));
     terminals.on('exited', (id: string) => bridge.terminalEnded(id)); // *(tracked prompts, spec §6.7)* the agent in it is gone
     terminals.on('change', () => hub.scheduleState()); // sessions opened / exited / closed, titles, sizes
     store.on('files', onFiles);
@@ -942,9 +947,11 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
         usePolling: polling !== null,
         onError: (err) => log(`halugraph: file watcher error: ${err.message}`),
         onAssets: () => void store.assets.refresh().catch(() => undefined),
+        onAtto: (files) => void Promise.all([atto.refresh(files), uncommitted.refresh()]),
       },
     );
     await withTimeout(watcher.ready, WATCHER_READY_TIMEOUT_MS);
+    await atto.refresh();
 
     const instance: InstanceInfo = { pid: process.pid, root, url, host, port, previewPort, socket, version: HALUGRAPH_VERSION, startedAt: new Date().toISOString(), ...(appFolder ? { app: appFolder } : {}) };
     await writeInstance(instance);

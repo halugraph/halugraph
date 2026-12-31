@@ -2,7 +2,7 @@
  * The user documentation pages (docs/user/*.md, bundled at build time) and the pure helpers the
  * Docs panel needs: page order and titles, heading anchors (GitHub-compatible slugs, so links work
  * both here and on GitHub), and link routing (`page.md#anchor`, `docs:page`, `node:<type>`,
- * `graph:<name>`, external URLs).
+ * `graph:<name>`, `atto:<program>`, external URLs).
  */
 
 /** Id of the generated "Node reference" page (built from the project's node types, not a file). */
@@ -21,6 +21,7 @@ export const PAGE_ORDER: readonly string[] = [
   'compiling-and-preview',
   'node-library',
   'subgraphs',
+  'programs',
   'file-formats',
   'git-and-history',
   'cloud',
@@ -129,6 +130,8 @@ export type DocLink =
   | { kind: 'page'; page: string; anchor?: string }
   | { kind: 'node'; name: string }
   | { kind: 'graph'; name: string }
+  /** *(atto view)* An atto program: `atto:example:tour`. */
+  | { kind: 'atto'; name: string }
   | { kind: 'external'; href: string }
   | { kind: 'unknown'; href: string };
 
@@ -169,6 +172,8 @@ export function resolveDocLink(href: string, current: string, pages: ReadonlySet
         return rest ? { kind: 'node', name: safeDecode(rest) } : { kind: 'unknown', href };
       case 'graph':
         return rest ? { kind: 'graph', name: safeDecode(rest) } : { kind: 'unknown', href };
+      case 'atto':
+        return rest ? { kind: 'atto', name: safeDecode(rest) } : { kind: 'unknown', href };
       default:
         return { kind: 'unknown', href };
     }

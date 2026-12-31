@@ -3,6 +3,7 @@
  * or a proxy answering 200 with the wrong JSON would otherwise crash loading and leave the UI stuck).
  */
 import type { AllResponse } from '../../shared/api';
+import type { AttoListResponse } from '../../shared/atto/contract';
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -16,4 +17,9 @@ export function isAllResponse(value: unknown): value is AllResponse {
     if (!isRecord(entry) || !isRecord(entry.nodeType)) return false;
   }
   return true;
+}
+
+/** True when `value` has the structure of GET /api/atto. */
+export function isAttoList(value: unknown): value is AttoListResponse {
+  return isRecord(value) && typeof value.left === 'number' && Array.isArray(value.files) && value.files.every((f) => isRecord(f) && typeof f.name === 'string' && typeof f.version === 'string');
 }

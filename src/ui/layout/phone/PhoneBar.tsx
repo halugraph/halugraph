@@ -19,8 +19,10 @@ import { dashboardHref, openDashboard, useHostedPage, type DashboardWindow } fro
 import { compileGraph } from '../../commands/builtin';
 import { runCommand } from '../../commands/registry';
 import { Logo } from '../../components/Logo';
+import { canAttoGoUp } from '../../editors/atto/attoPath';
 import { canGoUp } from '../../editors/graph/graphPath';
 import { graphProblems } from '../../editors/graph/problems';
+import { attoTitle, parseAttoTab } from '../../state/attoNames';
 import { graphIsMap } from '../../state/mapRules';
 import { currentCompile } from '../../state/selectors';
 import { useStore } from '../../state/store';
@@ -32,7 +34,7 @@ import { hideTerminals } from '../../terminal/terminals';
 import { parseEditorId, parseTerminalPanelId, terminalPanelId } from '../panelIds';
 import { ConnectionStatus, statusHoverColor, useConnectionTrouble, useStoppedLine } from '../StatusBar';
 import { BAR_HEIGHT, LOW, LOW_HEIGHT } from './look';
-import { backFrom, panelTitle, type BackTo } from './model';
+import { backFrom, panelTitle, screenOf, type BackTo } from './model';
 import { goBack, showScreen, usePhoneShell } from './shell';
 import { useNavScreens } from './PhoneNav';
 
@@ -43,7 +45,7 @@ const titleSx = { minWidth: 0, fontSize: 16, fontWeight: 600, overflow: 'hidden'
 export function usePhoneBack(): BackTo | null {
   const panel = usePhoneShell((s) => s.panel);
   const graph = parseEditorId(panel);
-  const calledBy = useStore(() => graph?.kind === 'graph' && canGoUp(graph.name));
+  const calledBy = useStore(() => (graph?.kind === 'graph' && canGoUp(graph.name)) || (graph?.kind === 'atto' && canAttoGoUp(graph.name)));
   const launch = useLaunchTerminal((s) => s.id);
   return backFrom(panel, { calledBy, launch: launch === null ? null : terminalPanelId(launch) });
 }
@@ -83,6 +85,28 @@ function PhoneCompile({ graph }: { /** The graph on screen; without one, or when
   );
 }
 
+/** *(atto view, spec §15.7)* The program or function on screen: a tap on its name leads to the others. Its errors: in the drawing's own line below. */
+function AttoBar({ tab }: { tab: string }) {
+  const { fn } = parseAttoTab(tab);
+  const title = attoTitle(tab);
+  return (
+    <>
+      <ButtonBase
+        onClick={() => workbench.showPanel('explorer')}
+        aria-label={`${fn ? 'Function' : 'Program'} ${title}: choose another`}
+        sx={{ minWidth: 0, height: 44, px: 1, borderRadius: 1, justifyContent: 'flex-start', '&.Mui-focusVisible': { outline: '2px solid', outlineOffset: -2 } }}
+      >
+        <Typography component="h1" sx={titleSx}>
+          {title}
+        </Typography>
+        <ExpandMore sx={{ fontSize: 20, color: 'text.secondary', flexShrink: 0 }} />
+      </ButtonBase>
+      <Box sx={{ flex: 1 }} />
+      <PhoneSave />
+    </>
+  );
+}
+
 /** Errors and warnings of the graph: a tap lists them. */
 function GraphProblems({ graph }: { graph: string }) {
   const problems = useStore((s) => graphProblems(s.validation, s.server, graph));
@@ -100,7 +124,8 @@ function GraphProblems({ graph }: { graph: string }) {
 }
 
 function BackButton({ to }: { to: BackTo }) {
-  const label = to.to === 'chat' ? 'Back to the chat' : to.to === 'more' ? 'Back to More' : 'Back to the calling graph';
+  const atto = usePhoneShell((s) => parseEditorId(s.panel)?.kind === 'atto');
+  const label = to.to === 'chat' ? 'Back to the chat' : to.to === 'more' ? 'Back to More' : atto ? 'One step up' : 'Back to the calling graph';
   return (
     <IconButton aria-label={label} data-testid="phone-back" onClick={() => goBack(to)} sx={iconSx}>
       <ArrowBack sx={{ fontSize: 24 }} />
@@ -189,6 +214,7 @@ export function PhoneBar() {
   let content: ReactNode = null;
   if (panel === 'agent') content = <ChatBar />;
   else if (graph?.kind === 'graph') content = <GraphBar graph={graph.name} />;
+  else if (graph?.kind === 'atto') content = <AttoBar tab={graph.name} />;
   else if (panel !== 'preview')
     content = (
       <>
@@ -208,7 +234,7 @@ export function PhoneBar() {
     );
   // the bottom bar leads back from its own screens; the arrow is for what is below them, and for More without that bar
   const nav = useNavScreens();
-  const arrow = back !== null && (back.to !== 'chat' || nav.length === 0 || (panel !== 'more' && graph?.kind !== 'graph' && panel !== 'preview'));
+  const arrow = back !== null && (back.to !== 'chat' || nav.length === 0 || (panel !== 'more' && screenOf(panel) !== 'graph' && panel !== 'preview'));
   return (
     <>
       {content && (

@@ -6,8 +6,9 @@
 import type { DockviewApi, IDockviewPanel } from 'dockview-react';
 import { editorId, isEditorAreaId, parseEditorId, type EditorKind, type PanelId } from '../layout/panelIds';
 import { clearLayout } from '../layout/persistence';
-import { buildDefaultLayout, openEditorIn, showPanelIn } from '../layout/placement';
+import { STACKED_BELOW, buildDefaultLayout, dockWidth, openEditorIn, showPanelIn } from '../layout/placement';
 import { revealBottomPanel } from '../layout/bottomPanel';
+import { attoTab } from './attoNames';
 import { emitUiEvent, onUiEvent } from './events';
 import { useStore } from './store';
 import { arrangementOf, availableParts, graphToOpen, useView } from './view';
@@ -15,6 +16,8 @@ import { arrangementOf, availableParts, graphToOpen, useView } from './view';
 export interface Workbench {
   openGraph(name: string): void;
   openNodeType(name: string): void;
+  /** *(atto view, spec §15.4)* Open an atto program, or one function of it, in a tab. `example:<name>`: one that comes with halugraph. */
+  openAtto(name: string, fn?: string): void;
   /** Open a documentation page (default: the index page), at the heading `anchor` of it when given. */
   openDocs(page?: string, anchor?: string): void;
   showPanel(id: PanelId): void;
@@ -188,7 +191,13 @@ const isSimple = () => arrangementOf(useView.getState()) === 'simple';
 
 function openGraphTab(name: string): void {
   run((api) => {
+    const kinds = new Set(api.panels.map((p) => parseEditorId(p.id)?.kind));
     openEditorIn(api, 'graph', name, lastEditorGroupId);
+    // the part was turned on by an atto program, which has no use for the Inspector
+    if (isSimple() && kinds.has('atto') && !kinds.has('graph') && dockWidth() >= STACKED_BELOW && !api.getPanel('inspector')) {
+      showPanelIn(api, 'inspector');
+      api.getPanel(editorId('graph', name))?.api.setActive();
+    }
     if (isSimple() && !useView.getState().shown.includes('graph')) useView.getState().setPart('graph', true);
     noteActivePanel(api.getPanel(editorId('graph', name)));
     notifyOpened(editorId('graph', name));
@@ -204,6 +213,15 @@ export const workbench: Workbench = {
     run((api) => {
       openEditorIn(api, 'node', name, lastEditorGroupId);
       notifyOpened(editorId('node', name));
+    });
+  },
+  openAtto(name, fn) {
+    run((api) => {
+      const tab = attoTab({ file: name, fn: fn ?? null });
+      openEditorIn(api, 'atto', tab, lastEditorGroupId);
+      if (isSimple() && !useView.getState().shown.includes('graph')) useView.getState().setPart('graph', true);
+      noteActivePanel(api.getPanel(editorId('atto', tab)));
+      notifyOpened(editorId('atto', tab));
     });
   },
   openDocs(page = 'index', anchor) {
@@ -276,7 +294,7 @@ export const workbench: Workbench = {
  * `rm` + write, `git stash` / `pop`). Returns an uninstall function.
  */
 export function installDocSync(): () => void {
-  const offRename = onUiEvent('docRenamed', ({ kind, from, to }) => {
+  const follow = (kind: EditorKind, from: string, to: string) =>
     run((api) => {
       const old = api.getPanel(editorId(kind, from));
       if (!old) return;
@@ -287,6 +305,9 @@ export function installDocSync(): () => void {
       openEditorIn(api, kind, to, groupId);
       if (!wasActive && prevActive) prevActive.api.setActive();
     });
+  const offRename = onUiEvent('docRenamed', ({ kind, from, to }) => follow(kind, from, to));
+  const offAtto = onUiEvent('attoRenamed', ({ tabs }) => {
+    for (const [from, to] of tabs) follow('atto', from, to);
   });
   const offRemove = onUiEvent('docRemoved', ({ kind, name, external }) => {
     if (external) return;
@@ -294,6 +315,7 @@ export function installDocSync(): () => void {
   });
   return () => {
     offRename();
+    offAtto();
     offRemove();
   };
 }

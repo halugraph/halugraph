@@ -111,6 +111,13 @@ describe('arrangementOf, chatOnly, graphInView', () => {
 });
 
 describe('availableParts and isNewProject', () => {
+  it('an atto program makes Graph available, and does not end "new": its listing may come before or after the view is chosen', () => {
+    const s = project(seededGraphs());
+    const atto = { files: [{ name: 'env', file: 'atto/env.atto', bytes: 20, version: 'v1' }], left: 0 };
+    expect(availableParts({ ...s, atto })).toEqual(['graph']);
+    expect([isNewProject({ ...s, atto: null }), isNewProject({ ...s, atto })]).toEqual([true, true]);
+  });
+
   it('the seeded project is new and has nothing to show; its examples do not count', () => {
     const graphs = seededGraphs();
     expect(Object.keys(graphs).length).toBeGreaterThan(5);

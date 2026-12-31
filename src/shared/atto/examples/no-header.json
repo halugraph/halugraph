@@ -1,0 +1,19 @@
+{
+"about": "Not an atto file: no functions, one error.",
+"text": "hello\nworld\n",
+"shape": {
+"unit": "",
+"functions": [],
+"wires": [],
+"cut": 0
+},
+"report": {
+"functions": [],
+"lambdas": [],
+"errors": [
+{"code":"syntax","text":"the first line must be `atto core 1`","node":"","line":1,"column":1,"trail":[],"causes":[]}
+],
+"moreErrors": 0
+},
+"changes": []
+}

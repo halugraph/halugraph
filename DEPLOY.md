@@ -118,6 +118,7 @@ works** are live too: administrators pin published works to `https://halugraph.c
 | `0.1.0-f748f3d` | 2026-12-30 | halugraph AI can list several Gemini models, a price for cache writes, `ai preflight` (PR 19); the site still has its one model |
 | `0.1.0-6d20570` | 2026-12-30 | halugraph AI starts by itself, the terminal has a Hide button (PR 20) |
 | `0.1.0-1fe3423` | 2026-12-30 | people choose the Gemini model; example configuration and runbook for Gemini Helium and Gemini 4 Carbon (PR 21). The site switched to the two models the same day |
+| `0.1.0-fa9134f` | 2026-12-30 | "Agent connected" instead of the name of the program behind it, `sign-release` turns the echo off before it asks (PR 22) |
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
   systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1; util-linux's `nsenter` runs

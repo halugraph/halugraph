@@ -134,6 +134,24 @@ describe.skipIf(skip)('isolation between users and from previews — cloud mode 
     await expect(h.previewAccess(bob, previewId)).rejects.toThrow(/hand-off .* answered 404/);
   }, 180_000);
 
+  it('atto programs (spec §15.1): read by their owner, a 404 for anybody else and on a preview host', async () => {
+    if (!(await alice.get('/_/api/me')).json().projects.some((p: { slug: string }) => p.slug === 'synth')) await createProject(alice, 'synth');
+    await openProject(alice, 'synth');
+    const { root } = (await alice.get('/alice/synth/api/project')).json();
+    await fsp.mkdir(path.join(root, 'atto'));
+    await fsp.writeFile(path.join(root, 'atto/env.atto'), 'atto core 1\nunit env\n');
+    await expect.poll(async () => (await alice.get('/alice/synth/api/atto')).json().files.map((f: { name: string }) => f.name), { timeout: 15_000 }).toEqual(['env']);
+    expect((await alice.get('/alice/synth/api/atto/file?name=env')).json()).toMatchObject({ name: 'env', text: 'atto core 1\nunit env\n' });
+    for (const p of ['/alice/synth/api/atto', '/alice/synth/api/atto/file?name=env']) {
+      expect((await bob.get(p)).status, p).toBe(404);
+      expect((await h.request({ path: p })).status, p).toBe(401);
+    }
+    const me = (await alice.get('/_/api/me')).json();
+    const id = new URL(me.projects.find((p: { slug: string }) => p.slug === 'synth').previewBaseUrl).hostname.split('.')[0];
+    const { cookie } = await h.previewAccess(alice, id, '/preview/');
+    expect((await h.request({ path: '/api/atto', host: h.previewHost(id), cookie })).status).toBe(404);
+  }, 180_000);
+
   // a Vite build's page loads <script type="module" crossorigin> and <link rel="stylesheet" crossorigin>: the browser
   // sends Origin (the preview origin) with both — they were 403 JSON on ornio, so every built app was a blank page
   it("serves a build's module script and crossorigin stylesheet to its own page (Origin: the preview origin)", async () => {

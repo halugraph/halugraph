@@ -8,6 +8,7 @@ import type { ComponentType, FunctionComponent, ReactNode } from 'react';
 import { Box } from '@mui/material';
 import type { IDockviewPanelHeaderProps, IDockviewPanelProps } from 'dockview-react';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { AttoEditor } from '../editors/atto/AttoEditor';
 import { GraphEditor } from '../editors/graph/GraphEditor';
 import { NodeTypeEditor } from '../editors/nodetype/NodeTypeEditor';
 import { AgentPanel } from '../panels/AgentPanel';
@@ -86,6 +87,12 @@ export const dockComponents: Record<string, FunctionComponent<IDockviewPanelProp
   node: ({ params, api }) => (
     <PanelFrame id={api.id} surface="editor" label="Node type editor">
       <NodeTypeEditor name={str(params?.name)} />
+    </PanelFrame>
+  ),
+  // *(atto view, spec §15)* a program, or one function of it
+  atto: ({ params, api }) => (
+    <PanelFrame id={api.id} surface="editor" label="Program">
+      <AttoEditor name={str(params?.name)} />
     </PanelFrame>
   ),
   docs: ({ params, api }) => (

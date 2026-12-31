@@ -1,5 +1,6 @@
 /** Icons for panels and editor kinds (tabs, View menu, quick open). */
 import type SvgIcon from '@mui/material/SvgIcon';
+import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
 import FolderOutlined from '@mui/icons-material/FolderOutlined';
 import WidgetsOutlined from '@mui/icons-material/WidgetsOutlined';
 import TuneOutlined from '@mui/icons-material/TuneOutlined';
@@ -32,6 +33,7 @@ export const EDITOR_ICONS: Record<EditorKind, SvgIconComponent> = {
   graph: HubOutlined,
   node: ExtensionOutlined,
   docs: MenuBookOutlined,
+  atto: AccountTreeOutlined,
 };
 
 /** Icon for a dockview panel id (panel or editor). */

@@ -3,6 +3,8 @@
  * Components for these ids are registered in layout/panels.tsx.
  */
 
+import { attoTitle } from '../state/attoNames';
+
 export const PANEL_IDS = ['explorer', 'library', 'inspector', 'preview', 'problems', 'agent', 'compiles', 'history', 'welcome'] as const;
 export type PanelId = (typeof PANEL_IDS)[number];
 
@@ -32,8 +34,8 @@ export function isPanelId(id: string): id is PanelId {
   return (PANEL_IDS as readonly string[]).includes(id);
 }
 
-export type EditorKind = 'graph' | 'node' | 'docs';
-export const EDITOR_KINDS: readonly EditorKind[] = ['graph', 'node', 'docs'];
+export type EditorKind = 'graph' | 'node' | 'docs' | 'atto';
+export const EDITOR_KINDS: readonly EditorKind[] = ['graph', 'node', 'docs', 'atto'];
 
 /** *(M5)* dockview component of terminal tabs (`terminal:<session id>`) and of the bare `terminal` placeholder. */
 export const TERMINAL_COMPONENT = 'terminal';
@@ -63,7 +65,7 @@ export function isTerminalPanelId(id: string): boolean {
   return id === TERMINAL_PLACEHOLDER_ID || parseTerminalPanelId(id) !== null;
 }
 
-/** Dockview panel id of an editor tab: `graph:<name>`, `node:<name>`, `docs:<page>`. */
+/** Dockview panel id of an editor tab: `graph:<name>`, `node:<name>`, `docs:<page>`, `atto:<program>`, `atto:<program>#<function>`. */
 export function editorId(kind: EditorKind, name: string): string {
   return `${kind}:${name}`;
 }
@@ -84,6 +86,7 @@ export function parseEditorId(id: string): { kind: EditorKind; name: string } | 
 
 /** Tab title of an editor: the last path segment ("synth/voice" → "voice"; docs pages as-is). */
 export function editorTitle(kind: EditorKind, name: string): string {
+  if (kind === 'atto') return attoTitle(name);
   if (kind === 'docs') return name === 'index' ? 'Documentation' : name;
   const parts = name.split('/');
   return parts[parts.length - 1] || name;

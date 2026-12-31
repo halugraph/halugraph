@@ -66,7 +66,7 @@ function Keycaps({ text }: { text: string }) {
 
 /** Keep our in-app link schemes (react-markdown strips unknown protocols); everything else as usual. */
 export function docUrlTransform(url: string): string {
-  return /^(docs|node|graph):/i.test(url) ? url : defaultUrlTransform(url);
+  return /^(docs|node|graph|atto):/i.test(url) ? url : defaultUrlTransform(url);
 }
 
 /** A code block with a copy button (shown on hover / focus). */

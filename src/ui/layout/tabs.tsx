@@ -8,7 +8,16 @@ import CloseIcon from '@mui/icons-material/Close';
 import type { IDockviewPanelHeaderProps } from 'dockview-react';
 import { useStore } from '../state/store';
 import { panelIcon } from './panelIcons';
-import { parseEditorId } from './panelIds';
+import { attoTitle, isExample, parseAttoTab } from '../state/attoNames';
+import { parseEditorId, type EditorKind } from './panelIds';
+
+const KIND_WORD: Record<EditorKind, string> = { graph: 'Graph', node: 'Node type', docs: 'Docs', atto: 'Program' };
+
+/** `audio/env, function average`. */
+function attoTooltip(name: string): string {
+  const { file, fn } = parseAttoTab(name);
+  return `${isExample(file) ? `${attoTitle(file)} (an example)` : file}${fn ? `, function ${fn}` : ''}`;
+}
 
 function useTitle(api: IDockviewPanelHeaderProps['api']): string {
   const [title, setTitle] = useState(api.title ?? '');
@@ -42,7 +51,7 @@ export function EditorTab({ api }: IDockviewPanelHeaderProps) {
   const { dirty, conflict } = useDocFlags(api.id);
   const ed = parseEditorId(api.id);
   const Icon = panelIcon(api.id);
-  const tooltip = ed ? `${ed.kind === 'graph' ? 'Graph' : ed.kind === 'node' ? 'Node type' : 'Docs'}: ${ed.name}${dirty ? ' (unsaved)' : ''}${conflict ? ' — changed on disk' : ''}` : title;
+  const tooltip = ed ? `${KIND_WORD[ed.kind]}: ${ed.kind === 'atto' ? attoTooltip(ed.name) : ed.name}${dirty ? ' (unsaved)' : ''}${conflict ? ' — changed on disk' : ''}` : title;
   return (
     <Tooltip title={tooltip} placement="bottom-start" enterDelay={700}>
       <Box
@@ -66,7 +75,7 @@ export function EditorTab({ api }: IDockviewPanelHeaderProps) {
           '&:hover .hlg-tab-dirty': { opacity: 0 },
         }}
       >
-        <Icon sx={{ fontSize: 15, color: ed?.kind === 'graph' ? 'primary.main' : ed?.kind === 'node' ? 'secondary.main' : 'text.secondary' }} />
+        <Icon sx={{ fontSize: 15, color: ed?.kind === 'graph' || ed?.kind === 'atto' ? 'primary.main' : ed?.kind === 'node' ? 'secondary.main' : 'text.secondary' }} />
         <span className="hlg-tab-title">{title}</span>
         <Box sx={{ position: 'relative', width: 18, height: 18, flexShrink: 0 }}>
           {(dirty || conflict) && (

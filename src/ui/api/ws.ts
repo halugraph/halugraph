@@ -34,7 +34,7 @@ export const DEFAULT_BACKOFF: BackoffOptions = { initial: 500, max: 10_000, fact
 export type WsType = WsMessage['type'];
 export type WsMessageOf<T extends WsType> = Extract<WsMessage, { type: T }>;
 
-const KNOWN_TYPES: ReadonlySet<string> = new Set<WsType>(['state', 'files', 'notification', 'saved', 'compile']);
+const KNOWN_TYPES: ReadonlySet<string> = new Set<WsType>(['state', 'files', 'notification', 'saved', 'compile', 'atto']);
 
 export interface WsOptions {
   /** Default: derived from window.location (`ws(s)://<host>/ws`). */

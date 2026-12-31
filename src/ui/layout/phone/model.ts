@@ -15,7 +15,8 @@ export const MORE_PANEL = 'more';
 export function screenOf(panel: string): Screen {
   if (panel === 'agent') return 'chat';
   if (panel === 'preview') return 'preview';
-  return parseEditorId(panel)?.kind === 'graph' ? 'graph' : 'more';
+  const kind = parseEditorId(panel)?.kind;
+  return kind === 'graph' || kind === 'atto' ? 'graph' : 'more';
 }
 
 /**
@@ -31,7 +32,7 @@ export function navScreens(view: View | null, available: readonly Part[], panel:
 /** Where a tap on the back arrow and the browser's Back lead from `panel`. */
 export type BackTo = { to: 'chat' } | { to: 'more' } | { to: 'caller' };
 
-/** `calledBy`: the shown graph has one that calls it; `launch`: the terminal that the start of an agent opened over the chat. */
+/** `calledBy`: the shown graph has one that calls it, or an atto function its program; `launch`: the terminal that the start of an agent opened over the chat. */
 export function backFrom(panel: string, { calledBy, launch }: { calledBy: boolean; launch: string | null }): BackTo | null {
   const screen = screenOf(panel);
   if (screen === 'chat') return null;

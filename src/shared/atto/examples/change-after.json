@@ -1,0 +1,51 @@
+{
+"about": "A line was put in, and sum is a float now, also in lines that nobody touched.",
+"text": "atto core 1\nunit examples/changed\n\nfn mix(int n, float level)\n  var sum = 0\n  for i in 0 .. n\n    note the level decides the type of sum\n    sum += 2\n    sum = sum * level\n  return sum\n\nfn main()\n  do print(mix(3, 0.25))\n",
+"shape": {
+"unit": "examples/changed",
+"functions": [
+{"id":"mix#0","key":"k1","name":"mix","text":"fn mix(int n, float level)","line":4,"column":1,"endLine":10,"params":[{"id":"mix#1","key":"k2","name":"n","line":4,"column":8,"written":"int"},{"id":"mix#2","key":"k3","name":"level","line":4,"column":15,"written":"float"}],"types":[],"body":[{"id":"mix#3","key":"k4","kind":"var","line":5,"column":3,"text":"var sum = 0","endLine":5,"parts":[{"id":"mix#4","key":"k4/0","kind":"number","line":5,"column":13,"from":10,"to":11,"of":[],"endColumn":14,"exact":"0"}],"name":"sum"},{"id":"mix#5","key":"k5","kind":"for","line":6,"column":3,"text":"for i in 0 .. n","endLine":9,"parts":[],"name":"i","blocks":[{"key":"k6","head":"for","text":"for i in 0 .. n","line":6,"column":3,"endLine":9,"parts":[{"id":"mix#6","key":"k6/0","kind":"number","line":6,"column":12,"from":9,"to":10,"of":[],"endColumn":13,"exact":"0"},{"id":"mix#7","key":"k6/1","kind":"name","line":6,"column":17,"from":14,"to":15,"of":[],"endColumn":18,"word":"n","ref":"mix#1"}],"body":[{"id":"mix#8","key":"k2_1","kind":"note","line":7,"column":5,"text":"note the level decides the type of sum","endLine":7,"parts":[]},{"id":"mix#9","key":"k7","kind":"set","line":8,"column":5,"text":"sum += 2","endLine":8,"parts":[{"id":"mix#10","key":"k7/0","kind":"number","line":8,"column":12,"from":7,"to":8,"of":[],"endColumn":13,"exact":"2"}],"name":"sum"},{"id":"mix#11","key":"k2_2","kind":"set","line":9,"column":5,"text":"sum = sum * level","endLine":9,"parts":[{"id":"mix#12","key":"k2_2/0","kind":"binary","line":9,"column":11,"from":6,"to":17,"of":[{"id":"mix#13","key":"k2_2/0.0","kind":"name","line":9,"column":11,"from":6,"to":9,"of":[],"endColumn":14,"word":"sum","ref":"mix#3"},{"id":"mix#14","key":"k2_2/0.1","kind":"name","line":9,"column":17,"from":12,"to":17,"of":[],"endColumn":22,"word":"level","ref":"mix#2"}],"endColumn":22,"word":"*"}],"name":"sum"}]}],"reads":["mix#1","mix#2","mix#3"],"changes":["mix#3"]},{"id":"mix#15","key":"k8","kind":"return","line":10,"column":3,"text":"return sum","endLine":10,"parts":[{"id":"mix#16","key":"k8/0","kind":"name","line":10,"column":10,"from":7,"to":10,"of":[],"endColumn":13,"word":"sum","ref":"mix#3"}]}]},
+{"id":"main#0","key":"k9","name":"main","text":"fn main()","line":12,"column":1,"endLine":13,"params":[],"types":[],"body":[{"id":"main#1","key":"k10","kind":"do","line":13,"column":3,"text":"do print(mix(3, 0.25))","endLine":13,"parts":[{"id":"main#2","key":"k10/0","kind":"call","line":13,"column":6,"from":3,"to":22,"of":[{"id":"main#3","key":"k10/0.0","kind":"name","line":13,"column":6,"from":3,"to":8,"of":[],"endColumn":11,"word":"print"},{"id":"main#4","key":"k10/0.1","kind":"call","line":13,"column":12,"from":9,"to":21,"of":[{"id":"main#5","key":"k10/0.1.0","kind":"name","line":13,"column":12,"from":9,"to":12,"of":[],"endColumn":15,"word":"mix","ref":"mix#0"},{"id":"main#6","key":"k10/0.1.1","kind":"number","line":13,"column":16,"from":13,"to":14,"of":[],"endColumn":17,"exact":"3"},{"id":"main#7","key":"k10/0.1.2","kind":"number","line":13,"column":19,"from":16,"to":20,"of":[],"endColumn":23,"exact":"0.25"}],"endColumn":24}],"endColumn":25}]}]}
+],
+"wires": [
+{"from":"mix#1","to":"mix#7","name":"n","kind":"value"},
+{"from":"mix#3","to":"mix#9","name":"sum","kind":"update"},
+{"from":"mix#9","to":"mix#3","name":"sum","kind":"assign"},
+{"from":"mix#11","to":"mix#3","name":"sum","kind":"assign"},
+{"from":"mix#3","to":"mix#13","name":"sum","kind":"value"},
+{"from":"mix#2","to":"mix#14","name":"level","kind":"value"},
+{"from":"mix#3","to":"mix#16","name":"sum","kind":"value"},
+{"from":"mix#0","to":"main#5","name":"mix","kind":"function"}
+],
+"cut": 0
+},
+"report": {
+"functions": [
+{"name":"mix","node":"mix#0","ok":true,"params":[{"name":"n","node":"mix#1","type":"int"},{"name":"level","node":"mix#2","type":"float"}],"result":"float","open":[],"needs":[],"moreNeeds":0,"places":[{"node":"mix#1","name":"n","type":"int","line":4,"column":8},{"node":"mix#2","name":"level","type":"float","line":4,"column":15},{"node":"mix#3","name":"sum","type":"float","line":5,"column":3},{"node":"mix#4","type":"float","line":5,"column":13},{"node":"mix#5","name":"i","type":"int","line":6,"column":3},{"node":"mix#6","type":"int","line":6,"column":12},{"node":"mix#7","type":"int","line":6,"column":17},{"node":"mix#10","type":"float","line":8,"column":12},{"node":"mix#12","type":"float","line":9,"column":11},{"node":"mix#13","type":"float","line":9,"column":11},{"node":"mix#14","type":"float","line":9,"column":17},{"node":"mix#16","type":"float","line":10,"column":10}],"conversions":[],"instances":[{"id":"i1","key":"k1(int, float) float","args":["int","float"],"result":"float","from":1,"places":[{"node":"mix#1","name":"n","type":"int"},{"node":"mix#2","name":"level","type":"float"},{"node":"mix#3","name":"sum","type":"float"},{"node":"mix#4","type":"float"},{"node":"mix#5","name":"i","type":"int"},{"node":"mix#6","type":"int"},{"node":"mix#7","name":"n","type":"int"},{"node":"mix#10","type":"float"},{"node":"mix#12","type":"float"},{"node":"mix#13","name":"sum","type":"float"},{"node":"mix#14","name":"level","type":"float"},{"node":"mix#16","name":"sum","type":"float"}],"calls":[],"conversions":[]}]},
+{"name":"main","node":"main#0","ok":true,"params":[],"result":"void","open":[],"needs":[],"moreNeeds":0,"places":[{"node":"main#2","type":"void","line":13,"column":6},{"node":"main#3","type":"print","line":13,"column":6},{"node":"main#4","type":"float","line":13,"column":12},{"node":"main#5","type":"fn mix","line":13,"column":12},{"node":"main#6","type":"int","line":13,"column":16},{"node":"main#7","type":"float","line":13,"column":19}],"conversions":[],"instances":[{"id":"i1","key":"k9() void","args":[],"result":"void","from":0,"places":[{"node":"main#2","type":"void"},{"node":"main#3","type":"print"},{"node":"main#4","type":"float"},{"node":"main#5","type":"fn mix"},{"node":"main#6","type":"int"},{"node":"main#7","type":"float"}],"calls":[{"node":"main#2","to":"print"},{"node":"main#4","to":{"node":"mix#0","id":"i1"}}],"conversions":[]}]}
+],
+"lambdas": [],
+"errors": [],
+"moreErrors": 0
+},
+"changes": [
+{
+"key": "k1",
+"fn": "k1",
+"what": "result",
+"label": "mix",
+"before": "int",
+"after": "float",
+"edited": false
+},
+{
+"key": "k4",
+"fn": "k1",
+"what": "name",
+"label": "sum",
+"before": "int",
+"after": "float",
+"edited": false
+}
+]
+}
