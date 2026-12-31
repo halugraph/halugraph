@@ -65,6 +65,7 @@ const ANSWERS: { [V in ControlVerb]: ControlAnswers[V][] } = {
   hello: [
     { protocol: 1, version: '0.12.0', state: { on: true }, model: 'gemini-3.8-flash', day: '2026-10-11' },
     { protocol: 1, version: '0.13.0', state: { on: true }, model: 'gemini-helium', models: ['gemini-helium', 'gemini-4-carbon'], day: '2026-12-30' },
+    { protocol: 1, version: '0.14.0', state: { on: true }, model: 'gemini-3.8-flash', day: '2026-12-31', local: { state: 'starting' } },
     { protocol: 1, version: '0.12.0-dev', state: { on: false, reason: 'no price for gemini-3.8-flash on 2026-10-11' }, model: 'gemini-3.8-flash', day: '2026-10-11' },
   ],
   sync: [
@@ -75,6 +76,8 @@ const ANSWERS: { [V in ControlVerb]: ControlAnswers[V][] } = {
     { usedMicroUsd: 420_000, reservedMicroUsd: 123_072, requests: 12 },
     { usedMicroUsd: 4_950_000, reservedMicroUsd: 0, requests: 80, problem: { code: 'budget-user', text: AI_BUDGET_USER_TEXT }, lastError: { code: 'budget-request', text: 'This step needs more …', at: AT } },
     { usedMicroUsd: 4_600_000, reservedMicroUsd: 0, requests: 80, blocked: [{ model: 'gemini-4-carbon', by: 'user' }] },
+    { usedMicroUsd: 0, reservedMicroUsd: 0, requests: 0, local: { state: 'ready' } },
+    { usedMicroUsd: 0, reservedMicroUsd: 0, requests: 0, local: { state: 'off', lastError: { code: 'off', text: 'Test 35B cannot be reached', at: AT } } },
     { usedMicroUsd: 0, reservedMicroUsd: 0, requests: 0, problem: { code: 'off', text: AI_OFF_TEXT } },
   ],
   overview: [
@@ -309,7 +312,12 @@ describe('answers (spec §13.1)', () => {
     for (const models of [[], 'gemini-3.8-flash', ['models/x'], [hello.model, hello.model], ['gemini-helium', hello.model], [hello.model, ...[1, 2, 3, 4].map((n) => `gemini-${n}`)]]) {
       expect(malformed('hello', { ...hello, models })).toMatch(/models/);
     }
+    for (const local of ['ready', null, [], {}, { state: 'on' }, { state: true }]) expect(malformed('hello', { ...hello, local })).toMatch(/local/);
     const [user] = ANSWERS.user;
+    for (const local of ['off', { state: 'used-up' }, { state: 'ready', lastError: { code: 'nope', text: 'x', at: AT } }, { state: 'ready', lastError: { code: 'busy', text: 'a\u0000', at: AT } }, { state: 'ready', lastError: { code: 'busy', text: 'x', at: 'now' } }]) {
+      expect(malformed('user', { ...user, local })).toMatch(/local/);
+    }
+    expect(parseControlAnswer('user', ansLine({ ...user, local: { state: 'ready', secret: 1 } }))).toEqual({ ok: true, answer: { ...user, local: { state: 'ready' } } });
     const b = { model: 'gemini-helium', by: 'user' };
     for (const blocked of ['x', [b, b], [{ ...b, by: 'site' }], [{ ...b, model: 'x' }]]) expect(malformed('user', { ...user, blocked })).toMatch(/blocked/);
     for (const k of ['usedMicroUsd', 'reservedMicroUsd', 'requests']) {

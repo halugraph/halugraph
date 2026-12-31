@@ -24,7 +24,7 @@
  *   3  Host 127.0.0.1 / localhost / [::1], any port → else 400 request
  *   4  an Origin header → 400 request
  *   5  the raw path: exactly …/models/<model>:streamGenerateContent?alt=sse or …:generateContent; `key=` in the query
- *      → 400 request (never logged); a model that is not configured → 404 model; anything else → 404 route
+ *      → 400 request (never logged); with `ai.local`, exactly AI_LOCAL_PATH goes on in local.ts; a model that is not configured → 404 model; anything else → 404 route
  *   6  x-goog-api-key = the workspace's halugraph AI key (`aiKeyMatches`) → else 403 key
  *   7  Content-Type application/json (optionally ; charset=utf-8) → else 400 request
  *   8  Content-Length over max_request_mb → 413 too-big (OpenCode compacts)
@@ -64,6 +64,9 @@
  * that stops OpenCode (not retried), or a retried one after six in a row within 3 minutes; kept 24 h, answered with
  * `user`.
  *
+ * **The local model** (spec §13.17 The local model): the branch at step 5 is all there is of it here; `local.ts` has its route, room, turns
+ * and state. It never touches the usage store, Google's key, the slots or the byte counts of this file.
+ *
  * Never a real call in a test (spec §13.11, §13.17 Secrets and environment): `createAiBroker` throws for a non-loopback
  * upstream unless `remoteUpstream` (only `runAiBroker` sets it, with Google's fixed origin).
  */
@@ -78,6 +81,7 @@ import {
   AI_BUDGET_TOTAL_TEXT,
   AI_BUDGET_USER_TEXT,
   AI_DEFAULT_MODEL,
+  AI_LOCAL_PATH,
   AI_OFF_TEXT,
   AI_REFUSALS,
   aiBudgetRequestText,
@@ -96,12 +100,13 @@ import {
   type AiRefusalCode,
   type AiTokens,
 } from '../../shared/halugraphAi';
-import { aiDefaultModel, aiMinReserve, aiModelsOf, aiNoBudgetCode, aiOffered, aiState, type AiOffered, type AiState } from '../aiAccess';
+import { aiDefaultModel, aiLocalFor, aiMinReserve, aiModelsOf, aiNoBudgetCode, aiOffered, aiState, type AiOffered, type AiState } from '../aiAccess';
 import { siteAi } from '../brandAgents';
 import { aiKeyMatches, aiSafetyId, googleKeyProblem } from '../aiKey';
 import { readIfExists, writeFileAtomic } from '../auth/files';
 import { createRateLimiter } from '../auth/rateLimit';
 import type { AiConfig, Clock, CloudConfig, RateLimiter } from '../contracts';
+import { createAiLocal, type AiLocalTimeouts } from './local';
 import {
   AI_CONTROL_PROTOCOL,
   AI_MAX_EVENTS,
@@ -122,11 +127,14 @@ import {
   type SyncAnswer,
   type UserAnswer,
 } from './protocol';
+import { AI_BROKER_TEXTS, createRefusalLog, ERROR_BODY_MAX, JSON_TYPE_RE, MINUTE_MS, readBody, readSome, type Answer, type BodyResult, type RefusalLog } from './requestParts';
 import { aiMaxOutputTokens, buildAiRequest, buildCountTokensRequest, inputBound, scanAiRequest, type AiRewriteOptions, type ScanResult } from './scan';
 import { callGemini, classifyGoogleError, GeminiCallError, upstreamOriginProblem, type GeminiMethod } from './upstream';
 import { openAiUsage, type AiReservation, type AiUsageStore } from './usage';
 import { siteBrand } from '../siteBrand';
 import { siteRefusalText } from '../../shared/siteNames';
+
+export { AI_BROKER_TEXTS };
 
 const MIB = 1024 * 1024;
 
@@ -217,6 +225,10 @@ export interface AiBrokerOptions {
   limits?: Partial<AiBrokerLimits>;
   /** Tests: the broker's rate limiter (default its own, on `clock`). */
   limiter?: RateLimiter;
+  /** The unix socket of the local model's server; needed with `ai.local`. Only `runAiBroker` gives `AI_LOCAL_SOCKET`. */
+  localSocket?: string;
+  /** Tests. */
+  localTimeouts?: Partial<AiLocalTimeouts>;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -225,27 +237,10 @@ export interface AiBrokerOptions {
 
 const BASE_HEADERS = Object.freeze({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
 
-/**
- * The broker's own `request` sentences (spec §13.17 One request, steps 3, 4, 5, 7). Like every refusal text they match
- * none of OpenCode's retry or overflow patterns (broker.test.ts checks them against the fixture's copy).
- */
-export const AI_BROKER_TEXTS = Object.freeze({
-  host: 'halugraph AI answers requests to 127.0.0.1 or localhost only.',
-  origin: 'halugraph AI does not answer browsers.',
-  queryKey: 'halugraph AI takes its key in the x-goog-api-key header only.',
-  contentType: 'halugraph AI takes application/json only.',
-});
 /** Google's JSON answer (generateContent) is buffered up to this, then passed through with its usage unknown. */
 const JSON_ANSWER_MAX = 4 * MIB;
 /** An SSE event larger than this stops the usage parser (`usageUnknown`). */
 const SSE_EVENT_MAX = 8 * MIB;
-/** What is read of Google's non-2xx answer. */
-const ERROR_BODY_MAX = 64 * 1024;
-const MINUTE_MS = 60_000;
-const REFUSAL_LINES_PER_MINUTE = 60;
-const LAST_ERROR_MS = 24 * 3_600_000;
-const STREAK_MS = 3 * 60_000;
-const STREAK_COUNT = 6;
 const UPSTREAM_EVENT_MS = 10 * 60_000;
 const HOURLY_LOG_MS = 3_600_000;
 const SOCKET_PATH_MAX = 100;
@@ -253,16 +248,8 @@ const NO_AI_DIR = 'no ai/ folder (a workspace started by an older wsd, or before
 const ATTACHMENTS = 'attachments.json';
 const SALT = 'safety-salt';
 
-/** Codes whose refusals are `ai-refused` audit events (spec §13.17 Audit and the journal). */
-const EVENT_CODES: ReadonlySet<AiRefusalCode> = new Set<AiRefusalCode>(['key', 'request', 'route', 'model', 'too-big', 'not-allowed']);
-/** Refusals that stop OpenCode at once (spec §13.17 Mapping Google's answers: `lastError`). */
-const STOPPING_CODES: ReadonlySet<AiRefusalCode> = new Set<AiRefusalCode>(['budget-user', 'budget-total', 'budget-request', 'not-allowed', 'off', 'key', 'request', 'model', 'too-big', 'upstream-quota', 'upstream-refused', 'upstream-invalid']);
-/** Refusals OpenCode retries: six in a row within 3 minutes stop it too. */
-const RETRIED_CODES: ReadonlySet<AiRefusalCode> = new Set<AiRefusalCode>(['busy', 'upstream-rate', 'upstream-busy']);
-
 const HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
 const PATH_RE = /^\/v1beta\/models\/([^/:]+):([A-Za-z]+)$/;
-const JSON_TYPE_RE = /^application\/json\s*(?:;\s*charset\s*=\s*"?utf-8"?\s*)?$/i;
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 type EndWhy = 'client' | 'backpressure' | 'timeout' | 'shutdown' | 'reconcile' | 'cut' | 'usage-unknown' | 'no-finish';
@@ -289,6 +276,8 @@ interface Ctx {
   req: http.IncomingMessage;
   res: http.ServerResponse;
   t0: number;
+  /** The log of its route: a flood on one route hides nothing of the other's. */
+  refusals: RefusalLog;
   /** Ends the request now (a reconcile, a drain): the body phase drops the connection, a forward aborts upstream. */
   kill(why: EndWhy): void;
   /** What this request holds (released in `handle`'s finally). */
@@ -298,15 +287,6 @@ interface Room {
   requests: number;
   bodyBytes: number;
 }
-interface Answer {
-  status: number;
-  code: AiRefusalCode;
-  message?: string;
-  retryAfter?: number;
-  close?: boolean;
-  allow?: string;
-}
-type BodyResult = { ok: true; raw: Buffer } | { ok: false; why: 'too-big' | 'slow' | 'aborted' | 'busy' };
 /** A request's raw body and its slices, dropped once written upstream. */
 interface Job {
   raw: Buffer | null;
@@ -401,72 +381,6 @@ function cheaperModel(offered: readonly AiOffered[], asked: AiOffered, fits: (p:
   return best.price.outputPico < asked.price.outputPico && fits(best.price) ? best.config.model : null;
 }
 
-/** Read a request body of at most `cap` bytes within `ms`. */
-function readBody(req: http.IncomingMessage, length: number | null, cap: number, ms: number, take: (n: number) => boolean): Promise<BodyResult> {
-  return new Promise<BodyResult>((resolve) => {
-    // chunks as they arrive (`take` counts each into the global bytes in flight first: memory follows what was sent,
-    // never what was promised), joined once at the end
-    const parts: Buffer[] = [];
-    let n = 0;
-    let done = false;
-    const finish = (r: BodyResult) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      req.off('data', onData);
-      req.off('end', onEnd);
-      req.off('close', onClose);
-      if (!r.ok) req.pause();
-      resolve(r);
-    };
-    const onData = (c: Buffer) => {
-      if (n + c.length > cap || (length !== null && n + c.length > length)) return finish({ ok: false, why: 'too-big' });
-      if (!take(c.length)) return finish({ ok: false, why: 'busy' });
-      parts.push(c);
-      n += c.length;
-    };
-    const onEnd = () => finish({ ok: true, raw: Buffer.concat(parts, n) });
-    const onClose = () => finish({ ok: false, why: 'aborted' });
-    const timer = setTimeout(() => finish({ ok: false, why: 'slow' }), Math.max(0, ms));
-    timer.unref?.();
-    req.on('data', onData);
-    req.on('end', onEnd);
-    req.on('close', onClose);
-  });
-}
-
-/** Read at most `max` bytes of an answer (the rest is dropped), within `ms` between chunks. */
-function readSome(res: http.IncomingMessage, max: number, ms: number): Promise<string> {
-  return new Promise<string>((resolve) => {
-    const parts: Buffer[] = [];
-    let n = 0;
-    let done = false;
-    let timer: NodeJS.Timeout;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(Buffer.concat(parts).toString('utf8'));
-      res.destroy();
-    };
-    const arm = () => {
-      clearTimeout(timer);
-      timer = setTimeout(finish, ms);
-      timer.unref?.();
-    };
-    arm();
-    res.on('data', (c: Buffer) => {
-      arm();
-      const take = Math.min(c.length, max - n);
-      if (take > 0) parts.push(c.subarray(0, take));
-      n += take;
-      if (n >= max) finish();
-    });
-    res.on('end', finish);
-    res.on('close', finish);
-  });
-}
-
 /** `safety-salt`: 32 random bytes made once (0600), read back on every start (spec §13.17 The rewrite). */
 async function loadSalt(stateDir: string, log: (l: string) => void): Promise<Buffer> {
   const file = path.join(stateDir, SALT);
@@ -532,6 +446,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   if (problem) throw new Error(`createAiBroker: ${problem}`);
   const { config, clock, log } = o;
   const ai: AiConfig | null = siteAi(config);
+  if (ai?.local && !o.localSocket) throw new Error('createAiBroker: ai.local needs localSocket');
   const { names } = siteBrand(config);
   const configured = ai ? aiModelsOf(ai).map((m) => m.model) : [AI_DEFAULT_MODEL];
   const maxRequestBytes = ai?.maxRequestBytes ?? 50 * MIB;
@@ -581,20 +496,6 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   // The journal and the audit events of refusals (spec §13.17 Audit and the journal)
   // -----------------------------------------------------------------------------------------------------------
 
-  interface Win {
-    minute: number;
-    login: string;
-    seq: number;
-    logged: boolean;
-    more: Map<string, number>;
-    evFirst: boolean;
-    evMore: Map<string, number>;
-  }
-  const wins = new Map<number, Win>();
-  let lineMinute = -1;
-  let lines = 0;
-  let leftOut = 0;
-
   const queueEvent = (type: 'ai-refused' | 'ai-upstream-failed', userId: number | null, reason: string) => {
     if (!usage) return;
     try {
@@ -603,66 +504,13 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
       log(`ai: cannot queue an event (${errText(e)})`);
     }
   };
-  /** One more refusal line this minute, or false (counted, summarized at the minute's end). */
-  const lineAllowed = (): boolean => {
-    if (lines >= REFUSAL_LINES_PER_MINUTE) {
-      leftOut++;
-      return false;
-    }
-    lines++;
-    return true;
+  const refusals = createRefusalLog({ clock, log, event: (userId, reason) => queueEvent('ai-refused', userId, reason) });
+  // (spec §13.17 The local model) null without `ai.local`: its path is then one of the unknown ones
+  const local = ai?.local ? createAiLocal({ ai, local: ai.local, socket: o.localSocket!, salt, clock, log, version, timeouts: o.localTimeouts }) : null;
+  const flushRefusals = (now: number) => {
+    refusals.flush(now);
+    local?.refusals.flush(now);
   };
-  const counts = (m: Map<string, number>) => [...m].map(([c, k]) => `${c}×${k}`).join(', ');
-  const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
-
-  /** Close the minutes that ended: the summaries, the left-out count, the aggregated events. */
-  function flushRefusals(now: number): void {
-    const minute = Math.floor(now / MINUTE_MS);
-    if (minute !== lineMinute) {
-      if (leftOut > 0) log(`ai: ${leftOut} refusal line(s) left out in the last minute (at most ${REFUSAL_LINES_PER_MINUTE} a minute)`);
-      lineMinute = minute;
-      lines = 0;
-      leftOut = 0;
-    }
-    for (const [userId, w] of wins) {
-      if (w.minute >= minute) continue;
-      wins.delete(userId);
-      if (w.more.size && lineAllowed()) log(`ai: ${w.login} #${w.seq} refused ${sum(w.more)} more in the last minute (${counts(w.more)})`);
-      if (w.evMore.size) queueEvent('ai-refused', userId, `aggregated: ${sum(w.evMore)} refusal(s) in the minute from ${iso(w.minute * MINUTE_MS)} (${counts(w.evMore)})`);
-    }
-  }
-
-  const lastErrors = new Map<number, { code: AiRefusalCode; text: string; at: number }>();
-  const streaks = new Map<number, { count: number; first: number }>();
-
-  function recordRefusal(ctx: Pick<Ctx, 'userId' | 'login' | 'seq'>, a: Answer, text: string): void {
-    const now = clock.now();
-    flushRefusals(now);
-    let w = wins.get(ctx.userId);
-    if (!w) wins.set(ctx.userId, (w = { minute: Math.floor(now / MINUTE_MS), login: ctx.login, seq: ctx.seq, logged: false, more: new Map(), evFirst: false, evMore: new Map() }));
-    if (!w.logged && lineAllowed()) {
-      w.logged = true;
-      log(`ai: ${ctx.login} #${ctx.seq} refused ${a.code} (${a.status})`);
-    } else {
-      w.logged = true;
-      w.more.set(a.code, (w.more.get(a.code) ?? 0) + 1);
-    }
-    if (EVENT_CODES.has(a.code)) {
-      if (!w.evFirst) {
-        w.evFirst = true;
-        queueEvent('ai-refused', ctx.userId, a.code);
-      } else w.evMore.set(a.code, (w.evMore.get(a.code) ?? 0) + 1);
-    }
-    if (STOPPING_CODES.has(a.code)) {
-      lastErrors.set(ctx.userId, { code: a.code, text: text.slice(0, AI_MAX_TEXT), at: now });
-      streaks.delete(ctx.userId);
-    } else if (RETRIED_CODES.has(a.code)) {
-      let s = streaks.get(ctx.userId);
-      if (!s || now - s.first > STREAK_MS) streaks.set(ctx.userId, (s = { count: 0, first: now }));
-      s.count++;
-      if (s.count >= STREAK_COUNT) lastErrors.set(ctx.userId, { code: a.code, text: text.slice(0, AI_MAX_TEXT), at: now });
-    }
-  }
 
   // -----------------------------------------------------------------------------------------------------------
   // Answers
@@ -687,7 +535,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   /** Answer a refusal; `recorded` is the user's `lastError` text when it is not the answer's (Google's own). */
   function refuse(ctx: Ctx, a: Answer, recorded?: string): void {
     const text = (recorded !== undefined && cleanAiText(recorded)) || inSiteWords(a);
-    recordRefusal(ctx, a, text);
+    ctx.refusals.record(ctx, a, text);
     sendError(ctx.res, a);
   }
   const busy = (retryAfter = 5, close = false): Answer => ({ status: 503, code: 'busy', retryAfter, close });
@@ -784,6 +632,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
       req,
       res,
       t0: performance.now(),
+      refusals: local && req.url === AI_LOCAL_PATH ? local.refusals : refusals,
       kill: () => {
         req.destroy();
         res.destroy();
@@ -826,6 +675,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     const q = url.indexOf('?');
     const query = q >= 0 ? url.slice(q + 1) : null;
     if (query !== null && /key=/i.test(query)) return refuse(ctx, { status: 400, code: 'request', message: AI_BROKER_TEXTS.queryKey, close: true });
+    if (local && url === AI_LOCAL_PATH) return local.handle(ctx, b, expectContinue, (a) => refuse(ctx, a));
     const m = PATH_RE.exec(q >= 0 ? url.slice(0, q) : url);
     const rpc = m?.[2];
     if (!m || (rpc !== 'streamGenerateContent' && rpc !== 'generateContent')) return refuse(ctx, { status: 404, code: 'route', close: true });
@@ -1200,7 +1050,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
         log(`ai: Google billed more input than halugraph AI's bound: ${s.tokens!.prompt} > ${f.reservation.inputTokens} tokens (${ctx.login} #${ctx.seq}) — report it`);
       }
     }
-    if (s.status >= 200 && s.status <= 299 && !s.asReserved) streaks.delete(ctx.userId);
+    if (s.status >= 200 && s.status <= 299 && !s.asReserved) refusals.succeeded(ctx.userId);
     // ai: <login> #<n> <model> <method> → <status>[ <code>] in=… cached=… out=… $<cost> (reserved $<r>[, counted]) <ms> ms[ charged-as-reserved][ dropped: …]
     const u = s.tokens;
     const dropped = f.scan.dropped.filter((n) => NAME_RE.test(n)).slice(0, 10);
@@ -1371,8 +1221,9 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
       });
       if (blocked.length > 0) a.blocked = blocked;
     }
-    const e = lastErrors.get(userId);
-    if (e && clock.now() - e.at <= LAST_ERROR_MS) a.lastError = { code: e.code, text: e.text, at: iso(e.at) };
+    const e = refusals.lastErrorOf(userId);
+    if (e) a.lastError = e;
+    if (local && aiLocalFor(ai, budget)) a.local = local.userAnswer(userId);
     return a;
   }
 
@@ -1420,7 +1271,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
       switch (q.verb) {
         case 'hello': {
           const models = offeredNames();
-          return encodeControlAnswer({ protocol: AI_CONTROL_PROTOCOL, version, state: stateAnswer(state()), model: defaultModel(), ...(models.length > 0 ? { models } : {}), day: day() } satisfies HelloAnswer);
+          return encodeControlAnswer({ protocol: AI_CONTROL_PROTOCOL, version, state: stateAnswer(state()), model: defaultModel(), ...(models.length > 0 ? { models } : {}), day: day(), ...(local ? { local: { state: local.state() } } : {}) } satisfies HelloAnswer);
         }
         case 'sync': {
           if (draining) return encodeControlRefusal('halugraph AI is stopping', 'busy');
@@ -1487,6 +1338,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     closed = true;
     flushRefusals(clock.now() + MINUTE_MS);
     agent.destroy();
+    local?.close();
     if (ownUsage && usage) await usage.close();
   }
 

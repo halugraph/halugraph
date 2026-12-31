@@ -131,6 +131,22 @@ describe.skipIf(linuxOnly)('halugraph-cloud ai-broker (spec §13.17 The broker) 
     };
   }
 
+  it('the local model’s socket: the fixed path, only with ai.local', async () => {
+    const start = async (over: Partial<RunAiBrokerIo> = {}) => {
+      logs = [];
+      stopSignal = new Promise<void>((r) => (stop = r));
+      const run = runAiBroker([], io(over));
+      await listening(logs);
+      stop();
+      expect(await run).toBe(0);
+      return given.at(-1)!;
+    };
+    expect(await start()).not.toHaveProperty('localSocket');
+    await fsp.writeFile(path.join(creds, 'cloud.yaml'), yaml('ai: { local: { model: test-35b, name: Test 35B, context_tokens: 131072 } }'));
+    expect(await start()).toMatchObject({ localSocket: '/run/halugraph-local/llm.sock' });
+    expect(await start({ localSocket: '/tmp/own.sock' })).toMatchObject({ localSocket: '/tmp/own.sock' });
+  });
+
   it('root → exit 1 "must not run as root"; nothing is started', async () => {
     expect(await runAiBroker([], io({ getuid: () => 0 }))).toBe(1);
     expect(logs.join('\n')).toMatch(/must not run as root/);

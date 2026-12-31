@@ -15,6 +15,8 @@
  * * **Upstream**: Google's fixed address (`GOOGLE_GEMINI_ORIGIN`, `remoteUpstream: true`, which nothing else sets; `ai preflight` calls the same address)
  *   over IPv6 (`ai.upstream_ip: ipv4` → IPv4). A test may give another upstream only if it is loopback (the fake
  *   Gemini); `remoteUpstream` is then never set.
+ * * **The local model** (spec §13.17 The local model): with `ai.local`, the broker gets the fixed socket `AI_LOCAL_SOCKET`; nothing about it is
+ *   checked here, a missing one only means the state `off`.
  * * **State**: `$STATE_DIRECTORY` (`StateDirectory=halugraph-ai`, default `/var/lib/halugraph-ai`, made 0700): the
  *   usage store (`usage.ts`; one that cannot be opened → the broker gets none and is off, logged) and the broker's own
  *   files (`attachments.json`, `outbox.json`, `safety-salt`).
@@ -34,6 +36,7 @@ import { brandedConfig } from '../brandPack';
 import { CloudConfigError, loadCloudConfig } from '../config';
 import type { Clock, CloudConfig } from '../contracts';
 import { AI_DRAIN_MS, createAiBroker, type AiBroker, type AiBrokerOptions } from './broker';
+import { AI_LOCAL_SOCKET } from './local';
 import { startControlServer, type ControlServer } from './control';
 import { AI_CONTROL_SOCKET, parseControlAnswer } from './protocol';
 import { openAiUsage, type AiUsageStore } from './usage';
@@ -73,6 +76,8 @@ export interface RunAiBrokerIo {
   drainMs?: number;
   /** Tests only: the upstream (the fake Gemini) instead of Google's fixed address — loopback only (else exit 1). */
   upstream?: { origin: string; family: 4 | 6 };
+  /** Tests: the local model's socket (default `AI_LOCAL_SOCKET`). */
+  localSocket?: string;
   /** Tests: the broker (default broker.ts's `createAiBroker`) and the usage store (default usage.ts's `openAiUsage`). */
   createBroker?: (o: AiBrokerFactoryOptions) => Promise<AiBrokerProcess>;
   openUsage?: typeof openAiUsage;
@@ -221,7 +226,7 @@ export async function runAiBroker(argv: readonly string[], io: RunAiBrokerIo = {
   const createBroker = io.createBroker ?? createAiBroker;
   let broker: AiBrokerProcess;
   try {
-    broker = await createBroker({ config, key, stateDir, usage, upstream, ...remote, clock, log, version: config.version });
+    broker = await createBroker({ config, key, stateDir, usage, upstream, ...remote, ...(config.ai?.local ? { localSocket: io.localSocket ?? AI_LOCAL_SOCKET } : {}), clock, log, version: config.version });
   } catch (e) {
     err(`halugraph-cloud ai-broker: the broker could not start: ${(e as Error).message}`);
     await usage?.close().catch(() => undefined);

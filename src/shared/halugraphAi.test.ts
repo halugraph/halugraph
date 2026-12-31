@@ -9,6 +9,11 @@ import {
   AI_DEFAULT_MODEL,
   AI_DIR_IN_CONTAINER,
   AI_FORWARD_PORT,
+  AI_LOCAL_MAX_OUTPUT_TOKENS,
+  AI_LOCAL_MODEL_RE,
+  AI_LOCAL_PATH,
+  AI_LOCAL_PROVIDER_ID,
+  AI_LOCAL_SERVED_RE,
   AI_MODEL_RE,
   AI_OFF_TEXT,
   AI_PROVIDER_ID,
@@ -18,6 +23,7 @@ import {
   AI_THINKING_LEVELS,
   aiBudgetRequestText,
   aiErrorBody,
+  aiLocalModelId,
   aiModelQuotaText,
   aiModelText,
   aiTooBigText,
@@ -27,6 +33,8 @@ import {
   formatUsd,
   geminiDisplayName,
   HALUGRAPH_AI,
+  isAiChoiceId,
+  isAiLocalModel,
   isAiModel,
   isAiModelList,
   isAiThinking,
@@ -787,6 +795,56 @@ describe('AI_MODEL_RE / isAiModel (spec §13.17 Configuration)', () => {
       expect(isAiModel(m), JSON.stringify(m)).toBe(false);
     }
     for (const v of [undefined, null, 42, ['gemini-3']]) expect(isAiModel(v)).toBe(false);
+  });
+});
+
+describe('the local model\'s ids (spec §13.17 The local model)', () => {
+  const NAME = 'qwen4-35b-a3b';
+
+  it('the constants of the format', () => {
+    expect(AI_LOCAL_PROVIDER_ID).toBe('halugraph-local');
+    expect(AI_LOCAL_PROVIDER_ID).not.toBe(AI_PROVIDER_ID);
+    expect(AI_LOCAL_PATH).toBe('/local/v1/chat/completions');
+    expect(AI_LOCAL_MAX_OUTPUT_TOKENS).toBe(32_000);
+  });
+
+  it('an id is local- and the served name: every served name makes one, at most 64 characters', () => {
+    for (const served of [NAME, 'x', 'llama-3.3', '7b', 'geminix', 'a'.repeat(58)]) {
+      expect(AI_LOCAL_SERVED_RE.test(served), served).toBe(true);
+      expect(isAiLocalModel(aiLocalModelId(served)), served).toBe(true);
+    }
+    expect(aiLocalModelId(NAME)).toBe(`local-${NAME}`);
+    expect(aiLocalModelId('a'.repeat(58))).toHaveLength(64);
+  });
+
+  it('refuses everything else: other prefixes, paths, shell words, capitals, line breaks, 65 characters', () => {
+    for (const served of ['', 'gemini-3.8-flash', 'local-x', 'Qwen4', 'a/b', 'a b', "a'b", 'a$b', 'a*', 'a|b', 'a..b', 'a-', '-a', 'a_b', 'a:b', 'a\n', 'ü', 'a'.repeat(59)]) {
+      expect(AI_LOCAL_SERVED_RE.test(served), JSON.stringify(served)).toBe(false);
+      expect(isAiLocalModel(aiLocalModelId(served)), JSON.stringify(served)).toBe(false);
+    }
+    for (const v of [NAME, 'local', 'local-', 'Local-x', ' local-x', 'local-x\n', 'halugraph-local/x', undefined, null, 4, ['local-x'], { length: 1 }]) expect(isAiLocalModel(v), JSON.stringify(v)).toBe(false);
+  });
+
+  it('no id is both Gemini and local; a choice is either', () => {
+    const rng = makeRng(20261231);
+    const parts = ['gemini', 'local', 'gemini-', 'local-', '3.8', 'flash', '-', '.', 'x', 'A', '/', ' '];
+    for (let i = 0; i < 5000; i++) {
+      const id = Array.from({ length: 1 + rng.int(6) }, () => parts[rng.int(parts.length)]).join('');
+      const both = [isAiModel(id), isAiLocalModel(id)];
+      expect(both, `seed 20261231 round ${i}: ${id}`).not.toEqual([true, true]);
+      expect(isAiChoiceId(id), id).toBe(both.includes(true));
+    }
+    expect(isAiChoiceId('gemini-3.8-flash')).toBe(true);
+    expect(isAiChoiceId(aiLocalModelId(NAME))).toBe(true);
+    for (const v of [NAME, 'claude-x', '', null, undefined, 1, ['gemini-x']]) expect(isAiChoiceId(v)).toBe(false);
+  });
+
+  it('a list of Gemini models and the Gemini rule never take a local id', () => {
+    const id = aiLocalModelId(NAME);
+    expect(isAiModel(id)).toBe(false);
+    expect(isAiModelList([id], id)).toBe(false);
+    expect(isAiModelList(['gemini-x', id], 'gemini-x')).toBe(false);
+    expect(AI_LOCAL_MODEL_RE.test('gemini-3.8-flash')).toBe(false);
   });
 });
 

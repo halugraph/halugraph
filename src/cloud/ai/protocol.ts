@@ -9,11 +9,13 @@
  *   in    one JSON line `{verb, …args}` (≤ 4 MiB)
  *   out   one JSON line `{ok: true, …}` or `{ok: false, error, code}` (≤ 4 MiB); then the broker closes
  *
- *   hello     {}                                         → {protocol, version, state: {on: true} | {on: false, reason}, model, day, models?: [id]}
+ *   hello     {}                                         → {protocol, version, state: {on: true} | {on: false, reason}, model, day, models?: [id],
+ *                                                           local?: {state: ready | starting | off}}
  *   sync      {workspaces: [{userId, login, seq, aiKey, budgetMicroUsd}] (≤ 10 000), ackEvents?}
  *                                                        → {events: AiEvent[] (≤ 500, seq > ackEvents), listening: [{userId, ok, why?}]}
  *   user      {userId, budgetMicroUsd}                   → {usedMicroUsd, reservedMicroUsd, requests, problem?, lastError?,
- *                                                           blocked?: [{model, by: user | total}]}
+ *                                                           blocked?: [{model, by: user | total}],
+ *                                                           local?: {state, lastError?}}
  *   overview  {}                                         → {state, model, day, totalBudgetMicroUsd, usedMicroUsd, reservedMicroUsd,
  *                                                           requests, users, chargedAsReserved: {requests, microUsd},
  *                                                           estimateBelowActual, upstreamProblem?: {at, text},
@@ -21,7 +23,7 @@
  *                                                           rows: [{userId, usedMicroUsd, requests, listening}]}
  *
  * `hello` and `user` name models offered today (at most 4), `overview` also those only used today (at most 16). An older broker sends
- * none of the three lists; a malformed one makes the answer malformed.
+ * none of the three lists; a malformed one makes the answer malformed. `local` (spec §13.17 The local model) likewise.
  *
  * `sync` is the whole desired state (the running workspaces with their derived halugraph AI keys — never a workspace
  * key — and budgets); the broker reconciles its listeners to it. Events are acked with the next sync's `ackEvents`
@@ -142,7 +144,13 @@ export interface HelloAnswer {
   models?: string[];
   /** The broker's UTC day. */
   day: string;
+  /** Only with `ai.local` (spec §13.17 The local model): the last known state; absent from an older broker. */
+  local?: { state: AiLocalState };
 }
+
+export const AI_LOCAL_STATES = ['ready', 'starting', 'off'] as const;
+/** The local model's server: it answers, it is not ready yet (or was not asked yet), it cannot be reached. */
+export type AiLocalState = (typeof AI_LOCAL_STATES)[number];
 
 export interface SyncAnswer {
   events: AiEvent[];
@@ -173,6 +181,8 @@ export interface UserAnswer {
    * every one fits, and from an older broker.
    */
   blocked?: AiBlockedModel[];
+  /** The local model, for a user who may use it; its refusals are never in `lastError` above. Absent from an older broker. */
+  local?: { state: AiLocalState; lastError?: AiLastError };
 }
 
 export interface AiBlockedModel {
@@ -425,6 +435,16 @@ function event(v: unknown, at: string): AiEvent {
   return { seq, at: time, type: o.type as AiEventType, userId: o.userId as number | null, reason };
 }
 
+function lastErrorOf(v: unknown, at: string): AiLastError {
+  const e = obj(v, at);
+  if (!isAiRefusalCode(e.code)) fail(`${at}.code is not a halugraph AI refusal code`);
+  return { code: e.code as AiRefusalCode, text: text(e, 'text', `${at}.`), at: instant(e, 'at', `${at}.`) };
+}
+function localState(o: Record<string, unknown>): AiLocalState {
+  if (!(AI_LOCAL_STATES as readonly unknown[]).includes(o.state)) fail('local.state is not ready, starting or off');
+  return o.state as AiLocalState;
+}
+
 function answerOf<V extends ControlVerb>(verb: V, o: Record<string, unknown>): ControlAnswers[V] {
   switch (verb) {
     case 'hello': {
@@ -436,6 +456,7 @@ function answerOf<V extends ControlVerb>(verb: V, o: Record<string, unknown>): C
         a.models = perModel(names, 'models', AI_MAX_MODELS, (_o, _at, id) => id);
         if (a.models[0] !== a.model) fail('models does not start with model');
       }
+      if (o.local !== undefined) a.local = { state: localState(obj(o.local, 'local')) };
       return a as ControlAnswers[V];
     }
     case 'sync': {
@@ -457,16 +478,16 @@ function answerOf<V extends ControlVerb>(verb: V, o: Record<string, unknown>): C
         if (p.code !== 'budget-user' && p.code !== 'budget-total' && p.code !== 'off') fail('problem.code is not budget-user, budget-total or off');
         a.problem = { code: p.code as AiUserProblem['code'], text: text(p, 'text', 'problem.') };
       }
-      if (o.lastError !== undefined) {
-        const e = obj(o.lastError, 'lastError');
-        if (!isAiRefusalCode(e.code)) fail('lastError.code is not a halugraph AI refusal code');
-        a.lastError = { code: e.code as AiRefusalCode, text: text(e, 'text', 'lastError.'), at: instant(e, 'at', 'lastError.') };
-      }
+      if (o.lastError !== undefined) a.lastError = lastErrorOf(o.lastError, 'lastError');
       if (o.blocked !== undefined) {
         a.blocked = perModel(o.blocked, 'blocked', AI_MAX_MODELS, (b, at, id): AiBlockedModel => {
           if (b.by !== 'user' && b.by !== 'total') fail(`${at}by is not user or total`);
           return { model: id, by: b.by as AiBlockedModel['by'] };
         });
+      }
+      if (o.local !== undefined) {
+        const l = obj(o.local, 'local');
+        a.local = { state: localState(l), ...(l.lastError !== undefined ? { lastError: lastErrorOf(l.lastError, 'local.lastError') } : {}) };
       }
       return a as ControlAnswers[V];
     }

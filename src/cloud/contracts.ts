@@ -205,6 +205,21 @@ export interface AiConfig {
   concurrencyPerUser: number;
   /** Requests in flight in all, 1…64 (default 12). */
   concurrencyTotal: number;
+  /** *(the local model)* `ai.local`; the key is there only when cloud.yaml has the block. */
+  local?: AiLocalConfig;
+}
+
+/**
+ * *(halugraph AI, spec §13.17 The local model)* cloud.yaml `ai.local`: one model on a computer of the operator's. No address and no secret:
+ * the broker reaches it through a unix socket at a fixed path.
+ */
+export interface AiLocalConfig {
+  /** The name the model server knows it by (`AI_LOCAL_SERVED_RE`); users' ids are `aiLocalModelId(model)`. */
+  model: string;
+  /** What people see, 1 to 40 characters. */
+  name: string;
+  /** `context_tokens`, 65536…2097152: at most what the server was started with. */
+  contextTokens: number;
 }
 
 /** *(halugraph AI, spec §13.17 Configuration)* One model users may choose. */
